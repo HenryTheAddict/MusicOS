@@ -20,6 +20,26 @@ test('a short fast flick survives the zero-distance finger-release event',async(
  await page.clock.resume();
  await expect(page.locator('.back-page-preview')).toHaveCount(0);
 });
+test('momentum onset preserves the lift time for a short flick',async({page})=>{
+ await page.goto('/?fixture=1');
+ await page.getByRole('button',{name:'Albums',exact:true}).click();
+ await page.getByRole('button',{name:'Open Bubblewrap Lagoon',exact:true}).click();
+ await pauseGestureClock(page);
+ const target=page.locator('#library-content');
+ const wheel=(deltaX:number)=>target.evaluate((node,deltaX)=>node.dispatchEvent(new WheelEvent('wheel',{deltaX,bubbles:true,cancelable:true})),deltaX);
+ await phase(page,1);
+ await wheel(-16);
+ await page.clock.runFor(92);
+ await wheel(-44);
+ await phase(page,2);
+ await page.clock.runFor(12);
+ await phase(page,4);
+ await wheel(-1);
+ await page.clock.runFor(24);
+ await page.clock.resume();
+ await expect(target.locator('.collection-grid')).toBeVisible();
+ await expect(page.locator('.back-page-preview')).toHaveCount(0);
+});
 test('artwork and fade follow finger distance and retract without a second transfer',async({page})=>{
  await page.goto('/?fixture=1');await page.getByRole('button',{name:'Albums',exact:true}).click();await page.getByRole('button',{name:'Open Bubblewrap Lagoon',exact:true}).click();await expect(page.locator('.album-cover-transfer')).toHaveCount(0,{timeout:2000});
  const id=await page.locator('.album-detail').getAttribute('data-album-id');const source=(await page.locator('.album-artwork-stage .cover').boundingBox())!;await page.locator('.album-detail h1').hover();await phase(page,1);await page.mouse.wheel(-120,0);const cover=page.locator('.swipe-cover-transfer');await expect(cover).toHaveCount(1);

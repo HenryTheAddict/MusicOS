@@ -335,8 +335,10 @@ export function useBackSwipe(root:RefObject<HTMLElement|null>,enabled:boolean,ca
   }else if(value===2||value===4){
    // AppKit can announce the release before WebKit delivers the last wheel event.
    // Give that final sample a frame to catch up.
-   fingers=false;ending=true;
+   fingers=false;
    if(value===4)momentum=true;
+   if(ending)return;
+   ending=true;
    settle(24,performance.now());
   }else if(value===3){fingers=false;ending=false;finish(false);}
   else if(value===5){momentum=false;last=performance.now();}
