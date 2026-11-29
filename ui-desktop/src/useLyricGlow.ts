@@ -12,6 +12,7 @@ export function useLyricGlow(pane:RefObject<HTMLElement|null>,scroll:RefObject<H
   const reduced=matchMedia('(prefers-reduced-motion: reduce)');if(reduced.matches)return;
   const root=source.closest<HTMLElement>('dialog,.phone-player,.mini-player,.app-shell')??document.body;
   const layer=document.createElement('div');layer.className='lyric-glow-layer';layer.dataset.variant=variant;layer.dataset.following='false';layer.ariaHidden='true';layer.inert=true;root.append(layer);
+  const measuredAnimations=new WeakSet<Animation>();let disposed=false;
   let frame=0,originY=viewport.scrollTop,originX=viewport.scrollLeft,words:GlowWord[]=[],copies:{node:HTMLElement;top:number;bottom:number}[]=[],bounds={top:0,bottom:0};
   const update=(at:number)=>{
    time.current=at;
@@ -25,6 +26,14 @@ export function useLyricGlow(pane:RefObject<HTMLElement|null>,scroll:RefObject<H
   move.current=position;
   const measure=()=>{
    frame=0;if(document.hidden||reduced.matches)return;layer.replaceChildren();words=[];copies=[];originY=viewport.scrollTop;originX=viewport.scrollLeft;
+   // A transform below the glow layer can move the lyrics without triggering ResizeObserver.
+   for(let node:HTMLElement|null=viewport;node&&node!==root;node=node.parentElement){
+    for(const animation of node.getAnimations?.()??[]){
+     const effect=animation.effect as KeyframeEffect|null;
+     if(measuredAnimations.has(animation)||!effect||!Number.isFinite(effect.getComputedTiming().endTime)||!effect.getKeyframes().some(keyframe=>'transform'in keyframe||'translate'in keyframe))continue;
+     measuredAnimations.add(animation);void animation.finished.then(request,request);
+    }
+   }
    const base=root.getBoundingClientRect(),box=viewport.getBoundingClientRect(),style=getComputedStyle(source);bounds={top:box.top,bottom:box.bottom};
    for(const key of ['--ink','--accent'])layer.style.setProperty(key,style.getPropertyValue(key));
    for(const line of viewport.querySelectorAll<HTMLElement>('.lyric-line[data-current=true]')){
@@ -41,12 +50,12 @@ export function useLyricGlow(pane:RefObject<HTMLElement|null>,scroll:RefObject<H
    }
    update(time.current);position();
   };
-  const request=()=>{if(!frame&&!document.hidden)frame=requestAnimationFrame(measure);};
+  const request=()=>{if(!disposed&&!frame&&!document.hidden&&!reduced.matches)frame=requestAnimationFrame(measure);};
   const visibility=()=>{if(document.hidden){cancelAnimationFrame(frame);frame=0;layer.replaceChildren();words=[];copies=[];}else request();};
   const motion=()=>{if(reduced.matches){cancelAnimationFrame(frame);frame=0;layer.replaceChildren();words=[];copies=[];}else request();};
   const observer=new ResizeObserver(request);observer.observe(viewport);observer.observe(root);
   viewport.addEventListener('scroll',position,{passive:true});window.addEventListener('resize',request);document.addEventListener('visibilitychange',visibility);document.fonts?.addEventListener('loadingdone',request);reduced.addEventListener('change',motion);measure();
-  return()=>{tick.current=()=>{};move.current=()=>{};cancelAnimationFrame(frame);observer.disconnect();viewport.removeEventListener('scroll',position);window.removeEventListener('resize',request);document.removeEventListener('visibilitychange',visibility);document.fonts?.removeEventListener('loadingdone',request);reduced.removeEventListener('change',motion);layer.remove();};
+  return()=>{disposed=true;tick.current=()=>{};move.current=()=>{};cancelAnimationFrame(frame);observer.disconnect();viewport.removeEventListener('scroll',position);window.removeEventListener('resize',request);document.removeEventListener('visibilitychange',visibility);document.fonts?.removeEventListener('loadingdone',request);reduced.removeEventListener('change',motion);layer.remove();};
  },[pane,scroll,active,signature,variant,content]);
  return api.current;
 }
