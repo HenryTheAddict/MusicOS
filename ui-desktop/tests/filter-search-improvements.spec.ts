@@ -8,12 +8,12 @@ test('LibraryFilter shows active chips, badge, footer count, new sort choices, a
  const panel=page.locator('#library-filter-panel');
  await expect(panel).toBeVisible();
  await expect(panel.locator('.filter-footer-count')).toContainText('12 of 12 albums');
- await expect(panel.getByRole('button',{name:'Reset filters',exact:true})).toBeDisabled();
+ await expect(panel.getByRole('button',{name:'Reset filters',exact:true})).toHaveAttribute('data-active','false');
 
  // Sort by Artist
  await panel.getByRole('button',{name:'Sort',exact:true}).click();
  await page.getByRole('menuitemradio',{name:'Artist',exact:true}).click();
- await expect(panel.getByRole('button',{name:'Reset filters',exact:true})).toBeEnabled();
+ await expect(panel.getByRole('button',{name:'Reset filters',exact:true})).toHaveAttribute('data-active','true');
 
  // Filter by Favorites only + Quality
  await panel.getByRole('switch',{name:'Favorites only',exact:true}).click();

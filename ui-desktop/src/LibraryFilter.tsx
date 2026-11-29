@@ -106,7 +106,7 @@ export default function LibraryFilter({library,value,onChange,matchCount,totalCo
    <div className="filter-toggles"><ThemedSwitch label="Favorites only" checked={value.favorites} onChange={v=>set('favorites',v)}/><ThemedSwitch label="Separate Singles & EPs" checked={value.separate_singles} onChange={v=>set('separate_singles',v)}/></div>
    <div className="filter-footer">
     {matchCount!==undefined&&totalCount!==undefined&&<span className="filter-footer-count" role="status">{matchCount} of {totalCount} {totalCount===1?'album':'albums'}</span>}
-    <button className="filter-reset" disabled={!customized} onClick={()=>onChange(defaultFilters)}>Reset filters</button>
+    <button className="filter-reset" data-active={customized} onClick={()=>onChange(defaultFilters)}>Reset filters</button>
    </div>
   </div></div>}
  </div>;
