@@ -710,10 +710,10 @@ export default function App() {
       });
   }
   function goBack(interactive=false,artwork?:BackArtwork) {
+    window.dispatchEvent(new Event("musicos-navigation-start"));
     if(artwork)setResolvedArtwork(artwork);
     if(!interactive&&section==='Library'&&route.view==='album')captureAlbumReturn(scrollRef.current);
     else if(!interactive&&section==='Library'&&route.view==='artist')captureArtistReturn(scrollRef.current);
-    window.dispatchEvent(new Event("musicos-navigation-start"));
     captureScroll();
     dispatch({ type: "back" });
   }

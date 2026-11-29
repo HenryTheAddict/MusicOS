@@ -1,4 +1,5 @@
 import {smoothPath} from './smoothCorners';
+import {backReturnEasing} from './presentationMotion';
 /** This swipe gets the cover until it lands or comes back.
  * Measure once, then let the pointer scrub the animation. */
 export function swipeCover(page:HTMLElement,preview:HTMLElement){
@@ -23,7 +24,7 @@ export function swipeCover(page:HTMLElement,preview:HTMLElement){
  let timeline=image.animate([first,last],{duration:1000,fill:'both',easing:'linear'});timeline.id='interactive-back-cover';timeline.pause();timeline.currentTime=0;let disposed=false,manual=true;
  return {
   seek(progress:number){if(disposed)return;if(!manual){timeline.cancel();timeline=image.animate([first,last],{duration:1000,fill:'both',easing:'linear'});timeline.id='interactive-back-cover';timeline.pause();manual=true;}timeline.currentTime=Math.max(0,Math.min(1,progress))*1000;},
-  finish(commit:boolean,duration:number){if(disposed)return Promise.resolve();manual=false;const style=getComputedStyle(image),shown={transform:style.transform,clipPath:style.clipPath};timeline.cancel();timeline=image.animate([shown,commit?last:first],{duration,fill:'both',easing:'cubic-bezier(.2,.7,.2,1)'});timeline.id='interactive-back-cover-finish';return timeline.finished.catch(()=>{});},
+  finish(commit:boolean,duration:number){if(disposed)return Promise.resolve();manual=false;const style=getComputedStyle(image),shown={transform:style.transform,clipPath:style.clipPath};timeline.cancel();timeline=image.animate([shown,commit?last:first],{duration,fill:'both',easing:backReturnEasing});timeline.id='interactive-back-cover-finish';return timeline.finished.catch(()=>{});},
   destinationPaintable(){
    const live=page.querySelector<HTMLElement>(targetSelector);
    if(!live||!live.getClientRects().length)return false;

@@ -1,3 +1,5 @@
+export const backReturnEasing='cubic-bezier(.2,.7,.2,1)';
+
 /** One finite animation per element/property owner, shared by navigation panels. */
 const owners=new WeakMap<HTMLElement,Map<string,Animation>>();
 export function animateOwned(node:HTMLElement,key:string,frames:Keyframe[],duration:number,easing='cubic-bezier(.2,.75,.2,1)'){

@@ -271,9 +271,9 @@
 
 .back-swipe-cue{display:none;}
 @property --back-swipe-progress{syntax:'<number>';inherits:true;initial-value:0;}
+@property --back-swipe-position{syntax:'<number>';inherits:true;initial-value:0;}
 /* The shell, outgoing page, and inert preview share the gesture's palette. */
 html[data-back-swipe-theme] {transition:none;}
-html[data-back-swipe-theme=release]{transition:--back-swipe-progress var(--back-swipe-duration,140ms) cubic-bezier(.2,.7,.2,1)!important;}
 html:is([data-back-swipe-theme=true],[data-back-swipe-theme=release]) {
   --back-swipe-weight:calc(var(--back-swipe-progress) * 100%);
   --shell-color:color-mix(in oklab,var(--swipe-from-shell-color),var(--swipe-to-shell-color) var(--back-swipe-weight)) !important;
@@ -291,7 +291,8 @@ html[data-sketch-window=true] .page-frame.back-page-preview { border-color:trans
 .content-column > .back-swipe-bar{position:absolute;z-index:3;margin:0;pointer-events:none;opacity:var(--back-swipe-progress);clip-path:inset(0 0 calc((1 - var(--back-swipe-progress)) * 22%) 0 round 1rem);}
 .content-column[data-back-swipe=dragging] > .page-frame:not(.back-page-preview){z-index:2;background:transparent;border-color:transparent;}
 .content-column[data-back-swipe=dragging] > .page-frame:not(.back-page-preview) > .theme-layer{visibility:hidden;}
-.page-frame .page-scroll[data-swiping=true]{background:var(--page-color,var(--surface-color));box-shadow:none;overflow-x:clip;will-change:transform;transform:translate3d(var(--back-swipe-offset,0px),0,0);opacity:1;}
+.page-frame .page-scroll[data-swiping=true]{background:var(--page-color,var(--surface-color));box-shadow:none;overflow-x:clip;will-change:transform;transform:translate3d(calc(var(--back-swipe-position) * var(--back-swipe-width)),0,0);opacity:1;}
+.page-scroll[data-swiping=true] > .page-content{opacity:calc(1 - var(--back-swipe-position));}
 .content-column[data-back-swipe=handoff] > .back-page-preview{z-index:3;}
 html[data-sketch-window=true] :is(body,#root){background:transparent}
 html[data-sketch-window=true] .adaptive-shell{background:transparent;isolation:isolate}

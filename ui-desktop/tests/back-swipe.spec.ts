@@ -71,6 +71,45 @@ test('Back keeps one live toolbar and restores the grid without shifting it',asy
  expect((await page.locator('#library-content').boundingBox())!.y).toBeCloseTo(initialTop,0);
 });
 
+test('partway through release, the next swipe picks up the page fade and cover without jumping',async({page})=>{
+ await page.goto('/?fixture=1');
+ await page.getByRole('button',{name:'Albums',exact:true}).click();
+ await page.getByRole('button',{name:'Open Bubblewrap Lagoon',exact:true}).click();
+ await expect(page.locator('.album-cover-transfer')).toHaveCount(0);
+ const scroller=page.locator('#library-content');
+ const shot=await scroller.evaluate(node=>{
+  const read=()=>({
+   x:new DOMMatrixReadOnly(getComputedStyle(node).transform).m41,
+   opacity:Number(getComputedStyle(node.querySelector('.page-content')!).opacity),
+   artworkX:document.querySelector('.swipe-cover-transfer')!.getBoundingClientRect().x,
+  });
+  const phase=(detail:number)=>window.dispatchEvent(new CustomEvent('musicos-trackpad-phase',{detail}));
+  const width=node.getBoundingClientRect().width;
+  phase(1);
+  node.dispatchEvent(new WheelEvent('wheel',{deltaX:-width*.32,bubbles:true,cancelable:true}));
+  const drag=read();
+  phase(3);
+  document.getAnimations().filter(a=>a.id.startsWith('interactive-back')&&a.id.endsWith('finish')).forEach(a=>{
+   a.pause();a.currentTime=Number(a.effect!.getTiming().duration)/2;
+  });
+  const release=read();
+  phase(1);
+  const regrab=read();
+  phase(3);
+  return {drag,release,regrab,width};
+ });
+ expect(shot.drag.opacity).toBeCloseTo(.68,2);
+ expect(shot.release.x).toBeGreaterThan(0);
+ expect(shot.release.x).toBeLessThan(shot.drag.x);
+ expect(shot.release.opacity).toBeCloseTo(1-shot.release.x/shot.width,2);
+ expect(shot.regrab.x).toBeCloseTo(shot.release.x,1);
+ expect(shot.regrab.artworkX).toBeCloseTo(shot.release.artworkX,1);
+ expect(shot.regrab.opacity).toBeCloseTo(shot.release.opacity,2);
+ await expect(scroller.locator('.page-content')).toHaveCSS('opacity','1');
+ await expect(page.locator('.back-page-preview,.swipe-cover-transfer')).toHaveCount(0);
+ await expect(scroller.locator('.album-detail')).toBeVisible();
+});
+
 test('final WebKit sample can arrive after phase end and resized pages still preview',async({page})=>{
  await page.goto('/?fixture=1');
  await page.getByRole('button',{name:'Albums',exact:true}).click();
