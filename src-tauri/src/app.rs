@@ -684,7 +684,8 @@ fn save_preferences(state: State<AppState>, preferences: Preferences) -> ApiResu
     let snapshot=state.playback.lock().unwrap_or_else(|e|e.into_inner()).snapshot();
     let track=snapshot.track.as_ref().map(|t|t.id);
     let listening=normalized.listening_for(track);
-    if previous.listening_for(track) != listening || snapshot.listening!=listening||!snapshot.listening_applied||(snapshot.applied_reverb-listening.reverb).abs()>0.001||(snapshot.applied_reverb_depth-listening.reverb_depth).abs()>0.001 {state.playback.lock().unwrap_or_else(|e|e.into_inner()).send(LocalPlaybackCommand::SetListening(listening)).map_err(AppError::from)?;}
+    // A preview or crossfade owns the shared effects; the playback watcher applies the saved settings once it ends.
+    if !listening_deferred(&snapshot) && (previous.listening_for(track) != listening || snapshot.listening!=listening||!snapshot.listening_applied||(snapshot.applied_reverb-listening.reverb).abs()>0.001||(snapshot.applied_reverb_depth-listening.reverb_depth).abs()>0.001) {state.playback.lock().unwrap_or_else(|e|e.into_inner()).send(LocalPlaybackCommand::SetListening(listening)).map_err(AppError::from)?;}
     Ok(normalized)
 }
 fn analyzed_dj_track(duration:f32,f:Option<&crate::analysis::Features>)->crate::dj_plan::Track<'_>{
@@ -2277,12 +2278,15 @@ pub(crate) fn save_playback_session(handle: &tauri::AppHandle) {
         eprintln!("Could not save playback session: {error:#}");
     }
 }
+fn listening_deferred(snapshot:&LocalPlaybackSnapshot)->bool {
+    snapshot.audition.is_some()||snapshot.dj_transition.as_ref().is_some_and(|t|t.active)
+}
+
 /// The playing song's settings when playback still lacks them. Waits out a DJ crossfade or a
 /// preview (which carries its own song's settings), because `SetListening` would cut either
 /// short, and never repeats the last send.
 fn listening_to_send(snapshot:&LocalPlaybackSnapshot,wanted:musicos_desktop::local::listening::Listening,sent:Option<&musicos_desktop::local::listening::Listening>)->Option<musicos_desktop::local::listening::Listening> {
-    let busy=snapshot.audition.is_some()||snapshot.dj_transition.as_ref().is_some_and(|t|t.active);
-    (!busy&&snapshot.listening!=wanted&&sent!=Some(&wanted)).then_some(wanted)
+    (!listening_deferred(snapshot)&&snapshot.listening!=wanted&&sent!=Some(&wanted)).then_some(wanted)
 }
 
 #[cfg(test)]
