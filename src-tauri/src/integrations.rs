@@ -159,13 +159,13 @@ fn batch_refused(error: &anyhow::Error) -> bool {
 }
 // Last.fm reports API errors (including expired sessions) in the body, often with a 4xx status.
 fn lastfm_body(status: u16, body: &str) -> Result<Value> {
+    if status == 429 || status >= 500 {
+        bail!("Last.fm is temporarily unavailable; queued listens are retained.");
+    }
     let value = serde_json::from_str::<Value>(body).ok();
     if let Some(code) = value.as_ref().and_then(|v| v["error"].as_i64()) {
         let message = match code { 9=>"Last.fm session expired. Reconnect your account; queued listens are retained.", 4|10|13|26=>"Last.fm rejected the app credentials. Check your API key and shared secret.",6|7=>"Last.fm rejected a queued listen.",14=>"Authorize musicOS in your browser, then try again.",15=>"Authorization expired. Start connecting again.",11|16=>"Last.fm is temporarily unavailable; queued listens are retained.",29=>"Last.fm is rate limiting requests; queued listens will retry shortly.",_=>"Last.fm could not complete the request. Try again later." };
         return Err(LastfmError { code, message }.into());
-    }
-    if status == 429 || status >= 500 {
-        bail!("Last.fm is temporarily unavailable; queued listens are retained.");
     }
     if !(200..300).contains(&status) {
         return Err(LastfmError {
@@ -271,7 +271,8 @@ struct Worker {
     last_tick: Instant,
     last_retry: Instant,
     retry_delay: Duration,
-    batch_limit: usize,
+    // Listens of a refused batch still to be resent one at a time.
+    isolating: usize,
     discord_key: String,
     discord_retry: Instant,
     covers: BTreeMap<String, CoverLookup>,
@@ -606,7 +607,10 @@ impl Worker {
             self.retry_delay = RETRY_CEILING;
             return;
         }
-        let (count, params) = scrobble_batch(&self.journal.queue, self.batch_limit);
+        let (count, params) = scrobble_batch(
+            &self.journal.queue,
+            if self.isolating > 0 { 1 } else { SCROBBLE_BATCH },
+        );
         match self.lastfm("track.scrobble", params, true) {
             Ok(v) => {
                 let accepted = lastfm_count(&v["scrobbles"]["@attr"]["accepted"]);
@@ -626,10 +630,7 @@ impl Worker {
                     return;
                 }
                 self.journal = journal;
-                // Stay on single listens until the refused one is found and dropped.
-                if self.journal.queue.is_empty() {
-                    self.batch_limit = SCROBBLE_BATCH;
-                }
+                self.isolating = self.isolating.saturating_sub(count);
                 self.status.lastfm = match (accepted, ignored) {
                     (0, _) if count == 1 => "Last.fm declined this listen".into(),
                     (0, _) => format!("Last.fm declined {count} listens"),
@@ -646,7 +647,7 @@ impl Worker {
             }
             Err(e) if batch_refused(&e) && count > 1 => {
                 // Find the listen Last.fm refuses by sending one at a time.
-                self.batch_limit = 1;
+                self.isolating = count;
                 self.retry_delay = Duration::from_secs(2);
             }
             Err(e) if listen_rejected(&e) => {
@@ -659,7 +660,7 @@ impl Worker {
                     return;
                 }
                 self.journal = journal;
-                self.batch_limit = SCROBBLE_BATCH;
+                self.isolating = 0;
                 self.status.lastfm = "Last.fm declined this listen".into();
                 self.retry_delay = Duration::from_secs(2);
             }
@@ -793,7 +794,7 @@ impl IntegrationService {
             last_tick: Instant::now(),
             last_retry: Instant::now(),
             retry_delay: Duration::ZERO,
-            batch_limit: SCROBBLE_BATCH,
+            isolating: 0,
             discord_key: String::new(),
             discord_retry: Instant::now() - Duration::from_secs(20),
             covers: BTreeMap::new(),
@@ -1299,6 +1300,8 @@ mod listening_delivery_tests {
         assert!(!batch_refused(&limited));
         for status in [429, 503] {
             assert!(!batch_refused(&lastfm_body(status, "<html>busy</html>").unwrap_err()));
+            let coded = lastfm_body(status, r#"{"error":8,"message":"Operation failed"}"#);
+            assert!(!batch_refused(&coded.unwrap_err()));
         }
         assert!(lastfm_body(200, "not json").is_err());
         assert_eq!(lastfm_body(200, r#"{"ok":1}"#).unwrap()["ok"], 1);
