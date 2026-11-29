@@ -72,10 +72,24 @@ function path(points: Point[], closed: boolean) {
   // Dense samples retain the source's rounded corners without spline overshoot.
   return points.map((p, i) => `${i ? "L" : "M"}${p.x.toFixed(3)},${p.y.toFixed(3)}`).join(" ") + (closed ? " Z" : "");
 }
-function color(a: string, b: string, t: number) {
-  const x = a.match(/[\d.]+/g)?.map(Number), y = b.match(/[\d.]+/g)?.map(Number);
+function colorChannels(value: string) {
+  const match = /^(?:(color)\(srgb\s+|rgba?\()([^()]+)\)$/i.exec(value);
+  if (!match) return;
+  const parts = match[2].trim().split(/[\s,/]+/);
+  if (parts.length !== 3 && parts.length !== 4) return;
+  const srgb = Boolean(match[1]);
+  const channels = parts.map((part, i) => part.endsWith("%")
+    ? Number(part.slice(0, -1)) * (i === 3 ? .01 : 255 / 100)
+    : Number(part) * (srgb && i < 3 ? 255 : 1));
+  if (!channels.every(Number.isFinite)) return;
+  return [channels[0], channels[1], channels[2], channels[3] ?? 1];
+}
+export function interpolateColor(a: string, b: string, t: number) {
+  const x = colorChannels(a), y = colorChannels(b);
   if (!x || !y) return t < .5 ? a : b;
-  return `rgb(${x.slice(0, 3).map((v, i) => Math.round(v + (y[i] - v) * t)).join(",")})`;
+  const [r,g,bChannel,alpha] = x.map((v, i) => v + (y[i] - v) * t);
+  const rgb = [r,g,bChannel].map(Math.round).join(",");
+  return alpha === 1 ? `rgb(${rgb})` : `rgba(${rgb},${alpha})`;
 }
 
 export function prepareSvgMorph(host: HTMLElement, from: string, to: string, duration: number) {
@@ -105,8 +119,8 @@ export function prepareSvgMorph(host: HTMLElement, from: string, to: string, dur
     const t = progress < .5 ? 4 * progress ** 3 : 1 - (-2 * progress + 2) ** 3 / 2;
     for (const { start, target, left, right, element } of pairs) {
       element.setAttribute("d", path(start.map((p, i) => ({ x: p.x + (target[i].x - p.x) * t, y: p.y + (target[i].y - p.y) * t })), (right ?? left).closed));
-      element.setAttribute("fill", color((left ?? right).fill, (right ?? left).fill, t));
-      element.setAttribute("stroke", color((left ?? right).stroke, (right ?? left).stroke, t));
+      element.setAttribute("fill", interpolateColor((left ?? right).fill, (right ?? left).fill, t));
+      element.setAttribute("stroke", interpolateColor((left ?? right).stroke, (right ?? left).stroke, t));
       element.setAttribute("stroke-width", String((left ?? right).width + ((right ?? left).width - (left ?? right).width) * t));
       element.setAttribute("opacity", String(!left ? t : !right ? 1 - t : 1));
     }
