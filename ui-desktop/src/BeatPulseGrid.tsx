@@ -4,13 +4,22 @@ import {clockPosition,currentPlaybackClock,subscribePlaybackClock} from './playb
 import type {AlbumPalette} from './visualizer';
 import {prepareSvgMorph} from './svgMorph';
 
+const beatLead=.1;
 export function beatPosition(position:number,bpm?:number,offset=0){
- return Number.isFinite(position)&&Number.isFinite(offset)&&bpm!==undefined&&Number.isFinite(bpm)&&bpm>=20&&bpm<=400?(position-offset)*bpm/60+.1:null;
+ return Number.isFinite(position)&&Number.isFinite(offset)&&bpm!==undefined&&Number.isFinite(bpm)&&bpm>=20&&bpm<=400?(position-offset)*bpm/60+beatLead:null;
 }
-export function ripplePulse(beat:number|null,distance:number){
+export function ripplePulse(beat:number|null,distance:number,attack=0){
  if(beat===null)return 0;
  const phase=((beat-distance*.16)%1+1)%1;
- return Math.max(0,1-phase/.65)**2;
+ const decay=Math.max(0,1-phase/.65)**2;
+ if(phase>1-attack){
+  const rise=1-(1-phase)/attack;
+  return Math.max(decay,rise*rise*(3-2*rise));
+ }
+ return decay;
+}
+export function rippleGlow(beat:number|null,distance:number,strength:number,attack:number){
+ return beat===null?strength:.24*strength+Math.min(.32,.76*strength)*ripplePulse(beat,distance,attack);
 }
 export function downbeatGlyph(beat:number|null,index:number){
  if(beat===null||beat<0)return 0;
@@ -35,6 +44,7 @@ export default function BeatPulseGrid({
   beatSync = true, bpm, offset, trackId, playing, active, reduced, palette,
 }: BeatPulseGridProps) {
  const host = useRef<HTMLDivElement>(null);
+ const glyphPlayback = useRef<{trackId?:number;paused?:boolean;heldBar?:number}>({});
  const [size, setSize] = useState({ columns: 3, rows: 3 });
 
  useEffect(() => {
@@ -76,6 +86,18 @@ export default function BeatPulseGrid({
   const paint=(animated:boolean,now=0)=>{
    const clock=currentPlaybackClock();
    const beat=animated&&beatSync?beatPosition(clockPosition(clock,now),bpm,offset):null;
+   const rippleBeat=beat===null?null:beat-beatLead;
+   const attack=Math.min(.65,.08*(bpm??0)*clock.speed/60);
+   const bar=beat===null?undefined:Math.floor(beat/4);
+   if(animated){
+    if(glyphPlayback.current.trackId!==trackId)glyphPlayback.current={trackId};
+    if(glyphPlayback.current.paused){
+     glyphPlayback.current.paused=false;
+     glyphPlayback.current.heldBar=bar;
+    }
+    if(glyphPlayback.current.heldBar!==bar)glyphPlayback.current.heldBar=undefined;
+   }
+   const holdGlyphs=!animated||(bar!==undefined&&glyphPlayback.current.heldBar===bar);
    const elapsed=previousFrame===undefined?16:Math.max(0,Math.min(80,now-previousFrame));
    previousFrame=animated?now:undefined;
    for(let i=0;i<envelope.length;i++){
@@ -90,8 +112,9 @@ export default function BeatPulseGrid({
    cells.forEach((cell,index)=>{
     const band=envelope[index%envelope.length];
     const strength=.6*energy+.4*band;
-    const wave=beat===null?1:.24+.76*ripplePulse(beat,cell.distance);
-    const pulse=Math.round(strength*wave*256)/256;
+    const targetPulse=Math.round(rippleGlow(rippleBeat,cell.distance,strength,attack)*256)/256;
+    const maxStep=Math.round(.006*elapsed*256)/256;
+    const pulse=rippleBeat===null||cell.pulse<0?targetPulse:Math.max(cell.pulse-maxStep,Math.min(cell.pulse+maxStep,targetPulse));
     if(pulse!==cell.pulse){
      const scale=.68+cell.depth*.32+pulse*.32;
      cell.node.style.transform=`translate(${cell.x*pulse*12}px,${cell.y*pulse*12}px) scale(${scale}) rotate(${cell.rotation}deg)`;
@@ -99,9 +122,9 @@ export default function BeatPulseGrid({
      cell.node.style.setProperty('--beat-glow',String(pulse));
      cell.pulse=pulse;
     }
-    const selected=downbeatGlyph(beat,index);
+    const selected=holdGlyphs?Math.max(0,cell.selected):downbeatGlyph(beat,index);
     const name=cell.icons[selected].dataset.icon;
-    const secondThump=name==='hearted'&&beat!==null ? .38*ripplePulse(beat-.18,cell.distance)*strength : 0;
+    const secondThump=name==='hearted'&&rippleBeat!==null ? .38*ripplePulse(rippleBeat-.18,cell.distance,attack)*strength : 0;
     const drive=Math.round(Math.min(1,pulse+secondThump)*64)/64;
     if(drive!==cell.drive||selected!==cell.selected){
      cell.node.style.setProperty('--glyph-drive',String(drive));
@@ -155,6 +178,7 @@ export default function BeatPulseGrid({
     grid.toggleAttribute('data-settling',available);
     if(resting)return;
     resting=true;
+    if(available&&glyphPlayback.current.trackId===trackId)glyphPlayback.current.paused=true;
     stop();
     morphs.forEach((_,host)=>clearMorph(host));
     paint(false);
