@@ -1,7 +1,11 @@
 import {afterEach,describe,expect,it,vi} from 'vitest';
 import {cleanup,render,within} from '@testing-library/react';
 import BeatPulseGrid,{beatPosition,downbeatGlyph,gridSize,rippleGlow,ripplePulse} from '../src/BeatPulseGrid';
-vi.mock('../src/AssetIcon',()=>({AssetIcon:({name}:{name:string})=><i className="asset-icon" data-icon={name}/>}));
+vi.mock('../src/AssetIcon',()=>({AssetIcon:({name}:{name:string})=><i className="asset-icon" data-icon={name}><svg /></i>}));
+vi.mock('../src/svgMorph',()=>({prepareSvgMorph:(host:HTMLElement)=>{
+ host.dataset.morphing='true';
+ return ()=>true;
+}}));
 const feed=vi.hoisted(()=>({clock:{trackId:1,playing:true,position:2,speed:1,levels:[] as number[]},position:vi.fn(()=>2)}));
 vi.mock('../src/playbackFeed',()=>({currentPlaybackClock:()=>feed.clock,clockPosition:feed.position,subscribePlaybackClock:()=>()=>{}}));
 afterEach(()=>{cleanup();vi.unstubAllGlobals();});
@@ -60,5 +64,31 @@ describe('motion lifecycle',()=>{
  });
  it('renders a static decorative grid with no rAF in Reduced Motion',()=>{const {request}=setup();const view=render(<BeatPulseGrid playing active reduced trackId={1} bpm={120}/>);expect(within(view.container).queryAllByRole('button')).toHaveLength(0);expect(view.container.querySelector('[aria-hidden=true]')).not.toBeNull();expect(new Set(Array.from(view.container.querySelectorAll('[data-icon]'),icon=>icon.getAttribute('data-icon'))).size).toBe(7);expect(request).not.toHaveBeenCalled();});
  it('cancels its sole frame on pause and unmount',()=>{const {request,cancel}=setup();const view=render(<BeatPulseGrid playing active reduced={false} trackId={1} bpm={120}/>);expect(request).toHaveBeenCalledTimes(1);view.rerender(<BeatPulseGrid playing={false} active reduced={false} trackId={1} bpm={120}/>);expect(cancel).toHaveBeenCalledWith(1);expect(request).toHaveBeenCalledTimes(1);view.unmount();});
+ it('reveals each morph target on pause and holds the same glyphs on resume',()=>{
+  const {request}=setup();
+  feed.position.mockReturnValue(1);
+  const props={active:true,reduced:false,trackId:1,bpm:120};
+  const view=render(<BeatPulseGrid {...props} playing/>);
+  const glyphs=()=>Array.from(view.container.querySelectorAll('[data-beat-selected]'));
+  const tick=(now:number)=>request.mock.calls.at(-1)![0](now);
+  tick(16);
+  feed.position.mockReturnValue(2);
+  tick(32);
+  const selected=glyphs();
+  expect(view.container.querySelector('[data-morphing=true]')).not.toBeNull();
+  expect(selected[0]).toHaveAttribute('data-icon','hearted');
+  view.rerender(<BeatPulseGrid {...props} playing={false}/>);
+  expect(view.container.querySelector('[data-morphing=true]')).toBeNull();
+  expect(glyphs()).toEqual(selected);
+  feed.position.mockReturnValue(1.94);
+  view.rerender(<BeatPulseGrid {...props} playing/>);
+  tick(48);
+  expect(glyphs()).toEqual(selected);
+  expect(view.container.querySelector('[data-morphing=true]')).toBeNull();
+  feed.position.mockReturnValue(4);
+  tick(64);
+  expect(glyphs()).not.toEqual(selected);
+  feed.position.mockReturnValue(2);
+ });
  it('does not schedule frames for inactive or hidden views',()=>{const {request}=setup();const view=render(<BeatPulseGrid playing active={false} reduced={false} trackId={1} bpm={120}/>);expect(request).not.toHaveBeenCalled();view.unmount();vi.spyOn(document,'hidden','get').mockReturnValue(true);render(<BeatPulseGrid playing active reduced={false} trackId={1} bpm={120}/>);expect(request).not.toHaveBeenCalled();vi.restoreAllMocks();});
 });

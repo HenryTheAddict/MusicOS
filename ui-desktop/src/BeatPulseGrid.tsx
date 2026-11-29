@@ -44,6 +44,7 @@ export default function BeatPulseGrid({
   beatSync = true, bpm, offset, trackId, playing, active, reduced, palette,
 }: BeatPulseGridProps) {
  const host = useRef<HTMLDivElement>(null);
+ const glyphPlayback = useRef<{trackId?:number;paused?:boolean;heldBar?:number}>({});
  const [size, setSize] = useState({ columns: 3, rows: 3 });
 
  useEffect(() => {
@@ -87,6 +88,16 @@ export default function BeatPulseGrid({
    const beat=animated&&beatSync?beatPosition(clockPosition(clock,now),bpm,offset):null;
    const rippleBeat=beat===null?null:beat-beatLead;
    const attack=Math.min(.65,.08*(bpm??0)*clock.speed/60);
+   const bar=beat===null?undefined:Math.floor(beat/4);
+   if(animated){
+    if(glyphPlayback.current.trackId!==trackId)glyphPlayback.current={trackId};
+    if(glyphPlayback.current.paused){
+     glyphPlayback.current.paused=false;
+     glyphPlayback.current.heldBar=bar;
+    }
+    if(glyphPlayback.current.heldBar!==bar)glyphPlayback.current.heldBar=undefined;
+   }
+   const holdGlyphs=!animated||(bar!==undefined&&glyphPlayback.current.heldBar===bar);
    const elapsed=previousFrame===undefined?16:Math.max(0,Math.min(80,now-previousFrame));
    previousFrame=animated?now:undefined;
    for(let i=0;i<envelope.length;i++){
@@ -111,7 +122,7 @@ export default function BeatPulseGrid({
      cell.node.style.setProperty('--beat-glow',String(pulse));
      cell.pulse=pulse;
     }
-    const selected=downbeatGlyph(beat,index);
+    const selected=holdGlyphs?Math.max(0,cell.selected):downbeatGlyph(beat,index);
     const name=cell.icons[selected].dataset.icon;
     const secondThump=name==='hearted'&&rippleBeat!==null ? .38*ripplePulse(rippleBeat-.18,cell.distance,attack)*strength : 0;
     const drive=Math.round(Math.min(1,pulse+secondThump)*64)/64;
@@ -167,6 +178,7 @@ export default function BeatPulseGrid({
     grid.toggleAttribute('data-settling',available);
     if(resting)return;
     resting=true;
+    if(available&&glyphPlayback.current.trackId===trackId)glyphPlayback.current.paused=true;
     stop();
     morphs.forEach((_,host)=>clearMorph(host));
     paint(false);
