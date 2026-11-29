@@ -19,9 +19,16 @@ import type {
   Task,
 } from "./types";
 export const native = isTauri();
-const localRequests = new ArtworkRequestCache<string | null>(1024);
+const localRequests = new Map<string, Promise<string | null>>();
 export function libraryArtwork(trackId: number, perTrack=false) {
-  return localRequests.get(`${trackId}:${perTrack}`, () => call("library_artwork", { trackId, perTrack }));
+  const key=`${trackId}:${perTrack}`;
+  let request = localRequests.get(key);
+  if (!request) {
+    request = call("library_artwork", { trackId, perTrack });
+    localRequests.set(key, request);
+    request.catch(() => localRequests.delete(key));
+  }
+  return request;
 }
 export function invalidateArtwork() {
   localRequests.clear();
