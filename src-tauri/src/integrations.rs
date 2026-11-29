@@ -820,7 +820,7 @@ mod tests {
                 ..Default::default()
             }),
             queue_index: Some(0),
-            queue_entry_ids: vec![10, 11],
+            queue_entry_ids: [10, 11].into(),
             is_playing: true,
             listened: Some(25.),
             ..Default::default()

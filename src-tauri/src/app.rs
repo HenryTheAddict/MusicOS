@@ -26,7 +26,7 @@ use musicos_desktop::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -99,7 +99,7 @@ pub struct AppState {
     stopped: AtomicBool,
     metadata_running: AtomicBool,
     startup_ready: AtomicBool,
-    library_snapshot: Mutex<Option<library::Library>>,
+    library_snapshot: Mutex<Option<Arc<library::Library>>>,
     artist_jobs: Mutex<std::collections::BTreeSet<String>>,
     artist_running: AtomicBool,
 }
@@ -449,7 +449,7 @@ fn queue_artist(app: &tauri::AppHandle, name: &str) {
             .remove(&name);
     });
 }
-fn load_library(app: &tauri::AppHandle) -> Result<library::Library> {
+fn load_library(app: &tauri::AppHandle) -> Result<Arc<library::Library>> {
     let state = app.state::<AppState>();
     let config = state.config();
     let mut snapshot = LocalLibraryRepository::new(&config.db_path, &config.media_dir)
@@ -513,37 +513,60 @@ fn load_library(app: &tauri::AppHandle) -> Result<library::Library> {
     if let Ok(db)=musicos_init::database::Connection::open(&config.db_path){for album in &mut result.albums {
         if album.release_type.is_none(){if let Ok(kind)=db.query_row("SELECT kind FROM desktop_album_type_v1 WHERE album_id=?",[&album.id],|r|r.get::<_,String>(0)){album.release_type=Some(kind);album.release_type_source=Some("verified_release".into());}}
     }}
-    for album in &mut result.albums {
-        let mut discs=std::collections::BTreeMap::<i32,usize>::new();let mut tagged=false;let mut expected_discs=1;for id in &album.track_ids{if let Some(meta)=metadata.get(id){expected_discs=expected_discs.max(meta.release_disc_total.unwrap_or(1));if let Some(total)=meta.release_track_total{tagged=true;let disc=result.tracks.iter().find(|t|t.id==*id).map(|t|t.disc_number.max(1)).unwrap_or(1);let entry=discs.entry(disc).or_default();*entry=(*entry).max(total as usize);}}}
-        let total=if tagged{discs.values().sum::<usize>().max(album.track_ids.len())}else{album.track_ids.len()};let total=if expected_discs as usize>discs.len().max(1){total.max(7)}else{total};album.release_track_total=tagged.then_some(total);library::infer_release_type(album,total);if tagged&&album.release_type_source.as_deref()==Some("count_fallback"){album.release_type_source=Some("tagged_total_fallback".into());}
-    }
-    // Per-song artwork can differ from the album's chosen cover. Register all
-    // actual local artwork before the first frontend image request, avoiding a
-    // cached asset-denied response followed by repeated extraction retries.
-    for track in &result.tracks {
-        if let Some(path) = &track.cover_art_path {
-            allow_art(app, &path.to_string_lossy());
-        }
-    }
+    apply_release_totals(&mut result, &metadata);
     for a in &mut result.artists {
         // Opening Library reads cached portraits. Only visible artist requests
         // schedule provider work; a library refresh is not an enrichment job.
         a.portrait = providers::cached_artist_info(&a.name).and_then(|info| info.portrait);
-        if let Some(p) = &a.portrait {
-            allow_art(app, p)
-        }
     }
     for a in &mut result.albums {
         if a.cover.as_ref().is_some_and(|p| !Path::new(p).is_file()) {
             a.cover = None;
         }
-        if let Some(p) = &a.cover {
-            allow_art(app, p);
+    }
+    // Register local artwork before the first image request, once per distinct path.
+    let mut seen = HashSet::new();
+    for path in result.tracks.iter().filter_map(|t| t.cover_art_path.as_deref())
+        .chain(result.artists.iter().filter_map(|a| a.portrait.as_deref().map(Path::new)))
+        .chain(result.albums.iter().filter_map(|a| a.cover.as_deref().map(Path::new)))
+    {
+        if seen.insert(path) {
+            allow_art(app, &path.to_string_lossy());
         }
     }
     *state.album_artwork.lock().unwrap_or_else(|e|e.into_inner())=result.tracks.iter().map(|t|(t.id,t.cover_art_path.clone())).collect();
-    *state.library_snapshot.lock().unwrap_or_else(|e|e.into_inner())=Some(result.clone());
+    let result = Arc::new(result);
+    *state.library_snapshot.lock().unwrap_or_else(|e|e.into_inner())=Some(Arc::clone(&result));
     Ok(result)
+}
+
+fn apply_release_totals(library: &mut library::Library, metadata: &HashMap<i64, crate::desktop_metadata::Metadata>) {
+    let disc_numbers: HashMap<_, _> = library.tracks.iter().filter_map(|track| {
+        metadata.get(&track.id)?.release_track_total?;
+        Some((track.id, track.disc_number.max(1)))
+    }).collect();
+    for album in &mut library.albums {
+        let mut discs = BTreeMap::<i32, usize>::new();
+        let mut expected_discs = 1;
+        for id in &album.track_ids {
+            let Some(meta) = metadata.get(id) else { continue };
+            expected_discs = expected_discs.max(meta.release_disc_total.unwrap_or(1));
+            if let Some(total) = meta.release_track_total {
+                let count = discs.entry(disc_numbers.get(id).copied().unwrap_or(1)).or_default();
+                *count = (*count).max(total as usize);
+            }
+        }
+        let mut total = discs.values().sum::<usize>().max(album.track_ids.len());
+        if expected_discs as usize > discs.len().max(1) {
+            total = total.max(7);
+        }
+        let tagged = !discs.is_empty();
+        album.release_track_total = tagged.then_some(total);
+        library::infer_release_type(album, total);
+        if tagged && album.release_type_source.as_deref() == Some("count_fallback") {
+            album.release_type_source = Some("tagged_total_fallback".into());
+        }
+    }
 }
 // Borrow the published state. Tauri serializes only events that actually
 // change, and clock ticks avoid constructing and cloning an intermediate JSON tree.
@@ -666,7 +689,7 @@ async fn bootstrap(app: tauri::AppHandle) -> ApiResult<Value> {
     .await
 }
 #[tauri::command]
-async fn refresh_library(app: tauri::AppHandle) -> ApiResult<library::Library> {
+async fn refresh_library(app: tauri::AppHandle) -> ApiResult<Arc<library::Library>> {
     blocking(move || load_library(&app)).await
 }
 #[tauri::command]
@@ -1241,12 +1264,12 @@ fn library_task(app: tauri::AppHandle, request: TaskRequest) -> ApiResult<()> {
             if kind == "enrich" {
                 let library = load_library(&app)?;
                 let (ids, albums) = if let Some(id) = request.album_id.as_deref() {
-                    let ids = library.albums.into_iter().find(|album| album.id == id)
-                        .context("This album is no longer in your library")?.track_ids;
+                    let ids = library.albums.iter().find(|album| album.id == id)
+                        .context("This album is no longer in your library")?.track_ids.clone();
                     (ids.clone(),vec![ids])
                 } else {
-                    let ids = library.tracks.into_iter().map(|track|track.id).collect();
-                    let albums = library.albums.into_iter().map(|album|album.track_ids).collect();
+                    let ids = library.tracks.iter().map(|track|track.id).collect();
+                    let albums = library.albums.iter().map(|album|album.track_ids.clone()).collect();
                     (ids,albums)
                 };
                 let p = musicos_desktop::local::enrichment::find_metadata_suggestions_for_albums(
@@ -1738,7 +1761,7 @@ async fn relocate_source(app:tauri::AppHandle,id:i64,directory:String)->ApiResul
 #[tauri::command]
 async fn organize_files(app:tauri::AppHandle,action:String,token:Option<String>)->ApiResult<Value>{
  blocking(move||{let state=app.state::<AppState>();let mut task=state.task.lock().unwrap_or_else(|e|e.into_inner());anyhow::ensure!(!task.running,"Wait for the current library task to finish");state.cancel.store(false,Ordering::Relaxed);*task=Task{running:true,kind:"organize".into(),message:"Preparing file organization".into(),..Default::default()};drop(task);
- let result=(||->Result<Value>{let config=state.config();if action=="preview"{return Ok(serde_json::to_value(crate::file_organization::preview_with_progress(&config.db_path,&load_library(&app)?,&state.cancel,|processed,total|{let task=Task{running:true,kind:"organize".into(),processed,total,message:format!("Checking {processed} of {total} files"),..Default::default()};*state.task.lock().unwrap_or_else(|e|e.into_inner())=task.clone();let _=app.emit("task",task);})?)?);}
+ let result=(||->Result<Value>{let config=state.config();if action=="preview"{return Ok(serde_json::to_value(crate::file_organization::preview_with_progress(&config.db_path,load_library(&app)?.as_ref(),&state.cancel,|processed,total|{let task=Task{running:true,kind:"organize".into(),processed,total,message:format!("Checking {processed} of {total} files"),..Default::default()};*state.task.lock().unwrap_or_else(|e|e.into_inner())=task.clone();let _=app.emit("task",task);})?)?);}
  let service=state.playback.lock().unwrap_or_else(|e|e.into_inner());anyhow::ensure!(!service.snapshot().is_playing,"Pause playback before moving music files");
  let result=match action.as_str(){"apply"=>crate::file_organization::apply_with_progress(&config.db_path,token.as_deref().context("Preview first")?,&state.cancel,|completed,total|{let progress=Task{running:true,kind:"organize".into(),message:format!("Organized {completed} of {total} files"),processed:completed,total,..Default::default()};*state.task.lock().unwrap_or_else(|e|e.into_inner())=progress.clone();let _=app.emit("task",progress);}),"undo"=>crate::file_organization::undo(&config.db_path),"recover"=>crate::file_organization::recover(&config.db_path).map(|_|0),_=>anyhow::bail!("Unknown organization action")};
  // Even a partial move keeps its durable path and must refresh queued paths.
@@ -1872,7 +1895,7 @@ async fn wifi_sync(app:tauri::AppHandle,action:String,track_ids:Option<Vec<i64>>
     state.wifi.enable_remote_host(client,std::sync::Arc::new(move||{
         let state=remote_app.state::<AppState>();
         let cached=state.library_snapshot.lock().unwrap_or_else(|e|e.into_inner()).clone();
-        if let Some(library)=cached {Ok(library)}else{load_library(&remote_app)}
+        Ok(cached.map_or_else(||load_library(&remote_app),Ok)?.as_ref().clone())
     }));
     let notify=app.clone();let db=app.state::<AppState>().config().db_path;
     app.state::<AppState>().wifi.configure(db,std::sync::Arc::new(move|result|{let event=if let (Some(id),Some(favorited))=(result["track_id"].as_i64(),result["favorited"].as_bool()){json!({"reason":"favorites","favorite_updates":[{"track_id":id,"favorited":favorited}]})}else{json!({"reason":"collections"})};let _=notify.emit("library-changed",event);}));
@@ -2300,6 +2323,37 @@ fn listening_to_send(snapshot:&LocalPlaybackSnapshot,wanted:musicos_desktop::loc
 mod tests {
     use super::*;
     #[test]
+    fn release_totals_preserve_disc_maxima_and_incomplete_album_inference() {
+        use crate::desktop_metadata::Metadata;
+        let track = |id, album: &str, disc_number| Track {
+            id,
+            artist: "Test Artist".into(),
+            album: album.into(),
+            disc_number,
+            ..Default::default()
+        };
+        let mut library = library::group(musicos_desktop::models::LibrarySnapshot {
+            tracks: vec![track(1, "Complete", 0), track(2, "Complete", 1),
+                track(3, "Complete", 2), track(4, "Incomplete", 1), track(5, "Untagged", 1)],
+            ..Default::default()
+        });
+        let tagged = |total| Metadata {
+            release_track_total: Some(total),
+            release_disc_total: Some(2),
+            ..Default::default()
+        };
+        apply_release_totals(&mut library, &HashMap::from([
+            (1, tagged(3)), (2, tagged(4)), (3, tagged(4)), (4, tagged(3)),
+        ]));
+        let album = |title| library.albums.iter().find(|a| a.title == title).unwrap();
+        assert_eq!(album("Complete").release_track_total, Some(8));
+        assert_eq!(album("Incomplete").release_track_total, Some(7));
+        assert_eq!(album("Incomplete").release_type_source.as_deref(), Some("tagged_total_fallback"));
+        assert_eq!(album("Untagged").release_track_total, None);
+        assert_eq!(album("Untagged").release_type.as_deref(), Some("single"));
+    }
+
+    #[test]
     fn song_listening_waits_for_crossfades_and_previews_and_retries_after_restore() {
         use musicos_desktop::local::listening::Listening;
         let wanted=Listening{reverb:0.45,..Default::default()};
@@ -2344,7 +2398,7 @@ mod tests {
     fn dj_queue_previews_the_beats_in_the_order_it_selects() {
         let mut snapshot = LocalPlaybackSnapshot {
             queue: [1, 2, 3, 2, 4].map(|id| Track { id, duration: 180, available: true, ..Default::default() }).into(),
-            queue_entry_ids: vec![11, 12, 13, 14, 15],
+            queue_entry_ids: [11, 12, 13, 14, 15].into(),
             pinned_entries: vec![14],
             queue_index: Some(0),
             dj_mode: true,
