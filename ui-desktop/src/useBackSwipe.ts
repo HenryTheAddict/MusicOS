@@ -275,13 +275,13 @@ export function useBackSwipe(root:RefObject<HTMLElement|null>,enabled:boolean,ca
   paint();
   page.getAnimations({subtree:true}).filter(a=>a.id.includes('reveal')||a.id.includes('navigation')).forEach(a=>a.cancel());
  };
- const releaseVelocity=()=>performance.now()-motionAt>120?0:performance.now()-peakAt<100?Math.max(velocity,peakVelocity):velocity;
- const settle=(delay:number)=>{
+ const releaseVelocity=(at:number)=>at-motionAt>120?0:at-peakAt<100?Math.max(velocity,peakVelocity):velocity;
+ const settle=(delay:number,at=performance.now()+delay)=>{
   clearTimeout(timer);
   timer=window.setTimeout(()=>{
    fingers=false;
    ending=false;
-   finish(shouldCommitSwipe(-x,width,releaseVelocity()));
+   finish(shouldCommitSwipe(-x,width,releaseVelocity(Math.max(at,motionAt))));
   },delay);
  };
  const wheel=(event:WheelEvent)=>{
@@ -335,9 +335,11 @@ export function useBackSwipe(root:RefObject<HTMLElement|null>,enabled:boolean,ca
   }else if(value===2||value===4){
    // AppKit can announce the release before WebKit delivers the last wheel event.
    // Give that final sample a frame to catch up.
-   fingers=false;ending=true;
+   fingers=false;
    if(value===4)momentum=true;
-   settle(24);
+   if(ending)return;
+   ending=true;
+   settle(24,performance.now());
   }else if(value===3){fingers=false;ending=false;finish(false);}
   else if(value===5){momentum=false;last=performance.now();}
  };
