@@ -145,6 +145,7 @@ for(const {preset,scene,cell,property,rest} of [
   await page.mouse.move(300,120);
   await player.getByRole('button',{name:'Play',exact:true}).click();
   await expect.poll(drive).not.toBe(rest);
+  await page.waitForTimeout(650);
   const live=await drive();
   await expect.poll(drive).not.toBe(live);
   const pause=player.getByRole('button',{name:'Pause',exact:true});
