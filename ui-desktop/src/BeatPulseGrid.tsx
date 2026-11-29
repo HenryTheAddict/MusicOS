@@ -1,8 +1,8 @@
-import {useEffect,useRef,useState,type CSSProperties} from 'react';
+import {useEffect,useLayoutEffect,useRef,useState,type CSSProperties} from 'react';
 import {AssetIcon} from './AssetIcon';
 import {clockPosition,currentPlaybackClock,subscribePlaybackClock} from './playbackFeed';
 import type {AlbumPalette} from './visualizer';
-import {morphSvg} from './svgMorph';
+import {prepareSvgMorph} from './svgMorph';
 
 export function beatPosition(position:number,bpm?:number,offset=0){
  return Number.isFinite(position)&&Number.isFinite(offset)&&bpm!==undefined&&Number.isFinite(bpm)&&bpm>=20&&bpm<=400?(position-offset)*bpm/60+.1:null;
@@ -48,7 +48,7 @@ export default function BeatPulseGrid({
   return () => observer.disconnect();
  }, []);
 
- useEffect(() => {
+ useLayoutEffect(() => {
   const grid = host.current;
   if (!grid) return;
   const radius=Math.max(1,Math.hypot((size.columns-1)/2,(size.rows-1)/2));
@@ -58,24 +58,24 @@ export default function BeatPulseGrid({
    const distance=Math.hypot(x,y);
    const icons=Array.from(node.querySelectorAll<HTMLElement>('.asset-icon'));
    const morph=node.querySelector<HTMLElement>('.beat-pulse-morph')!;
-   icons.forEach(icon=>{icon.style.opacity='0';delete icon.dataset.beatSelected;});
    const depth=1-distance/radius;
    const wave=icons.find(icon=>icon.dataset.icon==='Lossless')?.querySelector('path');
-   return {node:node as HTMLElement,icons,morph,wave,depth,pulse:-1,drive:-1,x:x/(distance||1),y:y/(distance||1),distance,rotation:Math.sin(index*2.4)*8,selected:-1};
+   const selected=icons.findIndex(icon=>icon.dataset.beatSelected==='true');
+   return {node:node as HTMLElement,icons,morph,wave,depth,pulse:-1,drive:-1,x:x/(distance||1),y:y/(distance||1),distance,rotation:Math.sin(index*2.4)*8,selected};
   });
   let frame:number|undefined;
   let previousFrame:number|undefined;
+  let resting=false;
   const envelope=[0,0,0];
-  const morphs=new Map<HTMLElement,()=>void>();
+  const morphs=new Map<HTMLElement,(now:number)=>boolean>();
   function clearMorph(host:HTMLElement) {
-   morphs.get(host)?.();
    morphs.delete(host);
    delete host.dataset.morphing;
    host.replaceChildren();
   }
   const paint=(animated:boolean,now=0)=>{
    const clock=currentPlaybackClock();
-   const beat=animated&&beatSync?beatPosition(clockPosition(clock),bpm,offset):null;
+   const beat=animated&&beatSync?beatPosition(clockPosition(clock,now),bpm,offset):null;
    const elapsed=previousFrame===undefined?16:Math.max(0,Math.min(80,now-previousFrame));
    previousFrame=animated?now:undefined;
    for(let i=0;i<envelope.length;i++){
@@ -85,6 +85,8 @@ export default function BeatPulseGrid({
     envelope[i]=animated?envelope[i]+(target-envelope[i])*(1-Math.exp(-elapsed/response)):0;
    }
    const energy=Math.hypot(...envelope)/Math.sqrt(envelope.length);
+   grid.style.setProperty('--beat-energy',energy.toFixed(3));
+   morphs.forEach((render,host)=>{if(!render(now))clearMorph(host);});
    cells.forEach((cell,index)=>{
     const band=envelope[index%envelope.length];
     const strength=.6*energy+.4*band;
@@ -94,6 +96,7 @@ export default function BeatPulseGrid({
      const scale=.68+cell.depth*.32+pulse*.32;
      cell.node.style.transform=`translate(${cell.x*pulse*12}px,${cell.y*pulse*12}px) scale(${scale}) rotate(${cell.rotation}deg)`;
      cell.node.style.opacity=String(Math.min(1,.3+cell.depth*.31+pulse*.55));
+     cell.node.style.setProperty('--beat-glow',String(pulse));
      cell.pulse=pulse;
     }
     const selected=downbeatGlyph(beat,index);
@@ -115,13 +118,15 @@ export default function BeatPulseGrid({
      // Only a couple of icons morph at once. Other changes keep the lighter CSS reveal.
      if(animated&&morphs.size<2&&previous?.firstElementChild&&next.firstElementChild){
       try {
-       const cancel=morphSvg(cell.morph,previous.innerHTML,next.innerHTML,260,()=>clearMorph(cell.morph));
-       if(cell.morph.dataset.morphing==='true')morphs.set(cell.morph,cancel);
+       const render=prepareSvgMorph(cell.morph,previous.innerHTML,next.innerHTML,260);
+       if(render){render(now);morphs.set(cell.morph,render);}
+       else clearMorph(cell.morph);
       } catch {
        clearMorph(cell.morph);
       }
      }
      if(previous){previous.style.opacity='0';delete previous.dataset.beatSelected;}
+     else cell.icons.forEach(icon=>{icon.style.opacity='0';});
      next.style.opacity='1';
      next.dataset.beatSelected='true';
      cell.selected=selected;
@@ -139,20 +144,23 @@ export default function BeatPulseGrid({
    frame = requestAnimationFrame(tick);
   }
 
-  function sync() {
+  const sync=()=> {
    const clock = currentPlaybackClock();
-   const shouldAnimate = active && playing && !reduced && !document.hidden
-    && clock.playing && clock.trackId === trackId;
-   if (shouldAnimate) {
+   const available = active && !reduced && !document.hidden && trackId !== undefined && clock.trackId === trackId;
+   if (available && playing && clock.playing) {
+    resting=false;
+    grid.removeAttribute('data-settling');
     if (frame === undefined) frame = requestAnimationFrame(tick);
-   } else if (frame !== undefined) {
+   } else {
+    grid.toggleAttribute('data-settling',available);
+    if(resting)return;
+    resting=true;
     stop();
     morphs.forEach((_,host)=>clearMorph(host));
     paint(false);
    }
-  }
+  };
 
-  paint(false);
   sync();
   const unsubscribe = subscribePlaybackClock(sync);
   document.addEventListener('visibilitychange', sync);

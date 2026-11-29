@@ -254,7 +254,7 @@ export default function VisualizerPlayer({ preferences, onPreferences, ...props 
             />
           )}
           {prefs.preset === movingIconsPreset && (
-            <MovingIcons trackId={trackId} playing={player.is_playing} active={props.open} reduced={reduced} palette={webPalette.current} />
+            <MovingIcons beatSync={prefs.beat_sync} bpm={bpm} offset={offset} trackId={trackId} playing={player.is_playing} active={props.open} reduced={reduced} palette={webPalette.current} />
           )}
           {!webPreset && reduced && <VisualizerStill preset={preset} palette={albumPalette} />}
           {error ? (
