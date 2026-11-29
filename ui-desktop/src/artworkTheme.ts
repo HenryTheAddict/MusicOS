@@ -1,14 +1,11 @@
 import { call, libraryArtwork, localArtwork } from "./bridge";
+import { ArtworkRequestCache } from "./artworkRequestCache";
 import type { Palette } from "./types";
-const palettes=new Map<string,Promise<Palette>>();
+const palettes=new ArtworkRequestCache<Palette>(256);
 export function clearThemeCache(){palettes.clear();}
 export async function resolveArtworkTheme(paths:(string|null|undefined)[], trackId?:number|number[]):Promise<{palette:Palette;path:string}|null> {
   async function read(path:string) {
-    let request=palettes.get(path);
-    if(!request){
-      request=(path.startsWith("https://")?localArtwork(path):Promise.resolve(path)).then(local=>call("artwork_palette",{path:local}));
-      palettes.set(path,request);request.catch(()=>palettes.delete(path));
-    }
+    const request=palettes.get(path,()=>(path.startsWith("https://")?localArtwork(path):Promise.resolve(path)).then(local=>call("artwork_palette",{path:local})));
     return {palette:await request,path};
   }
   for(const path of [...new Set(paths.filter((p):p is string=>!!p))]) {

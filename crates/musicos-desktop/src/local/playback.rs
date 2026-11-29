@@ -115,7 +115,7 @@ pub struct LocalPlaybackSnapshot {
     pub track: Option<Track>,
     pub queue: Arc<[Track]>,
     pub queue_revision: u64,
-    pub queue_entry_ids: Vec<u64>,
+    pub queue_entry_ids: Arc<[u64]>,
     pub pinned_entries: Vec<u64>,
     pub arranged_entries: Vec<u64>,
     pub plan_revision: u64,
@@ -150,7 +150,7 @@ impl Default for LocalPlaybackSnapshot {
             track: None,
             queue: Arc::from([]),
             queue_revision: 0,
-            queue_entry_ids: vec![],
+            queue_entry_ids: Arc::from([]),
             pinned_entries: vec![],
             arranged_entries: vec![],
             plan_revision: 0,
@@ -398,7 +398,9 @@ fn playback_loop(
         } else {
             Duration::from_secs(1)
         };
-        match receiver.recv_timeout(timeout) {
+        let received = receiver.recv_timeout(timeout);
+        let received_command = received.is_ok();
+        match received {
             Ok(LocalPlaybackCommand::Shutdown) => break,
             Ok(LocalPlaybackCommand::HoldAudioForUpdate { pause, hold, reply }) => {
                 let result = (|| {
@@ -467,7 +469,8 @@ fn playback_loop(
         if audio_hold.strong_count() == 0 {
             player.tick();
         }
-        if !player.has_entry_order(
+        // Deck ticks may advance the current entry but do not reorder the queue.
+        if received_command && !player.has_entry_order(
             &snapshot.read().unwrap_or_else(|e| e.into_inner()).queue_entry_ids,
         ) {
             queue = queue_snapshot(&player);
@@ -622,9 +625,9 @@ fn publish(
     };
     if let Ok(mut snapshot) = target.write() {
         let queue_entry_ids = if revision == 0 || snapshot.queue_revision != queue_revision {
-            player.entry_ids()
+            player.entry_ids().into()
         } else {
-            std::mem::take(&mut snapshot.queue_entry_ids)
+            Arc::clone(&snapshot.queue_entry_ids)
         };
         *snapshot = LocalPlaybackSnapshot {
             revision,
@@ -827,11 +830,14 @@ mod tests {
         );
         let snapshot = LocalPlaybackSnapshot {
             queue: queue.clone(),
+            queue_entry_ids: (0..10_000).collect(),
             ..Default::default()
         };
         let clone = snapshot.clone();
         assert!(Arc::ptr_eq(&snapshot.queue, &clone.queue));
+        assert!(Arc::ptr_eq(&snapshot.queue_entry_ids, &clone.queue_entry_ids));
         assert_eq!(clone.queue.len(), 10_000);
+        assert_eq!(clone.queue_entry_ids.len(), 10_000);
     }
 
     #[test]
@@ -1046,7 +1052,7 @@ mod tests {
   let temp=tempfile::tempdir().unwrap();let path=temp.path().join("test.sqlite");let db=Db::open(path.to_str().unwrap()).unwrap();let mut ids=Vec::new();
   for i in 0..4 {let audio=temp.path().join(format!("{i}.wav"));if i==1 {std::fs::write(&audio,b"corrupt audio").unwrap();}else{wave(&audio,3);}ids.push(db.insert_track(audio.to_str().unwrap(),"Automatic test","Artist","Same album",3,100,i).unwrap());}drop(db);
   let service=LocalPlaybackService::start_with_preferences(path,PlaybackPreferences{volume:0.,..Default::default()}).unwrap();service.send(LocalPlaybackCommand::SetDjMode(true)).unwrap();service.send(LocalPlaybackCommand::PlayTracks{ids:ids.clone(),start_index:0}).unwrap();
-  let end=std::time::Instant::now()+Duration::from_secs(15);let mut active=false;let mut promoted=false;let mut entries=vec![];
+  let end=std::time::Instant::now()+Duration::from_secs(15);let mut active=false;let mut promoted=false;let mut entries:Arc<[u64]>=Arc::from([]);
   while std::time::Instant::now()<end {let s=service.snapshot();if entries.is_empty()&&!s.queue_entry_ids.is_empty(){entries=s.queue_entry_ids.clone();}active|=s.dj_transition.as_ref().is_some_and(|p|p.active);promoted|=s.queue_index==Some(2);if s.queue_index==Some(3){assert!(active&&promoted,"Missing automatic overlap or intermediate promotion");assert_eq!(s.queue_entry_ids,entries);assert_eq!(s.queue.iter().map(|t|t.id).collect::<Vec<_>>(),ids);assert!(s.failed_entries.contains(&entries[1]));service.send(LocalPlaybackCommand::Pause).unwrap();return;}std::thread::sleep(Duration::from_millis(20));}
   panic!("Automatic playback stuck: {:?}",service.snapshot());
  }

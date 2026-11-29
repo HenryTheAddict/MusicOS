@@ -1,6 +1,7 @@
 import {product} from './product';
 import { convertFileSrc, invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { ArtworkRequestCache } from "./artworkRequestCache";
 import type {
   IntegrationStatus,
   IntegrationRequest,
@@ -33,15 +34,9 @@ export function invalidateArtwork() {
   localRequests.clear();
   window.dispatchEvent(new Event("musicos-artwork-invalidated"));
 }
-const cachedArtwork = new Map<string, Promise<string>>();
+const cachedArtwork = new ArtworkRequestCache<string>(256);
 export function localArtwork(url: string) {
-  let request = cachedArtwork.get(url);
-  if (!request) {
-    request = call("cache_artwork", { url });
-    cachedArtwork.set(url, request);
-    request.catch(() => cachedArtwork.delete(url));
-  }
-  return request;
+  return cachedArtwork.get(url, () => call("cache_artwork", { url }));
 }
 export const assets = Object.fromEntries(
   Object.entries(

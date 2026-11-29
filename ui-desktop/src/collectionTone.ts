@@ -5,6 +5,11 @@ import {transportTones} from './playerTheme';
 import {resolveArtworkTheme} from './artworkTheme';
 type Palette={tone:string;stops:string[];surfaces:string[]};
 const colors=new Map<string,Palette>();
+function rememberColor(key:string,palette:Palette){
+ colors.delete(key);
+ colors.set(key,palette);
+ if(colors.size>64)colors.delete(colors.keys().next().value!);
+}
 // Calibrate against the white button surface, independently of the app palette.
 export function collectionPalette(pixels:ArrayLike<number>):Palette {
  const buckets=new Map<number,{rgb:number[];weight:number}>();
@@ -60,7 +65,7 @@ export function useCollectionTone(spark:boolean,identity=''){
     const canvas=document.createElement('canvas');canvas.width=12;canvas.height=12*images.length;
     const ctx=canvas.getContext('2d');if(!ctx)return;images.forEach((img,i)=>ctx.drawImage(img,0,i*12,12,12));
     palette=collectionPalette(ctx.getImageData(0,0,canvas.width,canvas.height).data);
-    if(colors.size>=64)colors.delete(colors.keys().next().value!);colors.set(key,palette);
+    rememberColor(key,palette);
    }catch{
     // WKWebView local asset images can taint a canvas. Reuse the native
     // artwork palette service instead of silently keeping the default ink.
@@ -68,7 +73,7 @@ export function useCollectionTone(spark:boolean,identity=''){
     void resolveArtworkTheme(paths).then(result=>{
      if(!result||!alive||images.map(img=>img.currentSrc).join('|')!==key)return;
      const pixels=[result.palette.accent,result.palette.blob,result.palette.text].flatMap(hex=>/^#[0-9a-f]{6}$/i.test(hex)?[parseInt(hex.slice(1,3),16),parseInt(hex.slice(3,5),16),parseInt(hex.slice(5,7),16),255]:[]);
-     const next=collectionPalette(pixels);colors.set(key,next);apply(next);
+     const next=collectionPalette(pixels);rememberColor(key,next);apply(next);
     }).catch(()=>{});return;
    }}
    apply(palette);
