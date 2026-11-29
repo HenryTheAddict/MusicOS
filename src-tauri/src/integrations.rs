@@ -638,9 +638,13 @@ impl Worker {
             Err(e) if listen_rejected(&e) => {
                 let mut journal = self.journal.clone();
                 journal.queue.remove(0);
-                if journal.save(&self.directory).is_ok() {
-                    self.journal = journal;
+                if journal.save(&self.directory).is_err() {
+                    self.status.lastfm =
+                        "Could not save listen history. Check available disk space.".into();
+                    self.retry_delay = RETRY_FLOOR;
+                    return;
                 }
+                self.journal = journal;
                 self.batch_limit = SCROBBLE_BATCH;
                 self.status.lastfm = "Last.fm declined this listen".into();
                 self.retry_delay = Duration::from_secs(2);
