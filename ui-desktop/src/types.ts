@@ -65,7 +65,7 @@ export interface Library {
   sources: Source[];
   protected_source_ids?:number[];
 }
-export interface LibraryFilters {sort:'recent'|'title';genre:string;quality:'all'|'lossless'|'lossy'|'mixed';favorites:boolean;availability:'all'|'available'|'unavailable';separate_singles:boolean}
+export interface LibraryFilters {sort:'recent'|'title'|'artist'|'year_desc'|'year_asc';genre:string;quality:'all'|'lossless'|'lossy'|'mixed';favorites:boolean;availability:'all'|'available'|'unavailable';separate_singles:boolean}
 export interface Listening {bands:3|8;gains3:number[];gains8:number[];eq_headroom?:boolean;speed:number;pitch:number;linked:boolean;reverb?:number;reverb_depth?:number;stems?:Stems}
 export type Stems='mix'|'vocals'|'instrumental';
 export interface Appearance {mode:"system"|"light"|"dark";source:"artwork"|"blue"|"custom";accent:string;saturation:number;tint:number}

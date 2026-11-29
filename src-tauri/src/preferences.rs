@@ -92,7 +92,7 @@ impl Preferences {
         self.dj_config.preserve_energy = true;
         self.appearance=self.appearance.normalize();
         self.coverflow_colors=self.appearance.source=="artwork";
-        if !["recent","title"].contains(&self.library_filters.sort.as_str()){self.library_filters.sort="recent".into();}
+        if !["recent","title","artist","year_desc","year_asc"].contains(&self.library_filters.sort.as_str()){self.library_filters.sort="recent".into();}
         if !["all","lossless","lossy","mixed"].contains(&self.library_filters.quality.as_str()){self.library_filters.quality="all".into();}
         if !["all","available","unavailable"].contains(&self.library_filters.availability.as_str()){self.library_filters.availability="all".into();}
         if !["sidebar", "floating"].contains(&self.audio_presentation.as_str()) {
@@ -244,6 +244,8 @@ mod tests {
         let dir=tempfile::tempdir().unwrap();let path=dir.path().join("prefs.json");
         let mut p=Preferences::default();p.library_filters.sort="title".into();p.library_filters.separate_singles=true;p.library_filters.genre="Electronic".into();p.library_filters.favorites=true;
         atomic_write_json(&path,&p).unwrap();assert_eq!(load_from(&path,None),p);
+        for sort in ["artist","year_desc","year_asc"]{p.library_filters.sort=sort.into();atomic_write_json(&path,&p).unwrap();assert_eq!(load_from(&path,None).library_filters.sort,sort);}
+        p.library_filters.sort="invalid".into();assert_eq!(p.clone().normalize().library_filters.sort,"recent");
         p.library_filters.quality="invalid".into();assert_eq!(p.normalize().library_filters.quality,"all");
     }
     #[test]

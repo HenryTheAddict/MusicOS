@@ -44,7 +44,7 @@ import {TrackSelection} from './TrackSelection';
 import {appearance,themePalette,readableInk} from './appearance';
 import {albumArtists,trackCredits} from './credits';
 import ThemedSwitch from './ThemedSwitch';
-import LibraryFilter,{defaultFilters,filterAlbums} from './LibraryFilter';
+import LibraryFilter,{defaultFilters,filterAlbums,hasCustomFilters,sortAlbums} from './LibraryFilter';
 import {registerAlbumArtwork} from './albumArtwork';
 import QuickAudio from "./QuickAudio";
 import AudioPanel from "./AudioPanel";
@@ -304,7 +304,7 @@ export default function App() {
   const [searchFocus,setSearchFocus]=useState(0);
   const route = navigation.current;
   const findRoute=`${route.view}:${route.id??''}`;
-  const findSupported=['albums','songs','favorites','playlist','genres','genre'].includes(route.view);
+  const findSupported=['albums','artists','songs','favorites','playlist','genres','genre'].includes(route.view);
   const collectionFind=['playlists','sparklists'].includes(route.view);
   const [findKey,setFindKey]=useState<string|null>(null),[findRequest,setFindRequest]=useState(0);
   const findOpen=findSupported&&(findKey===findRoute||!!route.search);
@@ -795,17 +795,19 @@ export default function App() {
     if(route.view==='favorites')records=records.filter(track=>track.favorited);
     return records;
   },[library,route.view,route.id,collections,album,artist,tracksById]);
-  const tracks=useMemo(()=>scopedTracks.filter(findMatch),[scopedTracks,findMatch]);
+  const tracks=useMemo(()=>scopedTracks.filter(t=>findMatch({...t,lossless:t.audio_quality?.lossless})),[scopedTracks,findMatch]);
   const genreScope=route.view==='genre'?library.genres.find(genre=>genre.id===route.id):null;
   const albumFilters={...defaultFilters,...preferences.library_filters};
   const scopedAlbums=useMemo(()=>['albums','genre'].includes(route.view)?filterAlbums(library,albumFilters).filter(a=>!genreScope||genreScope.album_ids.includes(a.id)):[],[library,preferences.library_filters,route.view,genreScope]);
-  const foundAlbums=useMemo(()=>scopedAlbums.filter(a=>findMatch({title:a.title,album:a.title,artist:a.artist,genre:a.genre,year:a.year,favorited:a.track_ids.some(id=>tracksById.get(id)?.favorited),available:a.track_ids.some(id=>tracksById.get(id)?.available)})),[scopedAlbums,findMatch,tracksById]);
+  const foundAlbums=useMemo(()=>scopedAlbums.filter(a=>{const songs=a.track_ids.map(id=>tracksById.get(id)).filter(Boolean);const lossless=songs.length&&songs.every(t=>!!t!.audio_quality)?songs.every(t=>t!.audio_quality!.lossless):undefined;return findMatch({title:a.title,album:a.title,artist:a.artist,genre:a.genre,year:a.year,favorited:songs.some(t=>t!.favorited),available:songs.some(t=>t!.available),lossless});}),[scopedAlbums,findMatch,tracksById]);
+  const scopedArtists=useMemo(()=>route.view==='artists'?(preferences.artists_album_only?albumArtists(library):library.artists):[],[library,preferences.artists_album_only,route.view]);
+  const foundArtists=useMemo(()=>scopedArtists.filter(a=>findMatch({title:a.name,artist:a.name})),[scopedArtists,findMatch]);
   const foundGenres=useMemo(()=>library.genres.filter(genre=>findMatch({title:genre.name,genre:genre.name})),[library.genres,findMatch]);
-  const findGrid=['albums','genre'].includes(route.view),findGenres=route.view==='genres';
-  const findCount=findGrid?foundAlbums.length:findGenres?foundGenres.length:tracks.length;
-  const findTotal=findGrid?scopedAlbums.length:findGenres?library.genres.length:scopedTracks.length;
-  const findUnit=findGrid?'album':findGenres?'genre':'song';
-  const findContext=route.view==='playlist'?(collections.find(item=>item.id===route.id)?.name??'this playlist'):route.view==='genre'?(genreScope?.name??'this genre'):route.view==='favorites'?'Favorites':route.view==='songs'?'Songs':route.view==='albums'?'Albums':'Genres';
+  const findGrid=['albums','genre'].includes(route.view),findArtists=route.view==='artists',findGenres=route.view==='genres';
+  const findCount=findGrid?foundAlbums.length:findArtists?foundArtists.length:findGenres?foundGenres.length:tracks.length;
+  const findTotal=findGrid?scopedAlbums.length:findArtists?scopedArtists.length:findGenres?library.genres.length:scopedTracks.length;
+  const findUnit=findGrid?'album':findArtists?'artist':findGenres?'genre':'song';
+  const findContext=route.view==='playlist'?(collections.find(item=>item.id===route.id)?.name??'this playlist'):route.view==='genre'?(genreScope?.name??'this genre'):route.view==='favorites'?'Favorites':route.view==='songs'?'Songs':route.view==='albums'?'Albums':route.view==='artists'?'Artists':'Genres';
   async function queueTracks(ids:number[],next=false){const playable=ids.filter(id=>availableIds.has(id));for(const id of next?[...playable].reverse():playable)await run({type:next?'play_next':'add_to_queue',id});}
   function playbackItems(ids:number[]){return [
    {label:'Play',icon:'play',disabled:!ids.some(id=>availableIds.has(id)),onSelect:()=>playIds(ids)},
@@ -1069,14 +1071,13 @@ export default function App() {
     content = tracks.length ? (
       <>{route.view==='favorites'&&<div className="favorites-play-actions">{collectionActions(tracks.map(track=>track.id))}</div>}{rows(tracks)}</>
     ) : (
-      <Empty title="No songs found.">
-        Try another search or add more music.
+      <Empty title="No songs found." action={needle?<button onClick={closeFind}>Clear Find</button>:undefined}>
+        {needle?"No songs match your current search.":"Try another search or add more music."}
       </Empty>
     );
   else if (route.view === "artists")
-    content = grid(
-      (preferences.artists_album_only?albumArtists(library):library.artists)
-        .filter((a) => findMatch({title:a.name,artist:a.name}))
+    content = foundArtists.length ? grid(
+      foundArtists
         .map((a) => ({
           id: a.id,
           title: a.name,
@@ -1102,9 +1103,13 @@ export default function App() {
             },
           ],
         })),
+    ) : (
+      <Empty title="No artists found." action={needle?<button onClick={closeFind}>Clear Find</button>:undefined}>
+        {needle?"Try another term or clear Find.":"Add music to see artists here."}
+      </Empty>
     );
   else if (route.view === "genres")
-    content = grid(
+    content = foundGenres.length ? grid(
       foundGenres
         .map((g) => ({
           id: g.id,
@@ -1114,6 +1119,10 @@ export default function App() {
           onClick: () =>
             openRoute({ view: "genre", id: g.id, search: "", scroll: 0 }),
         })),
+    ) : (
+      <Empty title="No genres found." action={needle?<button onClick={closeFind}>Clear Find</button>:undefined}>
+        {needle?"Try another term or clear Find.":"Genres appear once your music has tags."}
+      </Empty>
     );
   else {
     const g =
@@ -1121,7 +1130,8 @@ export default function App() {
         ? library.genres.find((g) => g.id === route.id)
         : null;
     const filters=albumFilters;
-    const albums=[...foundAlbums].sort((a,b)=>filters.sort==='title'?a.title.localeCompare(b.title):b.track_ids.reduce((m,id)=>Math.max(m,id),0)-a.track_ids.reduce((m,id)=>Math.max(m,id),0));
+    const albums=sortAlbums(foundAlbums,filters.sort);
+    const filtered=route.view==='albums'&&hasCustomFilters(filters);
     content = (
       <>
         {g && (
@@ -1136,7 +1146,9 @@ export default function App() {
         {albums.length ? (
           filters.separate_singles&&route.view==='albums'?<><h2 className="section-title">Albums</h2>{grid(albumItems(albums.filter(a=>!a.release_type||!['single','ep'].includes(a.release_type))))}{albums.some(a=>a.release_type&&['single','ep'].includes(a.release_type))&&<><h2 className="section-title">Singles & EPs</h2>{grid(albumItems(albums.filter(a=>a.release_type&&['single','ep'].includes(a.release_type))))}</>}</>:grid(albumItems(albums))
         ) : (
-          <Empty title="No albums found.">Try a different search.</Empty>
+          <Empty title="No albums found." action={<div className="empty-actions">{filtered&&<button onClick={()=>changePreferences({...preferences,library_filters:defaultFilters})}>Reset filters</button>}{needle&&<button onClick={closeFind}>Clear Find</button>}</div>}>
+            {filtered&&needle?"No albums match the current filters and search.":filtered?"No albums match the current filters.":"Try a different search."}
+          </Empty>
         )}
       </>
     );
@@ -1363,7 +1375,7 @@ export default function App() {
                     onClick={() => goBack()}
                   />
                 )}
-                {route.view === "albums" ? <LibraryFilter library={library} value={{...defaultFilters,...preferences.library_filters}} onChange={library_filters=>changePreferences({...preferences,library_filters})}/> : <span className="toolbar-title">
+                {route.view === "albums" ? <LibraryFilter library={library} value={{...defaultFilters,...preferences.library_filters}} matchCount={scopedAlbums.length} totalCount={library.albums.length} onChange={library_filters=>changePreferences({...preferences,library_filters})}/> : <span className="toolbar-title">
                   {route.view === "album"
                     ? album?.title
                     : route.view === "artist"
@@ -1381,8 +1393,8 @@ export default function App() {
                               : route.view[0].toUpperCase() +
                                 route.view.slice(1)}
                 </span>}
-                {(findSupported||collectionFind)&&<button className="library-find-action" aria-label="Find in this list" aria-keyshortcuts="Meta+F Control+F" aria-expanded={findSupported?findOpen:undefined} aria-controls={findSupported?"list-find":undefined} onClick={openFind}><Icon name="search"/><span>Find</span><kbd>{/Mac|iPhone|iPad/.test(navigator.platform)?"⌘ F":"Ctrl F"}</kbd></button>}
                 {route.view==="artists"&&<ThemedSwitch label="Album Artists" checked={!!preferences.artists_album_only} onChange={artists_album_only=>changePreferences({...preferences,artists_album_only})}/>}
+                {(findSupported||collectionFind)&&<button className="library-find-action" aria-label="Find in this list" aria-keyshortcuts="Meta+F Control+F" aria-expanded={findSupported?findOpen:undefined} aria-controls={findSupported?"list-find":undefined} onClick={openFind}><Icon name="search"/><span>Find</span><kbd>{/Mac|iPhone|iPad/.test(navigator.platform)?"⌘ F":"Ctrl F"}</kbd></button>}
               </div>
             )}
           {section==='Library'&&findSupported&&<ListFind open={findOpen} focusRequest={findRequest} value={route.search} context={findContext} count={findCount} total={findTotal} unit={findUnit} onChange={changeFind} onClose={closeFind}/>}
@@ -1412,7 +1424,7 @@ export default function App() {
                   libraryContent={<LibraryTools view={settingsLibraryView==='review'?'review':'sources'} entry={metadataEntry} library={library} copyOnlyNonLibraryDrops={!!preferences.copy_only_non_library_drops} onCopyOnlyNonLibraryDropsChange={copy_only_non_library_drops=>changePreferences({...preferences,copy_only_non_library_drops})} busy={task.running} task={task} playing={player.is_playing} onAdd={copy=>void chooseFolder(copy)} onTask={(kind,albumId)=>startTask(kind,undefined,albumId)} onRefresh={refresh} onError={setError}/>}
 
                 />
-              </Suspense></KeepView><KeepView className="search-page-view" active={section==='Library'&&route.view==='search'}><Suspense fallback={<div className="screen-placeholder" aria-label="Loading search"/>}><SuperCommand presentation="page" focusRequest={searchFocus} open recommendations={sparkRecommendations} library={library} collections={collections} isPlaying={player.is_playing} hasTrack={!!player.track} onClose={()=>chooseDestination(previousDestination.current)} onPlay={id=>playIds([id])} onAlbum={a=>{setSection('Library');openAlbum(a);}} onArtist={a=>{setSection('Library');openArtist(a);}} onCollection={openCollection} onNavigate={value=>{if(value==='Settings'||value==='Devices')chooseSection(value);else goScope(value.toLowerCase() as Route['view']);}} onPlayback={type=>void run({type})} onQueue={()=>void showQueue()} onCreate={setCollections}/></Suspense></KeepView><KeepView className="library-view" active={section==='Library'&&route.view!=='search'}><Suspense fallback={<div className="screen-placeholder" aria-label="Loading library view" aria-busy="true"/>}>{content}</Suspense></KeepView>{section === "Devices" ? (<Suspense fallback={<div className="screen-placeholder" aria-label="Loading devices" aria-busy="true"/>}>
+              </Suspense></KeepView><KeepView className="search-page-view" active={section==='Library'&&route.view==='search'}><Suspense fallback={<div className="screen-placeholder" aria-label="Loading search"/>}><SuperCommand presentation="page" focusRequest={searchFocus} open recommendations={sparkRecommendations} library={library} collections={collections} isPlaying={player.is_playing} hasTrack={!!player.track} onClose={()=>chooseDestination(previousDestination.current)} onPlay={id=>playIds([id])} onAlbum={a=>{setSection('Library');openAlbum(a);}} onArtist={a=>{setSection('Library');openArtist(a);}} onGenre={g=>{setSection('Library');openRoute({view:'genre',id:g.id,search:'',scroll:0});}} onCollection={openCollection} onNavigate={value=>{if(value==='Settings'||value==='Devices')chooseSection(value);else goScope(value.toLowerCase() as Route['view']);}} onPlayback={type=>void run({type})} onQueue={()=>void showQueue()} onCreate={setCollections}/></Suspense></KeepView><KeepView className="library-view" active={section==='Library'&&route.view!=='search'}><Suspense fallback={<div className="screen-placeholder" aria-label="Loading library view" aria-busy="true"/>}>{content}</Suspense></KeepView>{section === "Devices" ? (<Suspense fallback={<div className="screen-placeholder" aria-label="Loading devices" aria-busy="true"/>}>
                 <Devices
                   library={library} collections={collections}
                   busy={task.running}
@@ -1533,7 +1545,7 @@ export default function App() {
         else if(kind==='wifi')chooseSection('Devices');
         else {sessionStorage.setItem('musicos-settings-tab','Integrations');window.dispatchEvent(new CustomEvent('musicos-settings-tab',{detail:'Integrations'}));chooseSection('Settings');}
       }}/>}
-      {commandPresent&&<Suspense fallback={null}><SuperCommand open={commandOpen} recommendations={sparkRecommendations} library={library} collections={collections} isPlaying={player.is_playing} hasTrack={!!player.track} onClose={()=>setCommandOpen(false)} onPlay={id=>playIds([id])} onAlbum={a=>{setSection('Library');openAlbum(a);}} onArtist={a=>{setSection('Library');openArtist(a);}} onCollection={openCollection} onNavigate={destination=>{if(destination==='Settings'||destination==='Devices')chooseSection(destination);else{setSection('Library');goScope(destination.toLowerCase() as Route['view']);}}} onPlayback={type=>void run({type})} onQueue={()=>void showQueue()} onCreate={setCollections}/></Suspense>}
+      {commandPresent&&<Suspense fallback={null}><SuperCommand open={commandOpen} recommendations={sparkRecommendations} library={library} collections={collections} isPlaying={player.is_playing} hasTrack={!!player.track} onClose={()=>setCommandOpen(false)} onPlay={id=>playIds([id])} onAlbum={a=>{setSection('Library');openAlbum(a);}} onArtist={a=>{setSection('Library');openArtist(a);}} onGenre={g=>{setSection('Library');openRoute({view:'genre',id:g.id,search:'',scroll:0});}} onCollection={openCollection} onNavigate={destination=>{if(destination==='Settings'||destination==='Devices')chooseSection(destination);else{setSection('Library');goScope(destination.toLowerCase() as Route['view']);}}} onPlayback={type=>void run({type})} onQueue={()=>void showQueue()} onCreate={setCollections}/></Suspense>}
       {(error || visiblePlaybackError) && (
         <div className="error-toast" role="alert">
           <span>{error || visiblePlaybackError}</span>
