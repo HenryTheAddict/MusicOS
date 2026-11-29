@@ -1,32 +1,33 @@
 import {test,expect} from '@playwright/test';
+type ReturnFrame={startTime:CSSNumberish|null;connected:boolean;opacity:number;inert:boolean};
 test('revision return shares progressive cover, fade and toolbar frames',async({page})=>{
  await page.addInitScript(()=>{const run=Element.prototype.animate;(window as any).motion=[];Element.prototype.animate=function(f,o){const a=run.call(this,f,o);(window as any).motion.push(a);return a;};});
  await page.goto('/?fixture=1');await page.getByRole('button',{name:'Albums',exact:true}).click();await page.getByRole('button',{name:'Open Teacup Parade',exact:true}).click();await expect(page.locator('.album-cover-transfer')).toHaveCount(0,{timeout:2000});
  await page.evaluate(()=>{
-  const state=window as unknown as {motion:Animation[],returnFrame:Promise<{startTimes:(CSSNumberish|null)[],connected:boolean,opacity:number,inert:boolean,cover:boolean}>};
-  state.returnFrame=new Promise(resolve=>{
-   const run=Element.prototype.animate;
-   Element.prototype.animate=function(f,o){
-    const a=run.call(this,f,o);
-    if(this.classList.contains('album-cover-transfer'))queueMicrotask(async()=>{
-     const animations=state.motion.filter(animation=>/^(library-return-out|library-toolbar-return|album-cover-transfer)$/.test(animation.id)&&animation.playState==='running');
-     await Promise.all(animations.map(animation=>animation.ready));
-     const startTimes=animations.map(animation=>animation.startTime);
-     animations.forEach(animation=>{animation.pause();animation.currentTime=80;});
-     const exit=animations.find(animation=>animation.id==='library-return-out')?.effect as KeyframeEffect;
-     const node=exit.target!;
-     resolve({startTimes,connected:node.isConnected,opacity:Number(getComputedStyle(node).opacity),inert:node.hasAttribute('inert'),cover:this.isConnected});
-    });
-    return a;
-   };
-  });
+  const state=window as unknown as {returnFrames:Record<string,ReturnFrame>};
+  state.returnFrames={};
+  const run=Element.prototype.animate;
+  Element.prototype.animate=function(f,o){
+   const animation=run.call(this,f,o);
+   queueMicrotask(()=>{
+    if(!/^(library-return-out|library-toolbar-return|album-cover-transfer)$/.test(animation.id))return;
+    void animation.ready.then(()=>{
+     if(animation.id in state.returnFrames)return;
+     const startTime=animation.startTime;
+     animation.pause();animation.currentTime=80;
+     state.returnFrames[animation.id]={startTime,connected:this.isConnected,opacity:Number(getComputedStyle(this).opacity),inert:this.hasAttribute('inert')};
+    },()=>{});
+   });
+   return animation;
+  };
  });
  await page.locator('.sidebar-back').click();const exit=page.locator('.library-page-exit');
- const frame=await page.evaluate(()=>(window as any).returnFrame);expect(frame.connected).toBe(true);expect(frame.opacity).toBeGreaterThan(.01);expect(frame.opacity).toBeLessThan(.99);expect(frame.inert).toBe(true);
- expect(frame.cover).toBe(true);
- expect(frame.startTimes).toHaveLength(3);
- expect(frame.startTimes[0]).not.toBeNull();
- expect(new Set(frame.startTimes).size).toBe(1);
+ const capture=()=>page.evaluate(()=>(window as unknown as {returnFrames:Record<string,ReturnFrame>}).returnFrames);
+ await expect.poll(async()=>Object.keys(await capture()).sort(),{message:'Back starts the cover, outgoing page, and toolbar animations'}).toEqual(['album-cover-transfer','library-return-out','library-toolbar-return']);
+ const frames=await capture(),frame=frames['library-return-out'];expect(frame.connected).toBe(true);expect(frame.opacity).toBeGreaterThan(.01);expect(frame.opacity).toBeLessThan(.99);expect(frame.inert).toBe(true);
+ expect(frames['album-cover-transfer'].connected).toBe(true);
+ expect(frame.startTime).not.toBeNull();
+ expect(new Set(Object.values(frames).map(sample=>sample.startTime)).size).toBe(1);
  const bar=page.locator('.library-toolbar');expect(await bar.evaluate(n=>n.getAnimations().some(a=>a.id==='library-toolbar-return'))).toBe(true);
  const timings=await page.evaluate(()=>(window as any).motion.filter((a:Animation)=>a.playState==='paused'&&/^(library-return-out|library-toolbar-return|album-cover-transfer)$/.test(a.id)).map((a:Animation)=>a.effect!.getTiming()));
  expect(timings.map((timing:EffectTiming)=>timing.duration)).toEqual([320,320,320]);
