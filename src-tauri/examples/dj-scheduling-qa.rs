@@ -14,7 +14,7 @@ fn main()->Result<()> {
  for (i,hz) in [220.,440.].into_iter().enumerate(){let file=temp.path().join(format!("tone-{i}.wav"));tone(&file,hz)?;ids.push(db.insert_track(file.to_str().unwrap(),&format!("Fixture {i}"),"QA","Disposable",14,std::fs::metadata(&file)?.len() as i64,i as i64)?);}drop(db);
  let service=LocalPlaybackService::start_with_preferences(path,PlaybackPreferences{volume:0.,..Default::default()})?;
  service.send(LocalPlaybackCommand::SetDjMode(true))?;service.send(LocalPlaybackCommand::PlayTracks{ids,start_index:0})?;
- let started=Instant::now();let mut sent=false;let mut accepted=false;let mut active=false;let mut queue_ids=std::sync::Arc::from([]);let request_id=9_123_456;
+ let started=Instant::now();let mut sent=false;let mut accepted=false;let mut active=false;let mut queue_ids:std::sync::Arc<[u64]>=std::sync::Arc::from([]);let request_id=9_123_456;
  loop {
   let state=service.snapshot();
   if !sent&&state.queue_entry_ids.len()==2&&state.position>=0.3 {

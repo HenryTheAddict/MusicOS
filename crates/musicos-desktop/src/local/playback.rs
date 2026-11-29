@@ -400,7 +400,6 @@ fn playback_loop(
         };
         let received = receiver.recv_timeout(timeout);
         let received_command = received.is_ok();
-        let mut queue_dirty = false;
         match received {
             Ok(LocalPlaybackCommand::Shutdown) => break,
             Ok(LocalPlaybackCommand::HoldAudioForUpdate { pause, hold, reply }) => {
@@ -431,7 +430,10 @@ fn playback_loop(
                 let result=action.command(&player,queue_revision).and_then(|command|{
                     let mutates_queue=command.mutates_queue();
                     apply_command(&db,&mut player,command)?;
-                    queue_dirty = mutates_queue;
+                    if mutates_queue{
+                        queue=queue_snapshot(&player);
+                        queue_revision=queue_revision.wrapping_add(1);
+                    }
                     Ok(())
                 });
                 if result.is_ok(){command_error=None;}
@@ -449,7 +451,10 @@ fn playback_loop(
                 match apply_command(&db, &mut player, command) {
                     Ok(()) => {
                         command_error = None;
-                        queue_dirty = mutates_queue;
+                        if mutates_queue {
+                            queue = queue_snapshot(&player);
+                            queue_revision = queue_revision.wrapping_add(1);
+                        }
                     }
                     Err(error) => command_error = Some(format!("{error:#}")),
                 }
@@ -465,10 +470,9 @@ fn playback_loop(
             player.tick();
         }
         // Deck ticks may advance the current entry but do not reorder the queue.
-        // The fallback comparison detects shuffle and planner reordering on commands.
-        if queue_dirty || (received_command && !player.has_entry_order(
+        if received_command && !player.has_entry_order(
             &snapshot.read().unwrap_or_else(|e| e.into_inner()).queue_entry_ids,
-        )) {
+        ) {
             queue = queue_snapshot(&player);
             queue_revision = queue_revision.wrapping_add(1);
         }
@@ -1048,7 +1052,7 @@ mod tests {
   let temp=tempfile::tempdir().unwrap();let path=temp.path().join("test.sqlite");let db=Db::open(path.to_str().unwrap()).unwrap();let mut ids=Vec::new();
   for i in 0..4 {let audio=temp.path().join(format!("{i}.wav"));if i==1 {std::fs::write(&audio,b"corrupt audio").unwrap();}else{wave(&audio,3);}ids.push(db.insert_track(audio.to_str().unwrap(),"Automatic test","Artist","Same album",3,100,i).unwrap());}drop(db);
   let service=LocalPlaybackService::start_with_preferences(path,PlaybackPreferences{volume:0.,..Default::default()}).unwrap();service.send(LocalPlaybackCommand::SetDjMode(true)).unwrap();service.send(LocalPlaybackCommand::PlayTracks{ids:ids.clone(),start_index:0}).unwrap();
-  let end=std::time::Instant::now()+Duration::from_secs(15);let mut active=false;let mut promoted=false;let mut entries=Arc::from([]);
+  let end=std::time::Instant::now()+Duration::from_secs(15);let mut active=false;let mut promoted=false;let mut entries:Arc<[u64]>=Arc::from([]);
   while std::time::Instant::now()<end {let s=service.snapshot();if entries.is_empty()&&!s.queue_entry_ids.is_empty(){entries=s.queue_entry_ids.clone();}active|=s.dj_transition.as_ref().is_some_and(|p|p.active);promoted|=s.queue_index==Some(2);if s.queue_index==Some(3){assert!(active&&promoted,"Missing automatic overlap or intermediate promotion");assert_eq!(s.queue_entry_ids,entries);assert_eq!(s.queue.iter().map(|t|t.id).collect::<Vec<_>>(),ids);assert!(s.failed_entries.contains(&entries[1]));service.send(LocalPlaybackCommand::Pause).unwrap();return;}std::thread::sleep(Duration::from_millis(20));}
   panic!("Automatic playback stuck: {:?}",service.snapshot());
  }
