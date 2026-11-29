@@ -62,18 +62,24 @@ export function useAlbumReveal(root:RefObject<HTMLElement|null>,location:string,
   if(!ready||!page||!location.startsWith('Library:')){departingToolbar?.remove();departingPage?.remove();return;}
   const motion=matchMedia('(prefers-reduced-motion: reduce)');
   if(motion.matches||document.documentElement.dataset.swipeNavigation){departingToolbar?.remove();departingPage?.remove();return;}
-  const disposers:(()=>void)[]=[];let frame=0,removed=false;
+  const disposers:(()=>void)[]=[];let frame=0,removed=false,startReturn=()=>{};
   const cancel=()=>{if(removed)return;removed=true;cancelAnimationFrame(frame);disposers.forEach(dispose=>dispose());};
   const changed=()=>{if(motion.matches)cancel();},gesture=()=>cancel();motion.addEventListener('change',changed);window.addEventListener('musicos-back-gesture-start',gesture);
   const returning=!!captured?.returning;
   if(departingPage){
    document.body.append(departingPage);
-   disposers.push(animateOwned(departingPage,'library-return-out',[{opacity:1},{opacity:0}],coverDuration,backReturnEasing),()=>departingPage.remove());
-   const timer=setTimeout(()=>departingPage.remove(),coverDuration);disposers.push(()=>clearTimeout(timer));
-   // Keep the destination opaque beneath the outgoing snapshot.
-
+   disposers.push(()=>departingPage.remove());
    const toolbar=page.closest('.content-column')?.querySelector<HTMLElement>(':scope > .library-toolbar:not(.library-toolbar-exit)');
-   if(toolbar)disposers.push(animateOwned(toolbar,'library-toolbar-return',[{opacity:0,clipPath:'inset(0 0 100% 0 round 1rem)'},{opacity:1,clipPath:'inset(0 0 0% 0 round 1rem)'}],coverDuration,backReturnEasing));
+   const toolbarVisibility=toolbar?.style.visibility;
+   const showToolbar=()=>{if(toolbar)toolbar.style.visibility=toolbarVisibility??'';};
+   if(toolbar){toolbar.style.visibility='hidden';disposers.push(showToolbar);}
+   startReturn=()=>{
+    showToolbar();
+    disposers.push(animateOwned(departingPage,'library-return-out',[{opacity:1},{opacity:0}],coverDuration,backReturnEasing));
+    const timer=setTimeout(()=>departingPage.remove(),coverDuration);disposers.push(()=>clearTimeout(timer));
+    if(toolbar)disposers.push(animateOwned(toolbar,'library-toolbar-return',[{opacity:0,clipPath:'inset(0 0 100% 0 round 1rem)'},{opacity:1,clipPath:'inset(0 0 0% 0 round 1rem)'}],coverDuration,backReturnEasing));
+   };
+   // Keep the destination opaque beneath the outgoing snapshot.
    const scroller=root.current;let settled=false,restoredScroll=0;const settle=requestAnimationFrame(()=>{restoredScroll=scroller?.scrollTop??0;settled=true;});
    const stop=()=>cancel(),scroll=()=>{if(settled&&Math.abs((scroller?.scrollTop??0)-restoredScroll)>1)cancel();};
    window.addEventListener('resize',stop);scroller?.addEventListener('scroll',scroll,{passive:true});
@@ -124,7 +130,8 @@ export function useAlbumReveal(root:RefObject<HTMLElement|null>,location:string,
    const retarget=()=>{if(finished||!target||!lastEnd)return;const end=target.getBoundingClientRect();if(!end.width||!end.height)return;if(Math.max(Math.abs(end.x-lastEnd.x),Math.abs(end.y-lastEnd.y),Math.abs(end.width-lastEnd.width),Math.abs(end.height-lastEnd.height))<.5)return;const shown=image.getBoundingClientRect();place(end,shown,Math.max(1,deadline-performance.now()));};
    const transfer=()=>{
     frame=0;if(removed||finished)return;const next=destination();
-    if(!next){if(++attempts<4)frame=requestAnimationFrame(transfer);else release();return;}
+    if(!next){if(++attempts<4)frame=requestAnimationFrame(transfer);else{startReturn();release();}return;}
+    startReturn();
     if(!target)hide(next);
     const end=next.getBoundingClientRect();if(!end.width||!end.height||end.bottom<=0||end.top>=innerHeight){release();return;}
     initialScroll=root.current?.scrollTop??0;deadline=performance.now()+coverDuration;
@@ -134,7 +141,7 @@ export function useAlbumReveal(root:RefObject<HTMLElement|null>,location:string,
    };
    const immediate=destination();if(immediate)hide(immediate);
    disposers.push(release);frame=requestAnimationFrame(transfer);
-  }
+  }else startReturn();
   return()=>{cancel();motion.removeEventListener('change',changed);window.removeEventListener('musicos-back-gesture-start',gesture);};
  },[root,location,ready]);
 }
