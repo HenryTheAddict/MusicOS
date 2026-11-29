@@ -40,7 +40,6 @@
 .apple-integration summary::marker{content:'';}
 .apple-integration summary::before,.apple-integration summary::after{display:none!important;content:none!important;}
 .apple-integration summary>.icon{width:16px;height:16px;flex:none;transform:rotate(180deg);transition:transform 140ms;}
-.apple-integration details[open]>summary>.icon{transform:rotate(180deg);}
 .apple-integration .apple-setup-footer{padding-top:8px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;}
 .apple-integration .apple-setup-footer p{margin:0;font-size:11px;}
 .apple-integration .apple-setup-footer button{min-height:32px;padding:5px 10px;font-size:12px;}
