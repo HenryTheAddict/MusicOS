@@ -34,6 +34,7 @@ pub struct Status {
     pub discord_artwork: String,
     pub discord_rpc: String,
     pub lastfm: String,
+    pub lastfm_reconnect: bool,
     pub queued: usize,
 }
 #[derive(Deserialize)]
@@ -71,6 +72,83 @@ struct Scrobble {
     duration: i32,
     timestamp: u64,
     username: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    album_artist: Option<String>,
+}
+impl Scrobble {
+    fn new(track: &musicos_desktop::models::Track, timestamp: u64, username: &str) -> Self {
+        Self {
+            artist: track.artist.clone(),
+            track: track.title.clone(),
+            album: track.album.clone(),
+            duration: track.duration,
+            timestamp,
+            username: username.into(),
+            album_artist: lastfm_album_artist(track),
+        }
+    }
+}
+fn lastfm_album_artist(track: &musicos_desktop::models::Track) -> Option<String> {
+    track
+        .album_artist
+        .as_deref()
+        .map(str::trim)
+        .filter(|a| !a.is_empty() && *a != track.artist.trim())
+        .map(str::to_owned)
+}
+const SCROBBLE_BATCH: usize = 50;
+const RETRY_FLOOR: Duration = Duration::from_secs(30);
+const RETRY_CEILING: Duration = Duration::from_secs(15 * 60);
+/// Last.fm accepts up to 50 listens per `track.scrobble`; one request drains a backlog that used to take 25 minutes.
+fn scrobble_batch(queue: &[Scrobble]) -> (usize, BTreeMap<String, String>) {
+    let Some(first) = queue.first() else {
+        return (0, BTreeMap::new());
+    };
+    let mut params = BTreeMap::new();
+    let items = queue
+        .iter()
+        .take(SCROBBLE_BATCH)
+        .take_while(|item| item.username == first.username);
+    let mut count = 0;
+    for (i, item) in items.enumerate() {
+        params.insert(format!("artist[{i}]"), item.artist.clone());
+        params.insert(format!("track[{i}]"), item.track.clone());
+        params.insert(format!("timestamp[{i}]"), item.timestamp.to_string());
+        if !item.album.trim().is_empty() {
+            params.insert(format!("album[{i}]"), item.album.clone());
+        }
+        if item.duration > 0 {
+            params.insert(format!("duration[{i}]"), item.duration.to_string());
+        }
+        if let Some(artist) = &item.album_artist {
+            params.insert(format!("albumArtist[{i}]"), artist.clone());
+        }
+        count = i + 1;
+    }
+    (count, params)
+}
+/// Last.fm's JSON reports counts as numbers, older responses as strings.
+fn lastfm_count(value: &Value) -> u64 {
+    value
+        .as_u64()
+        .or_else(|| value.as_str()?.parse().ok())
+        .unwrap_or(0)
+}
+#[derive(Debug)]
+struct LastfmError {
+    code: i64,
+    message: &'static str,
+}
+impl std::fmt::Display for LastfmError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.message)
+    }
+}
+impl std::error::Error for LastfmError {}
+fn session_expired(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<LastfmError>()
+        .is_some_and(|e| e.code == 9)
 }
 #[derive(Default)]
 struct Listen {
@@ -161,6 +239,7 @@ struct Worker {
     listen: Listen,
     last_tick: Instant,
     last_retry: Instant,
+    retry_delay: Duration,
     discord_key: String,
     discord_retry: Instant,
     covers: BTreeMap<String, CoverLookup>,
@@ -238,7 +317,8 @@ impl Worker {
             .json()
             .context("Last.fm returned an unreadable response.")?;
         if let Some(code) = value["error"].as_i64() {
-            bail!("{}",match code { 9=>"Last.fm session expired. Reconnect your account.", 4|10|13|26=>"Last.fm rejected the app credentials. Check your API key and shared secret.",14=>"Authorize musicOS in your browser, then try again.",15=>"Authorization expired. Start connecting again.",_=>"Last.fm could not complete the request. Try again later." });
+            let message = match code { 9=>"Last.fm session expired. Reconnect your account; queued listens are retained.", 4|10|13|26=>"Last.fm rejected the app credentials. Check your API key and shared secret.",14=>"Authorize musicOS in your browser, then try again.",15=>"Authorization expired. Start connecting again.",11|16=>"Last.fm is temporarily unavailable; queued listens are retained.",29=>"Last.fm is rate limiting requests; queued listens will retry shortly.",_=>"Last.fm could not complete the request. Try again later." };
+            return Err(LastfmError { code, message }.into());
         }
         Ok(value)
     }
@@ -311,7 +391,7 @@ impl Worker {
                 api_key,
                 shared_secret,
             } => {
-                if self.config.lastfm_username.is_some() {
+                if self.config.lastfm_username.is_some() && !self.status.lastfm_reconnect {
                     bail!("Disconnect the existing Last.fm account before connecting another.");
                 }
                 if api_key.trim().len() != 32 || shared_secret.trim().len() != 32 {
@@ -336,6 +416,10 @@ impl Worker {
                 return Ok(self.response(Some(url.to_string())));
             }
             Request::FinishAuthorization => {
+                if self.token.is_none() && self.config.lastfm_username.is_some() && !self.status.lastfm_reconnect {
+                    // A background check already finished this authorization.
+                    return Ok(self.response(None));
+                }
                 let token = self
                     .token
                     .clone()
@@ -353,6 +437,8 @@ impl Worker {
                     .as_str()
                     .context("Last.fm did not return an account name.")?
                     .to_owned();
+                let reconnected = self.status.lastfm_reconnect
+                    && self.config.lastfm_username.as_deref() == Some(username.as_str());
                 let c = self
                     .credentials
                     .as_mut()
@@ -361,10 +447,17 @@ impl Worker {
                 c.username = username.clone();
                 self.save_credentials()?;
                 self.config.lastfm_username = Some(username);
-                self.config.lastfm_enabled = false;
+                self.config.lastfm_enabled = reconnected && self.config.lastfm_enabled;
                 persist(&self.directory.join("integrations-v1.json"), &self.config)?;
                 self.token = None;
-                self.status.lastfm = "Connected. Enable scrobbling when you're ready.".into();
+                self.status.lastfm_reconnect = false;
+                self.retry_delay = Duration::ZERO;
+                self.status.lastfm = if self.config.lastfm_enabled {
+                    "Reconnected. Sending queued listens."
+                } else {
+                    "Connected. Enable scrobbling when you're ready."
+                }
+                .into();
             }
             Request::DisconnectLastfm => {
                 match self.entry()?.delete_credential() {
@@ -380,6 +473,7 @@ impl Worker {
                 self.token = None;
                 self.journal = ListenJournal::default();
                 self.journal.save(&self.directory)?;
+                self.status.lastfm_reconnect = false;
                 self.status.lastfm = "Disconnected".into();
             }
         }
@@ -447,7 +541,7 @@ impl Worker {
                             self.discord_key=key;self.status.discord="Sharing your music".into();self.status.discord_rpc="Fallback activity acknowledged · image rendering not verified".into();self.status.discord_artwork="Album image not accepted · musicOS icon fallback".into();
                             if let Some(lookup)=album_key.as_ref().and_then(|key|self.covers.get_mut(key)){lookup.url=None;lookup.pending=false;lookup.error=Some("Discord did not accept this image".into());lookup.checked=Instant::now();}
                         }else{
-                            self.status.discord_rpc="Not acknowledged · check Discord and application assets".into();self.discord=Discord::default();self.status.discord="Open Vesktop with Rich Presence via arRPC enabled, and check your Application ID.".into();self.discord_retry=Instant::now()+Duration::from_secs(13);
+                            self.status.discord_rpc="Not acknowledged · check Discord and application assets".into();self.discord=Discord::default();self.status.discord=DISCORD_MISSING.into();self.discord_retry=Instant::now()+Duration::from_secs(13);
                         }
                     }
                 }
@@ -455,6 +549,56 @@ impl Worker {
         }
     }
 
+    fn flush_queue(&mut self) {
+        self.last_retry = Instant::now();
+        let username = &self.credentials.as_ref().unwrap().username;
+        if self.journal.queue[0].username != *username {
+            self.status.lastfm =
+                "Queued listens belong to another account. Disconnect to clear them.".into();
+            self.retry_delay = RETRY_CEILING;
+            return;
+        }
+        let (count, params) = scrobble_batch(&self.journal.queue);
+        match self.lastfm("track.scrobble", params, true) {
+            Ok(v) => {
+                let accepted = lastfm_count(&v["scrobbles"]["@attr"]["accepted"]);
+                let ignored = lastfm_count(&v["scrobbles"]["@attr"]["ignored"]);
+                if accepted + ignored < count as u64 {
+                    self.status.lastfm =
+                        "Last.fm did not confirm the listens; retained for retry.".into();
+                    self.retry_delay = (self.retry_delay * 2).clamp(RETRY_FLOOR, RETRY_CEILING);
+                    return;
+                }
+                let mut journal = self.journal.clone();
+                journal.queue.drain(..count);
+                if journal.save(&self.directory).is_err() {
+                    self.status.lastfm =
+                        "Could not save listen history. Check available disk space.".into();
+                    self.retry_delay = RETRY_FLOOR;
+                    return;
+                }
+                self.journal = journal;
+                self.status.lastfm = match (accepted, ignored) {
+                    (0, _) if count == 1 => "Last.fm declined this listen".into(),
+                    (0, _) => format!("Last.fm declined {count} listens"),
+                    (1, 0) => "Last listen scrobbled".into(),
+                    (n, 0) => format!("{n} listens scrobbled"),
+                    (n, skipped) => format!("{n} listens scrobbled · {skipped} declined"),
+                };
+                // Keep draining a backlog quickly; Last.fm allows several requests per second.
+                self.retry_delay = if self.journal.queue.is_empty() {
+                    RETRY_FLOOR
+                } else {
+                    Duration::from_secs(2)
+                };
+            }
+            Err(e) => {
+                self.status.lastfm_reconnect = session_expired(&e);
+                self.status.lastfm = e.to_string();
+                self.retry_delay = (self.retry_delay * 2).clamp(RETRY_FLOOR, RETRY_CEILING);
+            }
+        }
+    }
     fn tick(&mut self, s: LocalPlaybackSnapshot) {
         let elapsed = self.last_tick.elapsed().as_secs_f32();
         self.last_tick = Instant::now();
@@ -470,30 +614,34 @@ impl Worker {
             self.status.lastfm = e.to_string();
             return;
         }
+        let reconnect = self.status.lastfm_reconnect;
         let eligible = self.listen.update(&s, elapsed, now());
         if let Some(t) = s.track.as_ref() {
-            let p = BTreeMap::from([
-                ("artist".into(), t.artist.clone()),
-                ("track".into(), t.title.clone()),
-                ("album".into(), t.album.clone()),
-                ("duration".into(), t.duration.to_string()),
-            ]);
-            if s.is_playing && !self.listen.now_sent {
+            if s.is_playing && !self.listen.now_sent && !reconnect {
+                let mut p = BTreeMap::from([
+                    ("artist".into(), t.artist.clone()),
+                    ("track".into(), t.title.clone()),
+                    ("duration".into(), t.duration.to_string()),
+                ]);
+                if !t.album.trim().is_empty() {
+                    p.insert("album".into(), t.album.clone());
+                }
+                if let Some(artist) = lastfm_album_artist(t) {
+                    p.insert("albumArtist".into(), artist);
+                }
                 // Now-playing failures are deliberately not queued or retried.
                 self.listen.now_sent = true;
-                if let Err(e) = self.lastfm("track.updateNowPlaying", p.clone(), true) {
+                if let Err(e) = self.lastfm("track.updateNowPlaying", p, true) {
+                    self.status.lastfm_reconnect = session_expired(&e);
                     self.status.lastfm = e.to_string();
                 }
             }
             if eligible {
-                let item = Scrobble {
-                    artist: t.artist.clone(),
-                    track: t.title.clone(),
-                    album: t.album.clone(),
-                    duration: t.duration,
-                    timestamp: self.listen.started,
-                    username: self.credentials.as_ref().unwrap().username.clone(),
-                };
+                let item = Scrobble::new(
+                    t,
+                    self.listen.started,
+                    &self.credentials.as_ref().unwrap().username,
+                );
                 let mut journal = self.journal.clone();
                 if journal.queue.len() >= 500 {
                     self.status.lastfm = "Listening queue is full. Waiting to send saved listens.".into();
@@ -513,44 +661,11 @@ impl Worker {
                 }
             }
         }
-        if !self.journal.queue.is_empty() && self.last_retry.elapsed() > Duration::from_secs(30) {
-            self.last_retry = Instant::now();
-            let item = self.journal.queue[0].clone();
-            if self.credentials.as_ref().unwrap().username != item.username {
-                self.status.lastfm =
-                    "Queued listens belong to another account. Disconnect to clear them.".into();
-                return;
-            }
-            let p = BTreeMap::from([
-                ("artist".into(), item.artist),
-                ("track".into(), item.track),
-                ("album".into(), item.album),
-                ("duration".into(), item.duration.to_string()),
-                ("timestamp".into(), item.timestamp.to_string()),
-            ]);
-            match self.lastfm("track.scrobble", p, true) {
-                Ok(v) => {
-                    let accepted = v["scrobbles"]["@attr"]["accepted"].as_str() == Some("1");
-                    let ignored = v["scrobbles"]["@attr"]["ignored"].as_str() == Some("1");
-                    if accepted || ignored {
-                        let mut journal = self.journal.clone();
-                        journal.queue.remove(0);
-                        if journal.save(&self.directory).is_ok() {
-                            self.journal = journal;
-                            self.status.lastfm = if accepted {
-                                "Last listen scrobbled"
-                            } else {
-                                "Last.fm declined this listen"
-                            }
-                            .into();
-                        }
-                    } else {
-                        self.status.lastfm =
-                            "Last.fm did not confirm the listen; retained for retry.".into();
-                    }
-                }
-                Err(e) => self.status.lastfm = e.to_string(),
-            }
+        if !self.journal.queue.is_empty()
+            && !self.status.lastfm_reconnect
+            && self.last_retry.elapsed() >= self.retry_delay
+        {
+            self.flush_queue();
         }
         self.status.queued = self.journal.queue.len();
     }
@@ -586,6 +701,7 @@ impl IntegrationService {
             .into(),
             discord_artwork: "Waiting for playback".into(),
             discord_rpc: "Not connected".into(),
+            lastfm_reconnect: false,
             queued: journal.queue.len(),
         };
         let (cover_sender, cover_receiver) = std::sync::mpsc::channel();
@@ -604,7 +720,8 @@ impl IntegrationService {
             phone_presence: phone_presence.clone(),
             listen: Listen::default(),
             last_tick: Instant::now(),
-            last_retry: Instant::now() - Duration::from_secs(30),
+            last_retry: Instant::now(),
+            retry_delay: Duration::ZERO,
             discord_key: String::new(),
             discord_retry: Instant::now() - Duration::from_secs(20),
             covers: BTreeMap::new(),
@@ -648,14 +765,129 @@ impl IntegrationService {
         self.stopped.store(true, Ordering::Relaxed);
     }
 }
+#[cfg(unix)]
+type IpcStream = std::os::unix::net::UnixStream;
+#[cfg(windows)]
+type IpcStream = windows_ipc::Pipe;
+const IPC_TIMEOUT: Duration = Duration::from_millis(750);
+/// Socket folders for Discord, Vesktop/arRPC and their Flatpak or Snap sandboxes.
+#[cfg(unix)]
+fn ipc_paths() -> Vec<PathBuf> {
+    let mut roots = vec![std::env::temp_dir(), PathBuf::from("/tmp")];
+    for name in ["XDG_RUNTIME_DIR", "TMPDIR", "TMP", "TEMP"] {
+        if let Some(p) = std::env::var_os(name) {
+            roots.push(p.into());
+        }
+    }
+    if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from) {
+        for sandbox in [
+            "app/com.discordapp.Discord",
+            "app/com.discordapp.DiscordCanary",
+            "app/dev.vencord.Vesktop",
+            ".flatpak/dev.vencord.Vesktop/xdg-run",
+            "snap.discord",
+            "snap.discord-canary",
+        ] {
+            roots.push(runtime.join(sandbox));
+        }
+    }
+    let mut paths = Vec::new();
+    for root in roots {
+        for i in 0..10 {
+            let path = root.join(format!("discord-ipc-{i}"));
+            if !paths.contains(&path) {
+                paths.push(path);
+            }
+        }
+    }
+    paths
+}
+#[cfg(unix)]
+fn connect_ipc() -> Option<IpcStream> {
+    ipc_paths().into_iter().find_map(|path| {
+        let stream = std::os::unix::net::UnixStream::connect(path).ok()?;
+        stream.set_read_timeout(Some(IPC_TIMEOUT)).ok()?;
+        stream.set_write_timeout(Some(IPC_TIMEOUT)).ok()?;
+        Some(stream)
+    })
+}
+#[cfg(windows)]
+fn connect_ipc() -> Option<IpcStream> {
+    (0..10).find_map(|i| windows_ipc::Pipe::connect(i, IPC_TIMEOUT).ok())
+}
+#[cfg(windows)]
+mod windows_ipc {
+    use std::{
+        fs::File,
+        io::{self, Read, Write},
+        os::windows::io::AsRawHandle,
+        time::{Duration, Instant},
+    };
+    /// Discord's named pipe, with a read deadline so a stalled client cannot hold the worker.
+    pub(super) struct Pipe {
+        file: File,
+        timeout: Duration,
+    }
+    impl Pipe {
+        pub(super) fn connect(index: u8, timeout: Duration) -> io::Result<Self> {
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(format!(r"\\.\pipe\discord-ipc-{index}"))?;
+            Ok(Self { file, timeout })
+        }
+        fn available(&self) -> io::Result<usize> {
+            let mut available = 0u32;
+            // SAFETY: the handle is owned by `self.file` and outlives the call; null buffers only query the size.
+            let ok = unsafe {
+                windows_sys::Win32::System::Pipes::PeekNamedPipe(
+                    self.file.as_raw_handle() as _,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                    &mut available,
+                    std::ptr::null_mut(),
+                )
+            };
+            if ok == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(available as usize)
+        }
+    }
+    impl Read for Pipe {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let deadline = Instant::now() + self.timeout;
+            loop {
+                let available = self.available()?;
+                if available > 0 {
+                    let size = buf.len().min(available);
+                    return self.file.read(&mut buf[..size]);
+                }
+                if Instant::now() >= deadline {
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+    impl Write for Pipe {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.file.write(buf)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            self.file.flush()
+        }
+    }
+}
 #[derive(Default)]
 struct Discord {
-    #[cfg(unix)]
-    socket: Option<std::os::unix::net::UnixStream>,
+    #[cfg(any(unix, windows))]
+    socket: Option<IpcStream>,
     nonce: u64,
 }
 impl Discord {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     fn exchange(&mut self, opcode: u32, value: Value) -> Result<Value> {
         use std::io::{Read, Write};
         let stream = self.socket.as_mut().context("Discord is not connected")?;
@@ -692,48 +924,34 @@ impl Discord {
         }
         bail!("Discord did not acknowledge the activity")
     }
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     fn update(&mut self, id: &str, s: &LocalPlaybackSnapshot, cover: Option<&str>) -> Result<()> {
         if self.socket.is_none() {
-            let mut paths = vec![std::env::temp_dir(), PathBuf::from("/tmp")];
-            for name in ["XDG_RUNTIME_DIR", "TMPDIR", "TMP", "TEMP"] {
-                if let Some(p) = std::env::var_os(name) {
-                    paths.push(p.into());
-                }
-            }
-            'search: for p in paths {
-                for i in 0..10 {
-                    if let Ok(stream) =
-                        std::os::unix::net::UnixStream::connect(p.join(format!("discord-ipc-{i}")))
-                    {
-                        stream.set_read_timeout(Some(Duration::from_millis(750)))?;
-                        stream.set_write_timeout(Some(Duration::from_millis(750)))?;
-                        self.socket = Some(stream);
-                        break 'search;
-                    }
-                }
-            }
+            self.socket = connect_ipc();
             if self.socket.is_none() {
-                bail!("Open Vesktop with Rich Presence via arRPC enabled");
+                bail!("{DISCORD_MISSING}");
             }
-            self.exchange(0, json!({"v":1,"client_id":id}))?;
+            if let Err(error) = self.exchange(0, json!({"v":1,"client_id":id})) {
+                self.socket = None;
+                return Err(error);
+            }
         }
         let activity = discord_activity(s, cover);
         self.nonce += 1;
         self.exchange(1,json!({"cmd":"SET_ACTIVITY","args":{"pid":std::process::id(),"activity":activity},"nonce":self.nonce.to_string()}))?;
         Ok(())
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     fn update(
         &mut self,
         _id: &str,
         _s: &LocalPlaybackSnapshot,
         _cover: Option<&str>,
     ) -> Result<()> {
-        bail!("Discord presence is currently available on macOS and Linux.")
+        bail!("Discord presence is available on macOS, Windows and Linux.")
     }
     fn clear(&mut self) {
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         if self.socket.is_some() {
             self.nonce += 1;
             let _=self.exchange(1,json!({"cmd":"SET_ACTIVITY","args":{"pid":std::process::id(),"activity":null},"nonce":self.nonce.to_string()}));
@@ -741,14 +959,29 @@ impl Discord {
         }
     }
 }
+const DISCORD_MISSING: &str =
+    "Open Discord, or Vesktop with Rich Presence via arRPC enabled, and check your Application ID.";
+/// Discord rejects activity text outside 2..=128 characters.
+fn discord_text(value: &str) -> String {
+    let mut text: String = value.trim().chars().take(128).collect();
+    while text.chars().count() < 2 {
+        text.push('\u{2800}');
+    }
+    text
+}
 fn discord_activity(s: &LocalPlaybackSnapshot, cover: Option<&str>) -> Value {
     if !s.is_playing {
         return Value::Null;
     }
     s.track.as_ref().map(|t|{
-        let mut activity=json!({"type":2,"details":t.title.chars().take(128).collect::<String>(),"state":format!("{} · {}",t.artist,t.album).chars().take(128).collect::<String>(),"timestamps":{"start":now().saturating_sub(s.position as u64),"end":now().saturating_sub(s.position as u64)+t.duration.max(0) as u64}});
+        let start=now().saturating_sub(s.position as u64);
+        let artists=crate::library::split_artist_credits(&t.artist).join(", ");
+        // status_display_type 1 shows "Listening to <artist>" in member lists instead of the app name.
+        let mut activity=json!({"type":2,"status_display_type":1,"details":discord_text(&t.title),"timestamps":{"start":start,"end":start+t.duration.max(0) as u64}});
+        if !artists.trim().is_empty(){activity["state"]=discord_text(&artists).into();}
         let cover=cover.filter(|url|url::Url::parse(url).is_ok_and(|u|u.scheme()=="https"&&u.username().is_empty()&&u.password().is_none()&&u.host_str().is_some_and(|host|host.ends_with(".mzstatic.com"))));
-        activity["assets"]=if let Some(url)=cover{json!({"large_image":url,"large_text":t.album.chars().take(128).collect::<String>()})}else{json!({"large_image":"musicos","large_text":"musicOS"})};
+        let album=if t.album.trim().is_empty(){"musicOS".to_owned()}else{discord_text(&t.album)};
+        activity["assets"]=if let Some(url)=cover{json!({"large_image":url,"large_text":album})}else{json!({"large_image":"musicos","large_text":album})};
         activity
     }).unwrap_or(Value::Null)
 }
@@ -933,6 +1166,82 @@ mod tests {
             .unwrap();
         assert!(discord.exchange(1, json!({"nonce":"2"})).is_err());
         peer.join().unwrap();
+    }
+}
+
+#[cfg(test)]
+mod listening_delivery_tests {
+    use super::*;
+    use musicos_desktop::models::Track;
+    fn listen(username: &str, album_artist: Option<&str>) -> Scrobble {
+        Scrobble::new(
+            &Track {
+                artist: "Artist".into(),
+                title: "Song".into(),
+                duration: 200,
+                album_artist: album_artist.map(Into::into),
+                ..Default::default()
+            },
+            1_700_000_000,
+            username,
+        )
+    }
+    #[test]
+    fn backlog_is_sent_in_batches_for_one_account() {
+        let mut queue: Vec<_> = (0..60).map(|_| listen("me", None)).collect();
+        let (count, params) = scrobble_batch(&queue);
+        assert_eq!(count, SCROBBLE_BATCH);
+        assert!(params.contains_key("artist[49]") && !params.contains_key("artist[50]"));
+        assert!(!params.contains_key("album[0]"));
+        queue[2].username = "other".into();
+        assert_eq!(scrobble_batch(&queue).0, 2);
+        assert_eq!(scrobble_batch(&[]).0, 0);
+    }
+    #[test]
+    fn album_artist_is_sent_only_when_it_differs() {
+        assert!(listen("me", Some(" Artist ")).album_artist.is_none());
+        let compilation = listen("me", Some("Various Artists"));
+        let (_, params) = scrobble_batch(&[compilation]);
+        assert_eq!(params["albumArtist[0]"], "Various Artists");
+        let old: Scrobble = serde_json::from_str(r#"{"artist":"A","track":"T","album":"","duration":1,"timestamp":1,"username":"me"}"#).unwrap();
+        assert!(old.album_artist.is_none());
+    }
+    #[test]
+    fn scrobble_counts_accept_numbers_and_strings() {
+        assert_eq!(lastfm_count(&json!(3)), 3);
+        assert_eq!(lastfm_count(&json!("1")), 1);
+        assert_eq!(lastfm_count(&Value::Null), 0);
+    }
+    #[test]
+    fn expired_sessions_are_recognised() {
+        assert!(session_expired(&LastfmError { code: 9, message: "" }.into()));
+        assert!(!session_expired(&LastfmError { code: 29, message: "" }.into()));
+        assert!(!session_expired(&anyhow::anyhow!("offline")));
+    }
+    #[test]
+    fn presence_names_the_artist_and_keeps_discord_text_limits() {
+        let snapshot = LocalPlaybackSnapshot {
+            is_playing: true,
+            track: Some(Track { title: "X".into(), artist: "Main; Guest".into(), album: "Album".into(), duration: 100, ..Default::default() }),
+            ..Default::default()
+        };
+        let activity = discord_activity(&snapshot, None);
+        assert_eq!(activity["status_display_type"], 1);
+        assert_eq!(activity["state"], "Main, Guest");
+        assert_eq!(activity["details"].as_str().unwrap().chars().count(), 2);
+        assert_eq!(activity["assets"]["large_text"], "Album");
+        assert_eq!(discord_text(&"a".repeat(300)).chars().count(), 128);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn sandboxed_discord_sockets_are_searched() {
+        let paths = ipc_paths();
+        let unique: std::collections::BTreeSet<_> = paths.iter().collect();
+        assert_eq!(unique.len(), paths.len());
+        if std::env::var_os("XDG_RUNTIME_DIR").is_some() {
+            assert!(paths.iter().any(|p| p.ends_with("app/com.discordapp.Discord/discord-ipc-0")));
+            assert!(paths.iter().any(|p| p.ends_with("snap.discord/discord-ipc-9")));
+        }
     }
 }
 

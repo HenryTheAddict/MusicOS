@@ -250,6 +250,7 @@ export interface IntegrationStatus {
   discord_artwork?:string;
   discord_rpc?:string;
   lastfm: string;
+  lastfm_reconnect?: boolean;
   queued: number;
 }
 export type IntegrationRequest =
