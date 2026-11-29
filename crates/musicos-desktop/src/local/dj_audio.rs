@@ -136,6 +136,7 @@ pub struct Mixer {
     fade_at: usize,
     fade_left: usize,
     output_gap: bool,
+    flushing: usize,
     previous_gap: bool,
     gap_ramp_left: usize,
     gap_ramp_from: [f32; 2],
@@ -251,6 +252,7 @@ pub fn create(buffer_frames: usize) -> (Control, Mixer) {
             fade_at: 0,
             fade_left: 0,
             output_gap: false,
+            flushing: 0,
             previous_gap: false,
             gap_ramp_left: 0,
             gap_ramp_from: [0.; 2],
@@ -297,6 +299,7 @@ impl Mixer {
                         if deck == self.active {
                             self.room.clear();
                             self.stems.reset();
+                            self.flushing = 0;
                         }
                         self.generations[deck] = generation;
                         self.clock.generations[deck].store(generation, Ordering::Release);
@@ -386,12 +389,24 @@ impl Mixer {
             }
         }
         let outgoing = match self.read(self.active) {
-            Some(frame) => frame,
+            Some(frame) => {
+                self.flushing = 0;
+                frame
+            }
             None => {
                 if self.clock.finished[self.active].load(Ordering::Acquire)
                     == self.generations[self.active]
                     && self.generations[self.active] > 0
                 {
+                    // Play out the frames the stem separator still holds before the deck ends.
+                    let switching = self
+                        .plan
+                        .is_some_and(|plan| self.pending[plan.incoming].is_some());
+                    if !switching && self.flushing < self.stems.latency() {
+                        self.flushing += 1;
+                        self.clock.rendered_frames.fetch_add(1, Ordering::Relaxed);
+                        return self.process_output([0.; 2]);
+                    }
                     self.clock.drained[self.active].store(true, Ordering::Release);
                     if let Some(plan) = self.plan {
                         if self.pending[plan.incoming].is_some() {
@@ -667,6 +682,65 @@ mod tests {
         assert_eq!(c.clock.active.load(Ordering::Acquire), 1);
         assert_eq!(c.clock.source_frames[1].load(Ordering::Acquire), 96000);
         assert_eq!(c.clock.underruns.load(Ordering::Acquire), 0);
+    }
+    #[test]
+    fn eof_plays_out_frames_held_by_the_stem_separator() {
+        use super::super::stems::Stems;
+        let (mut c, mut mixer) = create(16384);
+        c.commands
+            .push(Command::Reset {
+                deck: 0,
+                generation: 1,
+                source_frame: 0.,
+            })
+            .unwrap();
+        let listening = |stems| super::super::listening::Listening {
+            stems,
+            ..Default::default()
+        };
+        c.commands
+            .push(Command::Equalizer(
+                listening(Stems::Instrumental).coefficients(),
+                1,
+            ))
+            .unwrap();
+        c.commands.push(Command::Pause(false)).unwrap();
+        let frames = 12_000;
+        for n in 0..frames {
+            c.decks[0]
+                .push(Frame {
+                    samples: [0.25; 2],
+                    source_frame: n as f64,
+                    generation: 1,
+                    listening_revision: 0,
+                })
+                .unwrap();
+        }
+        c.clock.finished[0].store(1, Ordering::Release);
+        for n in 0..frames {
+            if n == 4_000 {
+                c.commands
+                    .push(Command::Equalizer(listening(Stems::Mix).coefficients(), 2))
+                    .unwrap();
+            }
+            mixer.next();
+            mixer.next();
+        }
+        // Back in Full mix the separator is still on its delayed timeline.
+        for n in 0..2048 {
+            let out = [mixer.next().unwrap(), mixer.next().unwrap()];
+            assert!(
+                !c.clock.drained[0].load(Ordering::Acquire),
+                "drained at {n}"
+            );
+            assert!(
+                out.iter().all(|v| (v - 0.25).abs() < 1e-3),
+                "frame {n}: {out:?}"
+            );
+        }
+        mixer.next();
+        mixer.next();
+        assert!(c.clock.drained[0].load(Ordering::Acquire));
     }
     fn push(control: &mut Control, deck: usize, count: usize, start: usize, value: f32) {
         for i in 0..count {

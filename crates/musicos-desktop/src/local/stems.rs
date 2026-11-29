@@ -108,6 +108,14 @@ impl StemSeparator {
     pub fn active(&self) -> bool {
         self.delayed
     }
+    /// Frames still held on the delayed timeline once the input ends.
+    pub fn latency(&self) -> usize {
+        if self.delayed {
+            LATENCY
+        } else {
+            0
+        }
+    }
     /// Drops buffered audio after a seek or a new source.
     pub fn reset(&mut self) {
         self.clear();
