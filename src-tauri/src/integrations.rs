@@ -158,13 +158,16 @@ fn batch_refused(error: &anyhow::Error) -> bool {
         .is_some_and(|e| !matches!(e.code, 4 | 9 | 10 | 11 | 13 | 16 | 26 | 29))
 }
 // Last.fm reports API errors (including expired sessions) in the body, often with a 4xx status.
-fn lastfm_body(success: bool, body: &str) -> Result<Value> {
+fn lastfm_body(status: u16, body: &str) -> Result<Value> {
     let value = serde_json::from_str::<Value>(body).ok();
     if let Some(code) = value.as_ref().and_then(|v| v["error"].as_i64()) {
         let message = match code { 9=>"Last.fm session expired. Reconnect your account; queued listens are retained.", 4|10|13|26=>"Last.fm rejected the app credentials. Check your API key and shared secret.",6|7=>"Last.fm rejected a queued listen.",14=>"Authorize musicOS in your browser, then try again.",15=>"Authorization expired. Start connecting again.",11|16=>"Last.fm is temporarily unavailable; queued listens are retained.",29=>"Last.fm is rate limiting requests; queued listens will retry shortly.",_=>"Last.fm could not complete the request. Try again later." };
         return Err(LastfmError { code, message }.into());
     }
-    if !success {
+    if status == 429 || status >= 500 {
+        bail!("Last.fm is temporarily unavailable; queued listens are retained.");
+    }
+    if !(200..300).contains(&status) {
         return Err(LastfmError {
             code: 0,
             message: "Last.fm is temporarily unavailable.",
@@ -340,11 +343,11 @@ impl Worker {
                     "Last.fm is unreachable. Check your connection; queued listens are retained."
                 )
             })?;
-        let success = response.status().is_success();
+        let status = response.status().as_u16();
         let body = response
             .text()
             .context("Last.fm returned an unreadable response.")?;
-        lastfm_body(success, &body)
+        lastfm_body(status, &body)
     }
     fn response(&mut self, auth_url: Option<String>) -> Response {
         self.status.config = self.config.clone();
@@ -623,7 +626,10 @@ impl Worker {
                     return;
                 }
                 self.journal = journal;
-                self.batch_limit = SCROBBLE_BATCH;
+                // Stay on single listens until the refused one is found and dropped.
+                if self.journal.queue.is_empty() {
+                    self.batch_limit = SCROBBLE_BATCH;
+                }
                 self.status.lastfm = match (accepted, ignored) {
                     (0, _) if count == 1 => "Last.fm declined this listen".into(),
                     (0, _) => format!("Last.fm declined {count} listens"),
@@ -1281,18 +1287,21 @@ mod listening_delivery_tests {
     #[test]
     fn lastfm_errors_are_read_from_rejected_responses() {
         let expired =
-            lastfm_body(false, r#"{"error":9,"message":"Invalid session key"}"#).unwrap_err();
+            lastfm_body(403, r#"{"error":9,"message":"Invalid session key"}"#).unwrap_err();
         assert!(session_expired(&expired));
         let rejected =
-            lastfm_body(false, r#"{"error":6,"message":"Invalid parameters"}"#).unwrap_err();
+            lastfm_body(400, r#"{"error":6,"message":"Invalid parameters"}"#).unwrap_err();
         assert!(listen_rejected(&rejected) && !session_expired(&rejected));
         assert!(batch_refused(&rejected) && !batch_refused(&expired));
-        let refused = lastfm_body(false, "<html>bad request</html>").unwrap_err();
+        let refused = lastfm_body(400, "<html>bad request</html>").unwrap_err();
         assert!(batch_refused(&refused) && !listen_rejected(&refused));
-        let limited = lastfm_body(false, r#"{"error":29,"message":"Rate limit"}"#).unwrap_err();
+        let limited = lastfm_body(429, r#"{"error":29,"message":"Rate limit"}"#).unwrap_err();
         assert!(!batch_refused(&limited));
-        assert!(lastfm_body(true, "not json").is_err());
-        assert_eq!(lastfm_body(true, r#"{"ok":1}"#).unwrap()["ok"], 1);
+        for status in [429, 503] {
+            assert!(!batch_refused(&lastfm_body(status, "<html>busy</html>").unwrap_err()));
+        }
+        assert!(lastfm_body(200, "not json").is_err());
+        assert_eq!(lastfm_body(200, r#"{"ok":1}"#).unwrap()["ok"], 1);
     }
     #[test]
     fn single_listen_batches_isolate_a_rejected_listen() {
