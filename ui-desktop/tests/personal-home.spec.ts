@@ -95,8 +95,9 @@ test('unavailable Favorites reveal the same centered Play icon without enabling 
   expect(icon.width).toBe(18);
  }
  await expect(disabledPlay).toHaveCSS('opacity','0.4');
- const play=(await disabledPlay.boundingBox())!;
- await page.mouse.click(play.x+play.width/2,play.y+play.height/2);
+ await expect(unavailable).toHaveAttribute('aria-selected','false');
+ await unavailable.locator('.track-index').click();
+ await expect(unavailable).toHaveAttribute('aria-selected','true');
  await expect(page.locator('.now-playing-info')).toContainText('Nothing playing yet');
 });
 
