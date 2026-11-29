@@ -50,9 +50,14 @@ test('a real word end clears its highlight and glow during a vocal gap',async({p
 
 test('RTL glyphs and detached glow share exact wrapping, then clean up in Reduced Motion',async({page})=>{
  try{
+ await page.addInitScript(()=>{
+  const animate=Element.prototype.animate;
+  Element.prototype.animate=function(frames,options){const animation=animate.call(this,frames,options);if(this.matches('.expanded-lyrics-view')){animation.pause();animation.currentTime=0;}return animation;};
+ });
  await page.setViewportSize({width:480,height:480});await page.goto('/visualizer-proof.html?lyrics=timed&lyricsCase=rtlwords');await page.getByRole('button',{name:'Open visualizer'}).click();await page.keyboard.press('Meta+b');await page.keyboard.press('Meta+b');await page.mouse.move(300,120);
  const player=page.locator('.expanded-player');await expect(player.locator('.lyrics-lines .lyric-word')).not.toHaveCount(0);await player.getByRole('button',{name:'Play',exact:true}).click();await page.waitForTimeout(80);await player.getByRole('button',{name:'Pause',exact:true}).click();
  const line=player.locator('.lyrics-lines .lyric-line[data-current=true]'),clone=player.locator('.lyric-glow-clone');await expect(clone).toHaveCount(1);expect(await line.textContent()).toBe('مرحباً  بالعالم — هنا');expect(await clone.textContent()).toBe(await line.textContent());
+ await player.locator('.expanded-lyrics-view').evaluate(el=>el.getAnimations().find(animation=>animation.id==='player-view-handoff')!.finish());
  await expect.poll(()=>player.evaluate(el=>{const a=el.querySelector('.lyrics-lines .lyric-line[data-current=true]')!.getBoundingClientRect(),b=el.querySelector('.lyric-glow-clone')!.getBoundingClientRect();return Math.max(Math.abs(a.x-b.x),Math.abs(a.y-b.y),Math.abs(a.height-b.height));})).toBeLessThan(.15);
  expect(await line.evaluate(el=>getComputedStyle(el).fontWeight)).toBe('600');expect(await line.evaluate(el=>getComputedStyle(el).webkitTextStrokeWidth)).toBe('0px');
  const viewport=player.locator('.lyrics-lines');await viewport.evaluate(el=>{el.scrollTop+=25;});await page.waitForTimeout(50);const moved=await line.boundingBox(),glow=await clone.boundingBox();expect(Math.abs(moved!.y-glow!.y)).toBeLessThan(.15);
