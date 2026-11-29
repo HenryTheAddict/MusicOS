@@ -151,6 +151,12 @@ fn listen_rejected(error: &anyhow::Error) -> bool {
         .downcast_ref::<LastfmError>()
         .is_some_and(|e| matches!(e.code, 6 | 7))
 }
+// Last.fm answered but would not take this batch; retrying it whole may never succeed.
+fn batch_refused(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<LastfmError>()
+        .is_some_and(|e| !matches!(e.code, 4 | 9 | 10 | 11 | 13 | 16 | 26 | 29))
+}
 // Last.fm reports API errors (including expired sessions) in the body, often with a 4xx status.
 fn lastfm_body(success: bool, body: &str) -> Result<Value> {
     let value = serde_json::from_str::<Value>(body).ok();
@@ -159,7 +165,11 @@ fn lastfm_body(success: bool, body: &str) -> Result<Value> {
         return Err(LastfmError { code, message }.into());
     }
     if !success {
-        bail!("Last.fm is temporarily unavailable.");
+        return Err(LastfmError {
+            code: 0,
+            message: "Last.fm is temporarily unavailable.",
+        }
+        .into());
     }
     value.context("Last.fm returned an unreadable response.")
 }
@@ -613,9 +623,7 @@ impl Worker {
                     return;
                 }
                 self.journal = journal;
-                if self.journal.queue.is_empty() {
-                    self.batch_limit = SCROBBLE_BATCH;
-                }
+                self.batch_limit = SCROBBLE_BATCH;
                 self.status.lastfm = match (accepted, ignored) {
                     (0, _) if count == 1 => "Last.fm declined this listen".into(),
                     (0, _) => format!("Last.fm declined {count} listens"),
@@ -630,7 +638,7 @@ impl Worker {
                     Duration::from_secs(2)
                 };
             }
-            Err(e) if listen_rejected(&e) && count > 1 => {
+            Err(e) if batch_refused(&e) && count > 1 => {
                 // Find the listen Last.fm refuses by sending one at a time.
                 self.batch_limit = 1;
                 self.retry_delay = Duration::from_secs(2);
@@ -1278,7 +1286,11 @@ mod listening_delivery_tests {
         let rejected =
             lastfm_body(false, r#"{"error":6,"message":"Invalid parameters"}"#).unwrap_err();
         assert!(listen_rejected(&rejected) && !session_expired(&rejected));
-        assert!(lastfm_body(false, "<html>bad gateway</html>").is_err());
+        assert!(batch_refused(&rejected) && !batch_refused(&expired));
+        let refused = lastfm_body(false, "<html>bad request</html>").unwrap_err();
+        assert!(batch_refused(&refused) && !listen_rejected(&refused));
+        let limited = lastfm_body(false, r#"{"error":29,"message":"Rate limit"}"#).unwrap_err();
+        assert!(!batch_refused(&limited));
         assert!(lastfm_body(true, "not json").is_err());
         assert_eq!(lastfm_body(true, r#"{"ok":1}"#).unwrap()["ok"], 1);
     }
