@@ -526,7 +526,7 @@ export default function App() {
     scan();const mutations=new MutationObserver(scan);if(scrollRef.current)mutations.observe(scrollRef.current,{childList:true,subtree:true});
     return()=>{gone=true;observer.disconnect();mutations.disconnect();setArtistLoading(old=>{const next=new Set(old);pending.forEach(name=>next.delete(name));return next;});};
   },[route.view,section,enrichArtist]);
-  function openCollection(item:SavedCollection){captureScroll();setSection('Library');dispatch({type:'open',route:{view:'playlist',id:item.id,search:'',scroll:0}});}
+  function openCollection(item:SavedCollection){setSection('Library');openRoute({view:'playlist',id:item.id,search:'',scroll:0});}
   function favorite(track:Track){
     setLibrary(old=>({...old,tracks:old.tracks.map(t=>t.id===track.id?{...t,favorited:!t.favorited}:t)}));
     const previous=favoritePending.current.get(track.id)??Promise.resolve();

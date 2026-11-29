@@ -53,6 +53,28 @@ for(const mode of ['light','dark'])test(`${mode}: artwork fades after launch and
  expect(reversed).toBe(halfway);await finishColors(page);expect(await root.evaluate(el=>getComputedStyle(el).getPropertyValue('--surface-color').trim())).toBe(original);
  await page.screenshot({path:`out/persistent-qa/theme-fade-${mode}.png`,animations:'disabled'});
 });
+test('returning from a playlist keeps the current Home palette without playback',async({page})=>{
+ await page.addInitScript(()=>{
+  localStorage.setItem('musicos-fixture-preferences',JSON.stringify({appearance:{mode:'light',source:'artwork',accent:'#0064df',saturation:100,tint:15}}));
+  localStorage.setItem('musicos-fixture-collections',JSON.stringify([{id:'playlist/palette',name:'Quiet evening',kind:'manual',track_ids:[1],spark:null}]));
+ });
+ await page.goto('/?fixture=1');
+ const root=page.locator('html');
+ await expect(root).toHaveAttribute('data-theme-phase','ready');
+ await page.getByRole('button',{name:'Open Bubblewrap Lagoon',exact:true}).click();
+ await expect(root).toHaveCSS('--surface-color','rgb(200, 222, 217)');
+ await page.locator('.sidebar-home').click();
+ await expect(page.locator('.personal-home')).toBeVisible();
+ const surface=()=>root.evaluate(el=>getComputedStyle(el).getPropertyValue('--surface-color').trim());
+ const home=await surface();
+ expect(home).toBe('rgb(200, 222, 217)');
+ await page.getByRole('button',{name:'Open playlist Quiet evening',exact:true}).click();
+ expect(await surface()).toBe(home);
+ await page.getByRole('button',{name:'Back to Home',exact:true}).click();
+ await expect(page.locator('.personal-home')).toBeVisible();
+ await finishColors(page);
+ expect(await surface()).toBe(home);
+});
 test('late palette never replaces the current album and pending lookup retains displayed colors',async({page})=>{
  await coloredArtwork(page);const root=page.locator('html');const red=await root.evaluate(el=>getComputedStyle(el).getPropertyValue('--surface-color').trim());
  await page.getByRole('button',{name:'Open Marshmallow Observatory',exact:true}).click();expect(await root.evaluate(el=>getComputedStyle(el).getPropertyValue('--surface-color').trim())).toBe(red);
