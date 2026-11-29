@@ -78,9 +78,9 @@ function color(a: string, b: string, t: number) {
   return `rgb(${x.slice(0, 3).map((v, i) => Math.round(v + (y[i] - v) * t)).join(",")})`;
 }
 
-export function morphSvg(host: HTMLElement, from: string, to: string, duration = 180, onFinish?: () => void) {
+export function prepareSvgMorph(host: HTMLElement, from: string, to: string, duration: number) {
   const a = prepared(from,host), b = prepared(to,host);
-  if (!a.length || !b.length) { host.innerHTML = to; onFinish?.(); return () => {}; }
+  if (!a.length || !b.length) { host.innerHTML = to; return; }
   const svg = document.createElementNS(ns, "svg");
   svg.setAttribute("viewBox", "0 0 32 32");
   svg.setAttribute("aria-hidden", "true");
@@ -98,9 +98,9 @@ export function morphSvg(host: HTMLElement, from: string, to: string, duration =
   });
   host.replaceChildren(svg);
   host.dataset.morphing = "true";
-  const started = performance.now();
-  let frame = 0;
-  const render = (now: number) => {
+  let started: number | undefined;
+  return (now: number) => {
+    started ??= now;
     const progress = Math.min(1, (now - started) / duration);
     const t = progress < .5 ? 4 * progress ** 3 : 1 - (-2 * progress + 2) ** 3 / 2;
     for (const { start, target, left, right, element } of pairs) {
@@ -110,9 +110,18 @@ export function morphSvg(host: HTMLElement, from: string, to: string, duration =
       element.setAttribute("stroke-width", String((left ?? right).width + ((right ?? left).width - (left ?? right).width) * t));
       element.setAttribute("opacity", String(!left ? t : !right ? 1 - t : 1));
     }
-    if (progress < 1) frame = requestAnimationFrame(render);
+    return progress < 1;
+  };
+}
+
+export function morphSvg(host: HTMLElement, from: string, to: string, duration = 180, onFinish?: () => void) {
+  const render = prepareSvgMorph(host, from, to, duration);
+  if (!render) { onFinish?.(); return () => {}; }
+  let frame = 0;
+  const tick = (now: number) => {
+    if (render(now)) frame = requestAnimationFrame(tick);
     else { host.innerHTML = to; delete host.dataset.morphing; onFinish?.(); }
   };
-  render(started);
+  tick(performance.now());
   return () => { cancelAnimationFrame(frame); delete host.dataset.morphing; };
 }

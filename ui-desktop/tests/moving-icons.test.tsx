@@ -25,14 +25,14 @@ it('responds separately to live energy bands and goes still on pause or Reduced 
  const view=render(<MovingIcons trackId={1} active playing reduced={false}/>);
  const scene=view.container.querySelector<HTMLElement>('.moving-icons-scene')!;
  const energy=(band:number)=>Number(scene.style.getPropertyValue(`--moving-level-${band}`));
- expect(frames.size).toBe(0);
+ expect(frames.size).toBe(1);
  act(()=>update({audio_levels:[1,0,.25]}));
  tick();
  expect(energy(0)).toBeGreaterThan(energy(2));
  expect(energy(2)).toBeGreaterThan(0);
  expect(energy(1)).toBe(0);
  for(let i=0;i<24;i++)tick();
- expect(frames.size).toBe(0);
+ expect(frames.size).toBe(1);
  act(()=>update({audio_levels:[0,1,0]}));
  tick();
  expect(energy(0)).toBeLessThan(1);

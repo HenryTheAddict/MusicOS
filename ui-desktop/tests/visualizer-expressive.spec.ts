@@ -1,4 +1,5 @@
 import {test,expect} from '@playwright/test';
+import {settleAnimations} from './support/ui';
 
 test('real word timing drives a continuous fill with room for its glow',async({page})=>{
  await page.goto('/visualizer-proof.html?lyrics=timed&lyricsCase=words');await page.getByRole('button',{name:'Open visualizer'}).click();await page.keyboard.press('Meta+b');await page.keyboard.press('Meta+b');
@@ -110,12 +111,62 @@ test('visualizer uses only a progress bar during long lyric breaks',async({page}
 test('Beat Pulse morphs the SVG on a downbeat and clears it when paused',async({page})=>{
   await page.goto('/visualizer-proof.html?lyrics=timed&beatPulse=1');
   await page.getByRole('button',{name:'Open visualizer'}).click();
+  await settleAnimations(page);
   await page.mouse.move(300,120);
-  await page.getByRole('button',{name:'Play',exact:true}).click();
   const grid=page.locator('.beat-pulse-grid');
-  const morph=grid.locator('.beat-pulse-morph[data-morphing=true] path').first();
-  await expect(morph).toHaveAttribute('d',/^M.+L/);
+  await grid.evaluate(el=>{
+   const observer=new MutationObserver(()=>{
+    const path=el.querySelector('.beat-pulse-morph[data-morphing=true] path')?.getAttribute('d');
+    if(path&&/^M.+L/.test(path)){
+     el.setAttribute('data-observed-morph',path);
+     observer.disconnect();
+    }
+   });
+   observer.observe(el,{subtree:true,attributes:true,attributeFilter:['data-morphing']});
+  });
+  await page.getByRole('button',{name:'Play',exact:true}).click();
+  await expect(grid).toHaveAttribute('data-observed-morph',/^M.+L/);
   await page.mouse.move(320,120);
   await page.getByRole('button',{name:'Pause',exact:true}).click();
   await expect(grid.locator('.beat-pulse-morph[data-morphing=true]')).toHaveCount(0);
  });
+
+for(const {preset,scene,cell,property,rest} of [
+ {preset:'beatPulse',scene:'.beat-pulse-grid',cell:'.beat-pulse-cell',property:'--beat-glow',rest:'0'},
+ {preset:'movingIcons',scene:'.moving-icons-scene',cell:'.moving-icons-cell',property:'--moving-sway',rest:''},
+]){
+ test(`${preset} animates during playback, settles on pause and stays still with Reduced Motion`,async({page})=>{
+  await page.goto(`/visualizer-proof.html?lyrics=timed&${preset}=1`);
+  await page.getByRole('button',{name:'Open visualizer'}).click();
+  await settleAnimations(page);
+  const player=page.getByRole('dialog',{name:'Music player'});
+  const grid=page.locator(scene),first=grid.locator(cell).first();
+  const drive=()=>first.evaluate((el,name)=>(el as HTMLElement).style.getPropertyValue(name),property);
+  await page.mouse.move(300,120);
+  await player.getByRole('button',{name:'Play',exact:true}).click();
+  await expect.poll(drive).not.toBe(rest);
+  const live=await drive();
+  await expect.poll(drive).not.toBe(live);
+  const pause=player.getByRole('button',{name:'Pause',exact:true});
+  await page.mouse.move(320,120);
+  await expect(await pause.evaluate((button,{scene,cell})=>{
+   const target=document.querySelector(`${scene} ${cell}`)!;
+   return new Promise<boolean>(resolve=>{
+    const observer=new MutationObserver(()=>{
+     if(!target.closest('[data-settling]'))return;
+     observer.disconnect();
+     resolve(target.getAnimations({subtree:true}).some(animation=>animation instanceof CSSTransition&&animation.transitionProperty==='opacity'&&animation.effect?.getTiming().duration===180));
+    });
+    observer.observe(target.parentElement!.closest(scene)!,{attributes:true});
+    (button as HTMLButtonElement).click();
+   });
+  },{scene,cell})).toBe(true);
+  await settleAnimations(page);
+  await expect.poll(drive).toBe(rest);
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await player.getByRole('button',{name:'Play',exact:true}).click();
+  await settleAnimations(page);
+  await expect.poll(drive).toBe(rest);
+  expect(await grid.evaluate(el=>el.getAnimations({subtree:true}).length)).toBe(0);
+ });
+}
