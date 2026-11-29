@@ -100,14 +100,14 @@ const SCROBBLE_BATCH: usize = 50;
 const RETRY_FLOOR: Duration = Duration::from_secs(30);
 const RETRY_CEILING: Duration = Duration::from_secs(15 * 60);
 /// Last.fm accepts up to 50 listens per `track.scrobble`; one request drains a backlog that used to take 25 minutes.
-fn scrobble_batch(queue: &[Scrobble]) -> (usize, BTreeMap<String, String>) {
+fn scrobble_batch(queue: &[Scrobble], limit: usize) -> (usize, BTreeMap<String, String>) {
     let Some(first) = queue.first() else {
         return (0, BTreeMap::new());
     };
     let mut params = BTreeMap::new();
     let items = queue
         .iter()
-        .take(SCROBBLE_BATCH)
+        .take(limit)
         .take_while(|item| item.username == first.username);
     let mut count = 0;
     for (i, item) in items.enumerate() {
@@ -145,6 +145,24 @@ impl std::fmt::Display for LastfmError {
     }
 }
 impl std::error::Error for LastfmError {}
+// Last.fm refused the listen itself; resending it can never succeed.
+fn listen_rejected(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<LastfmError>()
+        .is_some_and(|e| matches!(e.code, 6 | 7))
+}
+// Last.fm reports API errors (including expired sessions) in the body, often with a 4xx status.
+fn lastfm_body(success: bool, body: &str) -> Result<Value> {
+    let value = serde_json::from_str::<Value>(body).ok();
+    if let Some(code) = value.as_ref().and_then(|v| v["error"].as_i64()) {
+        let message = match code { 9=>"Last.fm session expired. Reconnect your account; queued listens are retained.", 4|10|13|26=>"Last.fm rejected the app credentials. Check your API key and shared secret.",6|7=>"Last.fm rejected a queued listen.",14=>"Authorize musicOS in your browser, then try again.",15=>"Authorization expired. Start connecting again.",11|16=>"Last.fm is temporarily unavailable; queued listens are retained.",29=>"Last.fm is rate limiting requests; queued listens will retry shortly.",_=>"Last.fm could not complete the request. Try again later." };
+        return Err(LastfmError { code, message }.into());
+    }
+    if !success {
+        bail!("Last.fm is temporarily unavailable.");
+    }
+    value.context("Last.fm returned an unreadable response.")
+}
 fn session_expired(error: &anyhow::Error) -> bool {
     error
         .downcast_ref::<LastfmError>()
@@ -240,6 +258,7 @@ struct Worker {
     last_tick: Instant,
     last_retry: Instant,
     retry_delay: Duration,
+    batch_limit: usize,
     discord_key: String,
     discord_retry: Instant,
     covers: BTreeMap<String, CoverLookup>,
@@ -311,16 +330,11 @@ impl Worker {
                     "Last.fm is unreachable. Check your connection; queued listens are retained."
                 )
             })?;
-        let value: Value = response
-            .error_for_status()
-            .context("Last.fm is temporarily unavailable.")?
-            .json()
+        let success = response.status().is_success();
+        let body = response
+            .text()
             .context("Last.fm returned an unreadable response.")?;
-        if let Some(code) = value["error"].as_i64() {
-            let message = match code { 9=>"Last.fm session expired. Reconnect your account; queued listens are retained.", 4|10|13|26=>"Last.fm rejected the app credentials. Check your API key and shared secret.",14=>"Authorize musicOS in your browser, then try again.",15=>"Authorization expired. Start connecting again.",11|16=>"Last.fm is temporarily unavailable; queued listens are retained.",29=>"Last.fm is rate limiting requests; queued listens will retry shortly.",_=>"Last.fm could not complete the request. Try again later." };
-            return Err(LastfmError { code, message }.into());
-        }
-        Ok(value)
+        lastfm_body(success, &body)
     }
     fn response(&mut self, auth_url: Option<String>) -> Response {
         self.status.config = self.config.clone();
@@ -343,7 +357,9 @@ impl Worker {
                 {
                     bail!("Enter the Application ID from your Discord developer application.");
                 }
-                if lastfm_enabled {
+                // A pending reconnect keeps scrobbling on, so other settings can still be saved.
+                let keeps_reconnect = self.status.lastfm_reconnect && self.config.lastfm_enabled;
+                if lastfm_enabled && !keeps_reconnect {
                     self.load_credentials()?;
                     if self
                         .credentials
@@ -380,12 +396,14 @@ impl Worker {
                     "Off"
                 }
                 .into();
-                self.status.lastfm = if lastfm_enabled {
-                    "Ready to scrobble"
-                } else {
-                    "Off"
+                if !(lastfm_enabled && keeps_reconnect) {
+                    self.status.lastfm = if lastfm_enabled {
+                        "Ready to scrobble"
+                    } else {
+                        "Off"
+                    }
+                    .into();
                 }
-                .into();
             }
             Request::Authorize {
                 api_key,
@@ -575,7 +593,7 @@ impl Worker {
             self.retry_delay = RETRY_CEILING;
             return;
         }
-        let (count, params) = scrobble_batch(&self.journal.queue);
+        let (count, params) = scrobble_batch(&self.journal.queue, self.batch_limit);
         match self.lastfm("track.scrobble", params, true) {
             Ok(v) => {
                 let accepted = lastfm_count(&v["scrobbles"]["@attr"]["accepted"]);
@@ -595,6 +613,9 @@ impl Worker {
                     return;
                 }
                 self.journal = journal;
+                if self.journal.queue.is_empty() {
+                    self.batch_limit = SCROBBLE_BATCH;
+                }
                 self.status.lastfm = match (accepted, ignored) {
                     (0, _) if count == 1 => "Last.fm declined this listen".into(),
                     (0, _) => format!("Last.fm declined {count} listens"),
@@ -608,6 +629,21 @@ impl Worker {
                 } else {
                     Duration::from_secs(2)
                 };
+            }
+            Err(e) if listen_rejected(&e) && count > 1 => {
+                // Find the listen Last.fm refuses by sending one at a time.
+                self.batch_limit = 1;
+                self.retry_delay = Duration::from_secs(2);
+            }
+            Err(e) if listen_rejected(&e) => {
+                let mut journal = self.journal.clone();
+                journal.queue.remove(0);
+                if journal.save(&self.directory).is_ok() {
+                    self.journal = journal;
+                }
+                self.batch_limit = SCROBBLE_BATCH;
+                self.status.lastfm = "Last.fm declined this listen".into();
+                self.retry_delay = Duration::from_secs(2);
             }
             Err(e) => {
                 self.status.lastfm_reconnect = session_expired(&e);
@@ -739,6 +775,7 @@ impl IntegrationService {
             last_tick: Instant::now(),
             last_retry: Instant::now(),
             retry_delay: Duration::ZERO,
+            batch_limit: SCROBBLE_BATCH,
             discord_key: String::new(),
             discord_retry: Instant::now() - Duration::from_secs(20),
             covers: BTreeMap::new(),
@@ -1206,19 +1243,19 @@ mod listening_delivery_tests {
     #[test]
     fn backlog_is_sent_in_batches_for_one_account() {
         let mut queue: Vec<_> = (0..60).map(|_| listen("me", None)).collect();
-        let (count, params) = scrobble_batch(&queue);
+        let (count, params) = scrobble_batch(&queue, SCROBBLE_BATCH);
         assert_eq!(count, SCROBBLE_BATCH);
         assert!(params.contains_key("artist[49]") && !params.contains_key("artist[50]"));
         assert!(!params.contains_key("album[0]"));
         queue[2].username = "other".into();
-        assert_eq!(scrobble_batch(&queue).0, 2);
-        assert_eq!(scrobble_batch(&[]).0, 0);
+        assert_eq!(scrobble_batch(&queue, SCROBBLE_BATCH).0, 2);
+        assert_eq!(scrobble_batch(&[], SCROBBLE_BATCH).0, 0);
     }
     #[test]
     fn album_artist_is_sent_only_when_it_differs() {
         assert!(listen("me", Some(" Artist ")).album_artist.is_none());
         let compilation = listen("me", Some("Various Artists"));
-        let (_, params) = scrobble_batch(&[compilation]);
+        let (_, params) = scrobble_batch(&[compilation], SCROBBLE_BATCH);
         assert_eq!(params["albumArtist[0]"], "Various Artists");
         let old: Scrobble = serde_json::from_str(r#"{"artist":"A","track":"T","album":"","duration":1,"timestamp":1,"username":"me"}"#).unwrap();
         assert!(old.album_artist.is_none());
@@ -1228,6 +1265,23 @@ mod listening_delivery_tests {
         assert_eq!(lastfm_count(&json!(3)), 3);
         assert_eq!(lastfm_count(&json!("1")), 1);
         assert_eq!(lastfm_count(&Value::Null), 0);
+    }
+    #[test]
+    fn lastfm_errors_are_read_from_rejected_responses() {
+        let expired =
+            lastfm_body(false, r#"{"error":9,"message":"Invalid session key"}"#).unwrap_err();
+        assert!(session_expired(&expired));
+        let rejected =
+            lastfm_body(false, r#"{"error":6,"message":"Invalid parameters"}"#).unwrap_err();
+        assert!(listen_rejected(&rejected) && !session_expired(&rejected));
+        assert!(lastfm_body(false, "<html>bad gateway</html>").is_err());
+        assert!(lastfm_body(true, "not json").is_err());
+        assert_eq!(lastfm_body(true, r#"{"ok":1}"#).unwrap()["ok"], 1);
+    }
+    #[test]
+    fn single_listen_batches_isolate_a_rejected_listen() {
+        let queue = vec![listen("a", None), listen("a", None)];
+        assert_eq!(scrobble_batch(&queue, 1).0, 1);
     }
     #[test]
     fn expired_sessions_are_recognised() {
