@@ -30,7 +30,7 @@ test('selected Settings category keeps a readable paired surface in adaptive pin
 });
 
 test('compact Audio fits scales and readable theme surfaces',async({page})=>{
- test.setTimeout(240000);
+ test.setTimeout(120000);
  const palettes={blue:['#cbf1ff','#111820','#0064df'],light:['#fffaf5','#161616','#765c45'],dark:['#202329','#f3f6ff','#97baff'],vivid:['#ffdfeb','#251124','#b00070'],adaptive:['#eedcdd','#14222b','#481515']};
  for(const size of [{width:720,height:480},{width:1280,height:800}])for(const scale of [80,100,125,150]){
   await page.setViewportSize(size);await page.goto('/?fixture=1');await page.evaluate(scale=>localStorage.setItem('musicos-fixture-preferences',JSON.stringify({version:1,interface_percent:scale})),scale);await page.reload();await page.locator('.now-playing').getByRole('button',{name:/Audio quality/}).click();const panel=page.getByRole('dialog',{name:'Audio controls'});
