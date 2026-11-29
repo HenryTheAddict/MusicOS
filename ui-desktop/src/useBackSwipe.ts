@@ -21,6 +21,11 @@ type Snapshot = {
 const snapshots=new Map<string,Snapshot>();
 let total=0;
 
+export function savedBackTheme(key:string,themeKey:string){
+ const theme=snapshots.get(locationKey(key))?.theme;
+ return theme?.key===themeKey?theme:undefined;
+}
+
 function freezeMarkup(source:HTMLElement){
  const copy=source.cloneNode(false) as HTMLElement;
  const content=source.querySelector(':scope > .page-content');
@@ -252,7 +257,7 @@ export function useBackSwipe(root:RefObject<HTMLElement|null>,enabled:boolean,ca
   preview.page.scrollTop=preview.scroll;
   cover=swipeCover(page,preview.page);
   if(!cover)window.dispatchEvent(new Event('musicos-back-gesture-start'));
-  const cachedTheme=saved.theme?.key===latest.current.themeKey?saved.theme:undefined;
+  const cachedTheme=savedBackTheme(latest.current.previousKey,latest.current.themeKey);
   const targetTheme=cachedTheme??latest.current.playbackTheme?.();
   if(targetTheme&&(cachedTheme||swipeColors.some(name=>themeRoot.style.getPropertyValue(`--${name}`)!==targetTheme.colors[name]))){
    theme=targetTheme;

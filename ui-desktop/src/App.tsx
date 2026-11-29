@@ -10,7 +10,7 @@ import PlayerViewCycle from './PlayerViewCycle';
 import {setFeedbackSettings,installInteractionFeedback} from './haptics';
 import{usePlayerHandoff}from'./usePlayerHandoff';
 import type {MetadataEntry} from './MetadataWorkspace';
-import {captureBackPage,useBackSwipe,type BackArtwork,type BackTheme} from './useBackSwipe';
+import {captureBackPage,savedBackTheme,useBackSwipe,type BackArtwork,type BackTheme} from './useBackSwipe';
 import Onboarding from './Onboarding';
 import {product} from './product';
 import {dropImportSource} from './importDestination';
@@ -564,12 +564,13 @@ export default function App() {
     appliedPlayerTheme.current={appearance:appearanceKey,palette:playingArtPalette};
   },[playingArtPalette,appearanceKey]);
   useLayoutEffect(()=>()=>{delete document.documentElement.dataset.playerMotion;},[]);
+  const previousRouteKey=previousRoute?JSON.stringify({...previousRoute,scroll:0}):'';
   const previousThemeKey=swipeThemeKey(previousRoute);
   function playbackBackTheme():BackTheme|undefined{
     if(!previousThemeKey||!previousRoute||!followsPlaybackTheme(previousRoute)||playingArtwork?.request!==playingThemeRequest||playingArtwork.epoch!==themeEpoch)return;
     return {key:previousThemeKey,artwork:playingArtwork,colors:shellThemeColors(playingPalette,true,true,dark)};
   }
-  const backSwipeCue=useBackSwipe(shell.root,section==='Library'&&miniMode==='normal'&&!onboardingOpen&&!commandOpen&&!expandedOpen&&!visualizerOpen,!!previousRoute,goBack,previousRoute?JSON.stringify({...previousRoute,scroll:0}):'',previousThemeKey,playbackBackTheme);
+  const backSwipeCue=useBackSwipe(shell.root,section==='Library'&&miniMode==='normal'&&!onboardingOpen&&!commandOpen&&!expandedOpen&&!visualizerOpen,!!previousRoute,goBack,previousRouteKey,previousThemeKey,playbackBackTheme);
   const source = themeSource(
     section === "Library"
       ? route.view === "catalog" && route.catalog?.kind === "album"
@@ -711,9 +712,12 @@ export default function App() {
   }
   function goBack(interactive=false,artwork?:BackArtwork) {
     window.dispatchEvent(new Event("musicos-navigation-start"));
+    if(!interactive&&section==='Library'){
+      if(route.view==='album')captureAlbumReturn(scrollRef.current);
+      else if(route.view==='artist')captureArtistReturn(scrollRef.current);
+      artwork??=(savedBackTheme(previousRouteKey,previousThemeKey)??playbackBackTheme())?.artwork;
+    }
     if(artwork)setResolvedArtwork(artwork);
-    if(!interactive&&section==='Library'&&route.view==='album')captureAlbumReturn(scrollRef.current);
-    else if(!interactive&&section==='Library'&&route.view==='artist')captureArtistReturn(scrollRef.current);
     captureScroll();
     dispatch({ type: "back" });
   }

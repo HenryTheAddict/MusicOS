@@ -1,4 +1,4 @@
-import {test,expect,type Page} from '@playwright/test';
+import {test,expect,type Locator,type Page} from '@playwright/test';
 // Different palettes and a slow provider response exercise the real navigation
 // and CSS transitions; normal fixtures intentionally share one palette.
 async function coloredArtwork(page:Page,mode='light'){
@@ -18,20 +18,38 @@ async function coloredArtwork(page:Page,mode='light'){
 }
 async function finishColors(page:Page){await page.locator('html').evaluate(el=>el.getAnimations().forEach(a=>a.finish()));}
 async function transitions(page:Page){return page.locator('html').evaluate(el=>el.getAnimations().filter(a=>a instanceof CSSTransition).map(a=>(a as CSSTransition).transitionProperty));}
-async function pauseColors(page:Page,time:number){return page.locator('html').evaluate((el,time)=>{el.getAnimations().forEach(a=>{a.pause();a.currentTime=time;});return getComputedStyle(el).getPropertyValue('--surface-color').trim();},time);}
+async function clickAndPauseColors(button:Locator,property:string){
+ const root=button.page().locator('html');
+ await root.evaluate((el,property)=>{
+  delete el.dataset.testColorTransition;
+  const running=new Set(el.getAnimations());
+  function pause(event:Event){
+   if(event.target!==el||!(event instanceof TransitionEvent)||event.propertyName!==property)return;
+   const started=el.getAnimations().filter(a=>a instanceof CSSTransition&&!running.has(a));
+   if(!started.some(a=>(a as CSSTransition).transitionProperty===property))return;
+   el.removeEventListener('transitionrun',pause);
+   started.forEach(a=>{a.pause();a.currentTime=0;});
+   el.dataset.testColorTransition=property;
+  }
+  el.addEventListener('transitionrun',pause);
+ },property);
+ await button.click();
+ await expect(root).toHaveAttribute('data-test-color-transition',property);
+}
 for(const mode of ['light','dark'])test(`${mode}: artwork fades after launch and rapid return uses current displayed colors`,async({page})=>{
  await coloredArtwork(page,mode);const root=page.locator('html');const original=await root.evaluate(el=>getComputedStyle(el).getPropertyValue('--surface-color').trim());
- await page.getByRole('button',{name:'Open Bubblewrap Lagoon',exact:true}).click();await expect.poll(()=>transitions(page)).toContain('--surface-color');
- const minimumContrast=await root.evaluate(el=>{
+ await clickAndPauseColors(page.getByRole('button',{name:'Open Bubblewrap Lagoon',exact:true}),'--surface-color');
+ const {minimumContrast,halfway}=await root.evaluate(el=>{
   const animations=el.getAnimations(),context=document.createElement('canvas').getContext('2d')!;
   const luminance=(color:string)=>{context.fillStyle=color;context.fillRect(0,0,1,1);const c=[...context.getImageData(0,0,1,1).data].map(v=>{const n=v/255;return n<=.04045?n/12.92:((n+.055)/1.055)**2.4;});return c[0]*.2126+c[1]*.7152+c[2]*.0722;};
   const ratio=(a:string,b:string)=>{const c=[luminance(a),luminance(b)].sort((a,b)=>b-a);return(c[0]+.05)/(c[1]+.05);};let minimum=Infinity,kind='',when=0;
   for(let time=0;time<=420;time+=20){animations.forEach(a=>{a.pause();a.currentTime=time;});const s=getComputedStyle(el),v=(key:string)=>s.getPropertyValue(key).trim();for(const [name,value] of [['page',ratio(v('--ink'),v('--surface-color'))],['shell',ratio(v('--ink'),v('--blob-color'))],['accent',ratio(v('--accent-ink'),v('--accent'))]] as const)if(value<minimum){minimum=value;kind=name;when=time;}}
-  return {minimum,kind,when};
+  animations.forEach(a=>{a.currentTime=160;});
+  return {minimumContrast:{minimum,kind,when},halfway:getComputedStyle(el).getPropertyValue('--surface-color').trim()};
  });expect(minimumContrast.minimum,JSON.stringify(minimumContrast)).toBeGreaterThanOrEqual(4.5);
- const halfway=await pauseColors(page,160);expect(halfway).not.toBe(original);
+ expect(halfway).not.toBe(original);
  const destination=await root.evaluate(el=>el.style.getPropertyValue('--surface-color'));expect(halfway).not.toBe(destination);
- await page.locator('.sidebar-back').click();await expect.poll(()=>transitions(page)).toContain('--surface-color');const reversed=await pauseColors(page,0);
+ await clickAndPauseColors(page.locator('.sidebar-back'),'--surface-color');const reversed=await root.evaluate(el=>getComputedStyle(el).getPropertyValue('--surface-color').trim());
  expect(reversed).toBe(halfway);await finishColors(page);expect(await root.evaluate(el=>getComputedStyle(el).getPropertyValue('--surface-color').trim())).toBe(original);
  await page.screenshot({path:`out/persistent-qa/theme-fade-${mode}.png`,animations:'disabled'});
 });
@@ -74,8 +92,7 @@ for(const mode of ['light','dark'])test(`${mode}: a Back swipe holds both page c
   if(fraction)target.dispatchEvent(new WheelEvent('wheel',{deltaX:target.clientWidth*fraction,bubbles:true,cancelable:true}));
  },{phase,fraction});
  const destination=await colors();
- await page.getByRole('button',{name:'Open Bubblewrap Lagoon',exact:true}).click();
- await expect.poll(()=>transitions(page)).toContain('--shell-color');
+ await clickAndPauseColors(page.getByRole('button',{name:'Open Bubblewrap Lagoon',exact:true}),'--shell-color');
  await finishColors(page);
  const source=await colors();
  expect(source.shell).not.toBe(destination.shell);
@@ -103,8 +120,7 @@ for(const mode of ['light','dark'])test(`${mode}: a Back swipe holds both page c
 
 test('a full-distance swipe releases with one palette transition and an opaque preview',async({page})=>{
  await coloredArtwork(page);
- await page.getByRole('button',{name:'Open Bubblewrap Lagoon',exact:true}).click();
- await expect.poll(()=>transitions(page)).toContain('--shell-color');
+ await clickAndPauseColors(page.getByRole('button',{name:'Open Bubblewrap Lagoon',exact:true}),'--shell-color');
  await finishColors(page);
  await page.locator('#library-content').evaluate(node=>{
   window.dispatchEvent(new CustomEvent('musicos-trackpad-phase',{detail:1}));
