@@ -193,13 +193,15 @@ export function useBackSwipe(root:RefObject<HTMLElement|null>,enabled:boolean,ca
   const owner=++release;
   commit=commit&&!blocked();
   cancelAnimationFrame(frame);
+  frame=0;
   if(!preview){
    clear();
    if(commit)flushSync(()=>latest.current.onBack(false));
    return;
   }
-  paint();
-  const progress=Math.min(1,Math.max(0,-amount/width));
+  if(commit)paint();
+  else if(theme&&theme.key!==latest.current.themeKey)clearTheme();
+  const progress=Number(page.style.getPropertyValue('--back-swipe-position'));
   const done=()=>{
    if(disposed||owner!==release)return;
    if(!commit){clear();return;}
@@ -317,7 +319,7 @@ export function useBackSwipe(root:RefObject<HTMLElement|null>,enabled:boolean,ca
    axis='horizontal';beginPreview();
   }
   event.preventDefault();
-  if(x>=0){amount=0;finish(false);return;}
+  if(x>=0){finish(false);return;}
   if(Math.abs(y)>Math.abs(x)*.8){finish(false);return;}
   amount=x;
   if(!frame)frame=requestAnimationFrame(paint);
