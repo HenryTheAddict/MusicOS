@@ -23,3 +23,8 @@ it('finishes Last.fm sign-in on its own after browser approval',async()=>{
  await screen.findByText(/Connecting finishes here automatically/);window.dispatchEvent(new Event('focus'));await waitFor(()=>expect(mocks.call).toHaveBeenCalledWith('integration_action',{request:{action:'finish_authorization'}}));
  const disconnect={name:/Disconnect & clear queued listens/};expect(screen.queryByRole('button',disconnect)).toBeNull();approved=true;window.dispatchEvent(new Event('focus'));await screen.findByRole('button',disconnect);
 });
+it('keeps Disconnect available while an expired Last.fm session waits to reconnect',async()=>{
+ mocks.call.mockResolvedValue({...status,config:{...status.config,lastfm_username:'listener',lastfm_enabled:true},lastfm_reconnect:true,queued:5});
+ render(<BetaIntegrations/>);await screen.findByText(/Reconnect needed · listens kept/);
+ expect(screen.getByRole('button',{name:/Disconnect & clear queued listens/})).toBeInTheDocument();expect(screen.getByText('Reconnect Last.fm')).toBeInTheDocument();
+});

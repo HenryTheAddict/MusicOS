@@ -397,9 +397,16 @@ impl Worker {
                 if api_key.trim().len() != 32 || shared_secret.trim().len() != 32 {
                     bail!("Enter the 32-character Last.fm API key and shared secret for your musicOS application.");
                 }
+                // While reconnecting, listens keep queuing under the account they belong to.
+                let username = if self.status.lastfm_reconnect {
+                    self.config.lastfm_username.clone().unwrap_or_default()
+                } else {
+                    String::new()
+                };
                 self.credentials = Some(Credentials {
                     api_key: api_key.trim().into(),
                     shared_secret: shared_secret.trim().into(),
+                    username,
                     ..Default::default()
                 });
                 let value = self.lastfm("auth.getToken", BTreeMap::new(), false)?;
@@ -437,8 +444,18 @@ impl Worker {
                     .as_str()
                     .context("Last.fm did not return an account name.")?
                     .to_owned();
-                let reconnected = self.status.lastfm_reconnect
-                    && self.config.lastfm_username.as_deref() == Some(username.as_str());
+                if self.status.lastfm_reconnect
+                    && self.config.lastfm_username.as_deref() != Some(username.as_str())
+                {
+                    // Queued listens belong to the old account; switching needs an explicit disconnect.
+                    self.token = None;
+                    self.status.lastfm = format!(
+                        "Approved as {username}. Reconnect as {}, or disconnect to switch accounts.",
+                        self.config.lastfm_username.as_deref().unwrap_or_default()
+                    );
+                    return Ok(self.response(None));
+                }
+                let reconnected = self.status.lastfm_reconnect;
                 let c = self
                     .credentials
                     .as_mut()
