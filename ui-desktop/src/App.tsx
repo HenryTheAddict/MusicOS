@@ -727,7 +727,7 @@ export default function App() {
     setSection(next);
   }
   function openRoute(next: Route) {
-    const artwork=resolvedArtwork?.request===themeRequest?resolvedArtwork:undefined;
+    const artwork=resolvedArtwork?.request===themeRequest&&(resolvedArtwork.result||launchFallback)?resolvedArtwork:undefined;
     captureBackPage(scrollRef.current,JSON.stringify({...route,scroll:0}),swipeThemeKey(route),artwork);
     window.dispatchEvent(new Event("musicos-navigation-start"));
     if(section==='Library'&&['album','artist'].includes(next.view))captureLibraryToolbar(scrollRef.current);

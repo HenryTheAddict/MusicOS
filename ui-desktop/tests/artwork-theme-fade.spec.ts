@@ -75,6 +75,32 @@ test('returning from a playlist keeps the current Home palette without playback'
  await finishColors(page);
  expect(await surface()).toBe(home);
 });
+for(const back of ['button','swipe'] as const)test(`Back by ${back} restores Home's saved launch palette without playback`,async({page})=>{
+ await page.addInitScript(()=>{
+  const appearance={mode:'light',source:'artwork',accent:'#0064df',saturation:100,tint:15};
+  localStorage.setItem('musicos-fixture-preferences',JSON.stringify({appearance}));
+  localStorage.setItem('musicos-launch-palette-v1',JSON.stringify({appearance,dark:false,palette:{background:'#e8dcee',blob:'#b299ca',accent:'#633377',text:'#12202a'}}));
+ });
+ await page.goto('/?fixture=1');
+ const root=page.locator('html'),scroller=page.locator('#library-content'),home='rgb(232, 220, 238)';
+ await expect(root).toHaveAttribute('data-theme-phase','ready');
+ await expect(root).toHaveCSS('--surface-color',home);
+ await clickAndPauseColors(page.getByRole('button',{name:'Open Bubblewrap Lagoon',exact:true}),'--surface-color');
+ await finishColors(page);
+ await expect(root).toHaveCSS('--surface-color','rgb(200, 222, 217)');
+ if(back==='swipe'){
+  await scroller.evaluate(node=>{
+   window.dispatchEvent(new CustomEvent('musicos-trackpad-phase',{detail:1}));
+   node.dispatchEvent(new WheelEvent('wheel',{deltaX:-node.clientWidth*.48,bubbles:true,cancelable:true}));
+  });
+  await expect(page.locator('.back-page-preview')).toHaveCSS('background-color',home);
+  await scroller.evaluate(()=>window.dispatchEvent(new CustomEvent('musicos-trackpad-phase',{detail:2})));
+ }else await page.getByRole('button',{name:'Back to Home',exact:true}).click();
+ await expect(page.locator('.personal-home')).toBeVisible();
+ await expect(page.locator('.back-page-preview')).toHaveCount(0);
+ await expect(root).toHaveCSS('--surface-color',home);
+});
+
 test('late palette never replaces the current album and pending lookup retains displayed colors',async({page})=>{
  await coloredArtwork(page);const root=page.locator('html');const red=await root.evaluate(el=>getComputedStyle(el).getPropertyValue('--surface-color').trim());
  await page.getByRole('button',{name:'Open Marshmallow Observatory',exact:true}).click();expect(await root.evaluate(el=>getComputedStyle(el).getPropertyValue('--surface-color').trim())).toBe(red);

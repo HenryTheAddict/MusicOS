@@ -79,7 +79,7 @@ export function captureBackPage(root:HTMLElement|null,key:string,themeKey:string
  const html=freezeMarkup(root);
  // Save the resolved endpoint, even if the previous page is still tinting.
  const style=document.documentElement.style;
- const theme=themeKey&&artwork?.result?{
+ const theme=themeKey&&artwork?{
   key:themeKey,artwork,
   colors:Object.fromEntries(pageThemeColors.map(name=>[name,style.getPropertyValue(`--${name}`)])) as BackTheme['colors'],
  }:undefined;
