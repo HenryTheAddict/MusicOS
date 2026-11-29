@@ -88,7 +88,7 @@
 .library-filter-panel button:focus-visible,.library-filter-trigger:focus-visible { outline:2px solid var(--ink); outline-offset:2px; }
 
 @media (prefers-reduced-motion:reduce){ .library-filter-panel:popover-open,.filter-options { animation:none; } .filter-choice > svg { transition:none; } }
-.track-table[data-local-songs] .row-play { display:grid;place-items:center;line-height:0;padding:0;top:50%;translate:0 -50%; }
+.track-table[data-local-songs] .row-play { display:grid;place-items:center;line-height:0;padding:0; }
 .track-table[data-local-songs] .row-play .icon { display:block;margin:0;width:1.125rem;height:1.125rem; }
 .track-table[data-local-songs] .row-play svg { display:block;width:100%;height:100%; }
 /* Album duration cells remain in the same explicit row as actions. */

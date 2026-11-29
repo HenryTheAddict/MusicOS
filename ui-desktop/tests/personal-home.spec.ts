@@ -72,6 +72,34 @@ test('Favorites reveals Play in the index and keeps the title still',async({page
  await expect(play).toHaveAccessibleName(/^Pause /);
 });
 
+test('unavailable Favorites reveal the same centered Play icon without enabling playback',async({page})=>{
+ await page.emulateMedia({reducedMotion:'reduce'});
+ await page.route('**/src/fixtures.ts*',async route=>{
+  const response=await route.fetch();
+  const body=(await response.text()).replace('const library = {','tracks[1].available = false; const library = {');
+  await route.fulfill({response,body});
+ });
+ await page.goto('/?fixture=1');
+ await page.locator('.sidebar-favorites').click();
+ const unavailable=page.locator('[data-track-id="2"]'),available=page.locator('[data-track-id="14"]');
+ await expect(unavailable).toContainText('Unavailable');
+ const disabledPlay=unavailable.locator('.row-play');
+ await expect(disabledPlay).toBeDisabled();
+ for(const row of [available,unavailable]){
+  await row.hover();
+  await expect(row.locator('.track-index>span')).toHaveCSS('opacity','0');
+  const icon=(await row.locator('.row-play .icon').boundingBox())!;
+  const index=(await row.locator('.track-index').boundingBox())!;
+  expect(icon.x+icon.width/2).toBeCloseTo(index.x+index.width/2);
+  expect(icon.y+icon.height/2).toBeCloseTo(index.y+index.height/2);
+  expect(icon.width).toBe(18);
+ }
+ await expect(disabledPlay).toHaveCSS('opacity','0.4');
+ const play=(await disabledPlay.boundingBox())!;
+ await page.mouse.click(play.x+play.width/2,play.y+play.height/2);
+ await expect(page.locator('.now-playing-info')).toContainText('Nothing playing yet');
+});
+
 test('Home song drag adds to an empty manual playlist',async({page})=>{
  await page.addInitScript(()=>{
   localStorage.setItem('musicos-fixture-collections',JSON.stringify([{id:'playlist/drop',name:'Road home',kind:'manual',track_ids:[]}]));
