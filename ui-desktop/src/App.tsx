@@ -45,6 +45,7 @@ import {appearance,themePalette,readableInk} from './appearance';
 import {albumArtists,trackCredits} from './credits';
 import ThemedSwitch from './ThemedSwitch';
 import LibraryFilter,{defaultFilters,filterAlbums,hasCustomFilters,sortAlbums} from './LibraryFilter';
+import {albumLossless} from './albumQuality';
 import {registerAlbumArtwork} from './albumArtwork';
 import QuickAudio from "./QuickAudio";
 import AudioPanel from "./AudioPanel";
@@ -799,7 +800,7 @@ export default function App() {
   const genreScope=route.view==='genre'?library.genres.find(genre=>genre.id===route.id):null;
   const albumFilters={...defaultFilters,...preferences.library_filters};
   const scopedAlbums=useMemo(()=>['albums','genre'].includes(route.view)?filterAlbums(library,albumFilters).filter(a=>!genreScope||genreScope.album_ids.includes(a.id)):[],[library,preferences.library_filters,route.view,genreScope]);
-  const foundAlbums=useMemo(()=>scopedAlbums.filter(a=>{const songs=a.track_ids.map(id=>tracksById.get(id)).filter(Boolean);const lossless=songs.length&&songs.every(t=>!!t!.audio_quality)?songs.every(t=>t!.audio_quality!.lossless):undefined;return findMatch({title:a.title,album:a.title,artist:a.artist,genre:a.genre,year:a.year,favorited:songs.some(t=>t!.favorited),available:songs.some(t=>t!.available),lossless});}),[scopedAlbums,findMatch,tracksById]);
+  const foundAlbums=useMemo(()=>scopedAlbums.filter(a=>{const songs=a.track_ids.map(id=>tracksById.get(id)).filter(t=>!!t);return findMatch({title:a.title,album:a.title,artist:a.artist,genre:a.genre,year:a.year,favorited:songs.some(t=>t.favorited),available:songs.some(t=>t.available),lossless:albumLossless(songs)});}),[scopedAlbums,findMatch,tracksById]);
   const scopedArtists=useMemo(()=>route.view==='artists'?(preferences.artists_album_only?albumArtists(library):library.artists):[],[library,preferences.artists_album_only,route.view]);
   const foundArtists=useMemo(()=>scopedArtists.filter(a=>findMatch({title:a.name,artist:a.name})),[scopedArtists,findMatch]);
   const foundGenres=useMemo(()=>library.genres.filter(genre=>findMatch({title:genre.name,genre:genre.name})),[library.genres,findMatch]);
@@ -1131,7 +1132,7 @@ export default function App() {
         : null;
     const filters=albumFilters;
     const albums=sortAlbums(foundAlbums,filters.sort);
-    const filtered=route.view==='albums'&&hasCustomFilters(filters);
+    const filtered=hasCustomFilters(filters)&&(route.view==='albums'||!!g&&scopedAlbums.length<g.album_ids.length);
     content = (
       <>
         {g && (

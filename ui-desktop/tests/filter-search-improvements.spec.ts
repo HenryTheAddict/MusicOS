@@ -9,11 +9,13 @@ test('LibraryFilter shows active chips, badge, footer count, new sort choices, a
  await expect(panel).toBeVisible();
  await expect(panel.locator('.filter-footer-count')).toContainText('12 of 12 albums');
  await expect(panel.getByRole('button',{name:'Reset filters',exact:true})).toHaveAttribute('data-active','false');
+ await expect(panel.getByRole('button',{name:'Reset filters',exact:true})).toBeDisabled();
 
  // Sort by Artist
  await panel.getByRole('button',{name:'Sort',exact:true}).click();
  await page.getByRole('menuitemradio',{name:'Artist',exact:true}).click();
  await expect(panel.getByRole('button',{name:'Reset filters',exact:true})).toHaveAttribute('data-active','true');
+ await expect(panel.getByRole('button',{name:'Reset filters',exact:true})).toBeEnabled();
 
  // Filter by Favorites only + Quality
  await panel.getByRole('switch',{name:'Favorites only',exact:true}).click();
@@ -97,6 +99,18 @@ test('SuperCommand supports syntax filters, scope pills, match highlighting, gen
  await page.getByRole('button',{name:'Clear search',exact:true}).click();
  await expect(input).toHaveValue('');
  await expect(tabs).toHaveCount(0);
+});
+
+test('a genre opened by SuperCommand can recover from saved album filters',async({page})=>{
+ await page.addInitScript(()=>localStorage.setItem('musicos-fixture-preferences',JSON.stringify({library_filters:{quality:'lossy'}})));
+ await page.goto('/?fixture=1');
+ await page.keyboard.press('Meta+k');
+ await page.getByRole('combobox',{name:'SuperCommand search'}).fill('Electronic');
+ const genre=page.getByRole('group',{name:'Genres',exact:true}).getByRole('option').first();
+ await genre.click();
+ await expect(page.getByText('No albums match the current filters.')).toBeVisible();
+ await page.getByRole('button',{name:'Reset filters',exact:true}).click();
+ await expect(page.locator('.collection-card').first()).toBeVisible();
 });
 
 for(const mode of ['light','dark']){

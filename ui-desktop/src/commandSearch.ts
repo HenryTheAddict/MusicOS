@@ -19,16 +19,25 @@ export function groupMusicResults<T extends {group:string;score:number;title:str
 }
 export function highlightParts(text:string,terms:string[]):{text:string;match:boolean}[]{
  if(!text||!terms.length)return [{text,match:false}];
- const escaped=terms.map(t=>t.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).filter(Boolean);
+ const normalize=(value:string)=>value.normalize('NFKD').replace(/\p{M}/gu,'');
+ const escaped=terms.map(t=>normalize(t).replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).filter(Boolean);
  if(!escaped.length)return [{text,match:false}];
  const re=new RegExp(`(${escaped.join('|')})`,'gi');
+ let normalized='';
+ const offsets:{start:number;end:number}[]=[];
+ for(const {0:part,index=0} of text.matchAll(/\P{M}\p{M}*|\p{M}+/gu)){
+  const value=normalize(part);
+  normalized+=value;
+  for(let i=0;i<value.length;i++)offsets.push({start:index,end:index+part.length});
+ }
  const parts: {text:string;match:boolean}[]=[];
  let last=0;
- for(const m of text.matchAll(re)){
-  const index=m.index??0;
-  if(index>last)parts.push({text:text.slice(last,index),match:false});
-  if(m[0])parts.push({text:m[0],match:true});
-  last=index+m[0].length;
+ for(const m of normalized.matchAll(re)){
+  const index=m.index??0,start=Math.max(last,offsets[index].start),end=offsets[index+m[0].length-1].end;
+  if(end<=last)continue;
+  if(start>last)parts.push({text:text.slice(last,start),match:false});
+  parts.push({text:text.slice(start,end),match:true});
+  last=end;
  }
  if(last<text.length)parts.push({text:text.slice(last),match:false});
  return parts.length?parts:[{text,match:false}];

@@ -1,5 +1,7 @@
 import {expect,test} from 'vitest';
 import {activeFilterTags,defaultFilters,hasCustomFilters,sortAlbums} from '../src/LibraryFilter';
+import {albumLossless,albumQuality} from '../src/albumQuality';
+import {compileListFind} from '../src/findQuery';
 import type {Album} from '../src/types';
 
 const albums:Album[]=[
@@ -26,4 +28,22 @@ test('activeFilterTags and hasCustomFilters track active filters and clear indiv
  expect(tags[0].clear(active)).toEqual({...active,genre:''});
  expect(tags[1].clear(active)).toEqual({...active,quality:'all'});
  expect(tags[2].clear(active)).toEqual({...active,favorites:false});
+});
+
+test('album quality filters and Find predicates agree on known, mixed, and unknown audio',()=>{
+ const flac={audio_quality:{format:'FLAC',lossless:true,sample_rate:null,bit_depth:null,bitrate:null,channels:null}};
+ const mp3={audio_quality:{...flac.audio_quality,format:'MP3',lossless:false}};
+ const cases=[
+  {songs:[flac,flac],quality:'lossless'},
+  {songs:[mp3,mp3],quality:'lossy'},
+  {songs:[flac,mp3],quality:'mixed'},
+  {songs:[mp3,{}],quality:'unknown'},
+  {songs:[],quality:'unknown'},
+ ];
+ for(const {songs,quality} of cases){
+  expect(albumQuality(songs)).toBe(quality);
+  const record={lossless:albumLossless(songs)};
+  expect(compileListFind('is:lossless')(record)).toBe(quality==='lossless');
+  expect(compileListFind('is:lossy')(record)).toBe(quality==='lossy');
+ }
 });

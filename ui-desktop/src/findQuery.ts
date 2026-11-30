@@ -8,6 +8,10 @@ export function near(a:string,b:string){
  return edits+(i<a.length||j<b.length?1:0)<=1;
 }
 const TOKEN_RE=/(-?)(?:(title|artist|album|genre|year|is):)?(?:"([^"]*)(?:"|$)|(\S+))/gi;
+export function includesUnavailableSongs(query:string){
+ return [...query.matchAll(TOKEN_RE)].some(([,negative,field,phrase,word])=>
+  field?.toLowerCase()==='is'&&(phrase??word).toLowerCase()===(negative?'available':'unavailable'));
+}
 export function extractHighlightTerms(query:string):string[]{
  const terms:string[]=[];
  for(const match of query.matchAll(TOKEN_RE)){

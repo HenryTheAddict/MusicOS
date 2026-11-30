@@ -3,6 +3,7 @@ import {useMenuPresentation} from './menuPresentation';
 import * as Dropdown from '@radix-ui/react-dropdown-menu';
 import {Icon} from './components';
 import ThemedSwitch from './ThemedSwitch';
+import {albumQuality} from './albumQuality';
 import type {Album,Library,LibraryFilters} from './types';
 export const defaultFilters:LibraryFilters={sort:'recent',genre:'',quality:'all',favorites:false,availability:'all',separate_singles:false};
 export const sortChoices:{value:LibraryFilters['sort'];label:string}[]=[
@@ -106,9 +107,9 @@ export default function LibraryFilter({library,value,onChange,matchCount,totalCo
    <div className="filter-toggles"><ThemedSwitch label="Favorites only" checked={value.favorites} onChange={v=>set('favorites',v)}/><ThemedSwitch label="Separate Singles & EPs" checked={value.separate_singles} onChange={v=>set('separate_singles',v)}/></div>
    <div className="filter-footer">
     {matchCount!==undefined&&totalCount!==undefined&&<span className="filter-footer-count" role="status">{matchCount} of {totalCount} {totalCount===1?'album':'albums'}</span>}
-    <button className="filter-reset" data-active={customized} onClick={()=>onChange(defaultFilters)}>Reset filters</button>
+    <button className="filter-reset" data-active={customized} disabled={!customized} onClick={()=>onChange(defaultFilters)}>Reset filters</button>
    </div>
   </div></div>}
  </div>;
 }
-export function filterAlbums(library:Library,filters:LibraryFilters){const tracks=new Map(library.tracks.map(t=>[t.id,t]));return library.albums.filter(a=>{const songs=a.track_ids.map(id=>tracks.get(id)).filter(t=>!!t);const quality=songs.length&&songs.every(t=>!!t.audio_quality)?songs.every(t=>t.audio_quality!.lossless)?'lossless':songs.every(t=>!t.audio_quality!.lossless)?'lossy':'mixed':'unknown';return (!filters.genre||songs.some(t=>t.genre===filters.genre))&&(filters.quality==='all'||filters.quality===quality)&&(!filters.favorites||songs.some(t=>t.favorited))&&(filters.availability==='all'||(filters.availability==='available'?songs.some(t=>t.available):songs.some(t=>!t.available)));});}
+export function filterAlbums(library:Library,filters:LibraryFilters){const tracks=new Map(library.tracks.map(t=>[t.id,t]));return library.albums.filter(a=>{const songs=a.track_ids.map(id=>tracks.get(id)).filter(t=>!!t);return (!filters.genre||songs.some(t=>t.genre===filters.genre))&&(filters.quality==='all'||filters.quality===albumQuality(songs))&&(!filters.favorites||songs.some(t=>t.favorited))&&(filters.availability==='all'||(filters.availability==='available'?songs.some(t=>t.available):songs.some(t=>!t.available)));});}

@@ -1,0 +1,81 @@
+import {cleanup,render,within} from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import {afterEach,expect,test,vi} from 'vitest';
+import SuperCommand from '../src/SuperCommand';
+import type {Album,Library,Track} from '../src/types';
+
+const tracks:Track[]=Array.from({length:22},(_,i)=>({
+ id:i+1,path:`opening-${i}.flac`,stable_id:`opening-${i}`,title:`Opening ${i+1}`,artist:'Moonspindle',album:'Teacup Parade',
+ genre:'Pop',year:2020,track_number:i+1,disc_number:1,duration:180,favorited:false,available:true,cover_art_path:null,
+ audio_quality:{format:i===0?'MP3':'FLAC',lossless:i!==0,sample_rate:null,bit_depth:null,bitrate:null,channels:null},
+}));
+const album:Album={id:'parade',title:'Teacup Parade',artist:'Moonspindle',artist_id:'moonspindle',genre:'Pop',year:2020,cover:null,track_ids:[1,2],duration:360};
+const unavailable:Track={...tracks[0],id:23,title:'Missing Teacups',available:false};
+const library:Library={tracks:[...tracks,unavailable],albums:[album],artists:[],genres:[],sources:[]};
+
+function renderSearch(){
+ const onPlay=vi.fn(),onAlbum=vi.fn();
+ const view=within(render(<SuperCommand presentation="page" open library={library} collections={[]} recommendations={[]} isPlaying={false} hasTrack={false}
+  onClose={vi.fn()} onPlay={onPlay} onAlbum={onAlbum} onArtist={vi.fn()} onCollection={vi.fn()} onNavigate={vi.fn()} onPlayback={vi.fn()} onQueue={vi.fn()} onCreate={vi.fn()}/>).container);
+ return {view,field:view.getByRole('combobox'),user:userEvent.setup(),onPlay,onAlbum};
+}
+
+afterEach(cleanup);
+
+test('Enter activates the focused scope or Clear search without opening a result',async()=>{
+ const {view,field,user,onPlay,onAlbum}=renderSearch();
+ await user.type(field,'Moonspindle');
+ const scope=view.getByRole('tab',{name:/^Albums/});
+ scope.focus();
+ await user.keyboard('{Enter}');
+ expect(scope).toHaveAttribute('aria-selected','true');
+ expect(field).toHaveFocus();
+ const clear=view.getByRole('button',{name:'Clear search'});
+ clear.focus();
+ await user.keyboard('{Enter}');
+ expect(field).toHaveValue('');
+ expect(field).toHaveFocus();
+ expect(onPlay).not.toHaveBeenCalled();
+ expect(onAlbum).not.toHaveBeenCalled();
+});
+
+test('keyboard navigation scrolls the selected result instead of the selected scope',async()=>{
+ const {view,field,user}=renderSearch();
+ await user.type(field,'Moonspindle');
+ const scroll=vi.mocked(HTMLElement.prototype.scrollIntoView);
+ scroll.mockClear();
+ await user.keyboard('{ArrowDown}');
+ const result=view.getByRole('option',{selected:true});
+ expect(field).toHaveAttribute('aria-activedescendant',result.id);
+ expect(scroll.mock.contexts.at(-1)).toBe(result);
+});
+
+test('one truncated category can expand from its preview',async()=>{
+ const {view,field,user}=renderSearch();
+ await user.type(field,'title:Opening');
+ expect(view.getAllByRole('option')).toHaveLength(12);
+ await user.click(view.getByRole('tab',{name:/^Songs\s*22$/}));
+ expect(view.getAllByRole('option')).toHaveLength(22);
+ await user.click(view.getByRole('tab',{name:'All'}));
+ expect(view.getAllByRole('option')).toHaveLength(12);
+});
+
+test.each(['is:lossy','is:lossless'])('%s excludes mixed albums but matches known songs',async(query)=>{
+ const {view,field,user}=renderSearch();
+ await user.type(field,query);
+ expect(view.queryByRole('group',{name:'Albums'})).not.toBeInTheDocument();
+ expect(view.getAllByRole('option').length).toBeGreaterThan(0);
+});
+
+test('an explicit availability search shows unavailable songs without offering playback',async()=>{
+ const {view,field,user,onPlay}=renderSearch();
+ await user.type(field,'Missing Teacups');
+ expect(view.queryByRole('option',{name:/Missing Teacups/})).not.toBeInTheDocument();
+ await user.clear(field);
+ await user.type(field,'is:unavailable');
+ const song=view.getByRole('option',{name:/Missing Teacups.*Unavailable/});
+ expect(song).toHaveAttribute('aria-disabled','true');
+ await user.keyboard('{Enter}');
+ await user.click(song);
+ expect(onPlay).not.toHaveBeenCalled();
+});

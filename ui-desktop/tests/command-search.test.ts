@@ -24,3 +24,11 @@ test('highlightParts splits matched terms case-insensitively without mutating te
  ]);
  expect(highlightParts('Plain Title',[])).toEqual([{text:'Plain Title',match:false}]);
 });
+test('accent-insensitive highlights preserve the original characters and combining marks',()=>{
+ expect(highlightParts('☕ Déjà Cafe\u0301',['deja','café'])).toEqual([
+  {text:'☕ ',match:false},
+  {text:'Déjà',match:true},
+  {text:' ',match:false},
+  {text:'Cafe\u0301',match:true},
+ ]);
+});
