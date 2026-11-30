@@ -19,15 +19,16 @@ for(const width of [480,1280])test(`lyrics keep their reading space when follow 
  if(width===480)expect(art.y+art.height).toBeLessThan(reading.y);
  else expect(art.x+art.width).toBeLessThan(reading.x);
  const cues=lines.locator('.lyric-line');
- const last=(await cues.filter({visible:true}).last().boundingBox())!;
- expect(last.y+last.height).toBeLessThanOrEqual(reading.y+reading.height);
+ await expect(cues.nth(2)).toBeInViewport();
  for(const reducedMotion of ['no-preference','reduce'] as const){
   await page.emulateMedia({reducedMotion});
   await expect(cues.nth(0)).toHaveCSS('filter','none');
   await expect(cues.nth(1)).toHaveCSS('filter','none');
   await expect(cues.nth(2)).toBeVisible();
-  await expect(cues.nth(3)).toBeHidden();
-  await expect(lyrics.getByRole('button',{name:/Carry the sound with you/})).toHaveCount(0);
+  await expect(cues.nth(3)).toBeVisible();
+  await expect(lyrics.getByRole('button',{name:/Carry the sound with you/})).toHaveCount(1);
+  await expect(cues.nth(2)).toHaveCSS('filter',reducedMotion==='reduce'?'none':'blur(0.55px)');
+  await expect(cues.nth(3)).toHaveCSS('filter',reducedMotion==='reduce'?'none':'blur(1.1px)');
   await expect(cues.nth(0)).toHaveCSS('opacity','0.63');
   await expect(cues.nth(2)).toHaveCSS('opacity','0.63');
  }
@@ -48,7 +49,8 @@ for(const width of [480,1280])test(`lyrics keep their reading space when follow 
  await expect(lyrics).toHaveAttribute('data-following','true');
  await expect(follow).toHaveCount(0);
  await expect(lines).toBeFocused();
- await expect(cues.nth(3)).toBeHidden();
+ await expect(cues.nth(3)).toBeVisible();
+ await expect(cues.nth(3)).toHaveCSS('filter','none');
 });
 
 test('timed lyrics show sung, in-progress and upcoming words without changing their layout',async({page})=>{
