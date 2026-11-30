@@ -100,15 +100,20 @@ export function prepareSvgMorph(host: HTMLElement, from: string, to: string, dur
   svg.setAttribute("aria-hidden", "true");
   const pairs = Array.from({ length: Math.max(a.length, b.length) }, (_, i) => {
     const left = a[i], right = b[i];
-    const start = left?.points ?? right.points.map(() => center(a[0].points));
-    const end = right?.points ?? left.points.map(() => center(b[0].points));
+    let start = left?.points ?? right.points.map(() => center(a[0].points));
+    let end = right?.points ?? left.points.map(() => center(b[0].points));
+    const mixedClosure = left && right && left.closed !== right.closed;
+    if (mixedClosure) {
+      start = [...start, left.closed ? start[0] : start[start.length - 1]];
+      end = [...end, right.closed ? end[0] : end[end.length - 1]];
+    }
     const target = aligned(start, end, !!left?.closed && !!right?.closed);
     const element = document.createElementNS(ns, "path");
     element.setAttribute("stroke-linecap", "round");
     element.setAttribute("stroke-linejoin", "round");
     element.setAttribute("fill-rule", (right ?? left).rule);
     svg.append(element);
-    return { start, target, left, right, element };
+    return { start, target, left, right, element, closed: !mixedClosure && (right ?? left).closed };
   });
   host.replaceChildren(svg);
   host.dataset.morphing = "true";
@@ -117,8 +122,8 @@ export function prepareSvgMorph(host: HTMLElement, from: string, to: string, dur
     started ??= now;
     const progress = Math.min(1, (now - started) / duration);
     const t = progress < .5 ? 4 * progress ** 3 : 1 - (-2 * progress + 2) ** 3 / 2;
-    for (const { start, target, left, right, element } of pairs) {
-      element.setAttribute("d", path(start.map((p, i) => ({ x: p.x + (target[i].x - p.x) * t, y: p.y + (target[i].y - p.y) * t })), (right ?? left).closed));
+    for (const { start, target, left, right, element, closed } of pairs) {
+      element.setAttribute("d", path(start.map((p, i) => ({ x: p.x + (target[i].x - p.x) * t, y: p.y + (target[i].y - p.y) * t })), closed));
       element.setAttribute("fill", interpolateColor((left ?? right).fill, (right ?? left).fill, t));
       element.setAttribute("stroke", interpolateColor((left ?? right).stroke, (right ?? left).stroke, t));
       element.setAttribute("stroke-width", String((left ?? right).width + ((right ?? left).width - (left ?? right).width) * t));

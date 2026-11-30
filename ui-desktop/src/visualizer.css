@@ -43,8 +43,8 @@
 .moving-icons-cell>.asset-icon{grid-area:1/1;}
 .moving-icons-cell:not([data-alternate])>.moving-icons-glyph:nth-child(2),
 .moving-icons-cell[data-alternate]>.moving-icons-glyph:first-child,
-.moving-icons-morph:not([data-morphing]),
-.moving-icons-cell:has(>.moving-icons-morph[data-morphing])>.moving-icons-glyph{display:none;}
+.moving-icons-cell:has(>.moving-icons-morph[data-morphing])>.moving-icons-glyph{visibility:hidden;}
+.moving-icons-morph:not([data-morphing]){display:none;}
 .expanded-player[data-view=playing]:not([data-visualizer-cover=hidden]) .moving-icons-cell:nth-child(5n+3){visibility:hidden;}
 .expanded-player[data-view="lyrics"] .moving-icons-grid{opacity:.14;}
 @media(prefers-reduced-motion:reduce){.moving-icons-cell{opacity:.46;}.moving-icons-cell>.asset-icon{translate:none;scale:.9;rotate:none;}.beat-pulse-cell::before{display:none;}.beat-pulse-grid::before{opacity:.42;}}
