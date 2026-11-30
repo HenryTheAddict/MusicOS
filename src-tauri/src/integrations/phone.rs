@@ -198,14 +198,7 @@ impl IntegrationService {
             if journal.queue.len() >= 500 || journal.receipts.len() >= 30_000 {
                 continue;
             }
-            journal.queue.push(Scrobble {
-                artist: track.artist.clone(),
-                track: track.title.clone(),
-                album: track.album.clone(),
-                duration: track.duration,
-                timestamp: listen.started_at,
-                username: username.clone(),
-            });
+            journal.queue.push(Scrobble::new(track, listen.started_at, &username));
             journal.receipts.insert(key, listen.started_at);
             reply.accepted.push(listen.id);
             changed = true;
@@ -223,7 +216,7 @@ impl Worker {
     fn phone_status(&self) -> PhoneStatus {
         PhoneStatus {
             lastfm_ready: self.config.lastfm_enabled && self.config.lastfm_username.is_some(),
-            discord_ready: cfg!(unix) && self.config.discord_enabled,
+            discord_ready: cfg!(any(unix, windows)) && self.config.discord_enabled,
         }
     }
 }
@@ -250,7 +243,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let original = vec![Scrobble {
             artist: "Artist".into(), track: "Song".into(), album: "Album".into(),
-            duration: 180, timestamp: now(), username: "fixture".into(),
+            duration: 180, timestamp: now(), username: "fixture".into(), album_artist: None,
         }];
         persist(&root.path().join("lastfm-queue-v1.json"), &original).unwrap();
         let mut journal = ListenJournal::load(root.path());
