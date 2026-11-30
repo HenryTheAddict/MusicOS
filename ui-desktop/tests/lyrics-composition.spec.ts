@@ -1,4 +1,5 @@
 import {expect,test} from '@playwright/test';
+import {settleAnimations} from './support/ui';
 
 for(const width of [480,1280])test(`lyrics keep their reading space when follow is paused at ${width}px`,async({page})=>{
  await page.setViewportSize({width,height:width===480?480:800});
@@ -92,6 +93,34 @@ test('arrow keys reach upcoming lyric cues and Enter and Space seek with one cue
  await page.keyboard.press('Space');
  await expect(next).toHaveAttribute('aria-current','true');
  await expect(lyrics).toHaveAttribute('data-following','true');
+});
+
+test('outward arrow keys keep the first and last cues in place while following',async({page})=>{
+ await page.setViewportSize({width:480,height:480});
+ await page.emulateMedia({reducedMotion:'reduce'});
+ await page.goto('/?fixture=1&lyrics=1');
+ await page.getByRole('button',{name:'Open lyrics',exact:true}).click();
+ const lyrics=page.getByRole('region',{name:'Lyrics',exact:true});
+ const scroller=lyrics.getByLabel('Song lyrics',{exact:true});
+ const cues=scroller.locator('.lyric-line');
+
+ for(const [cue,key] of [[cues.first(),'ArrowUp'],[cues.last(),'ArrowDown']] as const){
+  await cue.press('Enter');
+  await expect(cue).toHaveAttribute('aria-current','true');
+  await settleAnimations(page);
+  const before=await scroller.evaluate(el=>({top:el.scrollTop,max:el.scrollHeight-el.clientHeight}));
+  expect(key==='ArrowUp'?before.top:before.max-before.top).toBeGreaterThan(0);
+  await scroller.evaluate(el=>window.addEventListener('keydown',event=>{
+   el.dataset.edgeKeyPrevented=String(event.defaultPrevented);
+  },{once:true}));
+  await page.keyboard.press(key);
+  await settleAnimations(page);
+  await expect(scroller).toHaveAttribute('data-edge-key-prevented','true');
+  expect(await scroller.evaluate(el=>el.scrollTop)).toBe(before.top);
+  await expect(cue).toBeFocused();
+  await expect(lyrics).toHaveAttribute('data-following','true');
+  await expect(lyrics.getByRole('button',{name:'Follow lyrics',exact:true})).toHaveCount(0);
+ }
 });
 
 test('timed lyrics show sung, in-progress and upcoming words without changing their layout',async({page})=>{
