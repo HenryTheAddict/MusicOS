@@ -8,7 +8,7 @@ vi.mock('../src/CollectionDesign',()=>({CoverPicker:()=>null,CoverChoice:()=>nul
 import SparkCreate from '../src/SparkCreate';
 const library={tracks:[{id:1,title:'Seed song',artist:'Artist A',available:true,duration:120},{id:2,title:'Second song',artist:'Artist B',available:true,duration:180},{id:3,title:'Not yet analyzed',artist:'Artist C',available:true,duration:150}]} as Library;
 const base:SparkState={ready:true,reason:null,download_bytes:277183168,analyzed:2,available:3,analyzed_ids:[1,2],preview:null,items:[],chosen_id:null};
-const props=()=>({library,items:[],onChange:vi.fn(),onOpen:vi.fn(),onClose:vi.fn(),onPlay:vi.fn(),onSetup:vi.fn()});
+const props=()=>({library,items:[],onChange:vi.fn(),onOpen:vi.fn(),onClose:vi.fn(),onPlay:vi.fn(),onSetup:vi.fn(),onManageModels:vi.fn()});
 beforeEach(()=>{HTMLElement.prototype.scrollTo=vi.fn();HTMLDialogElement.prototype.showModal=function(){this.setAttribute("open","");};HTMLDialogElement.prototype.close=function(){this.removeAttribute("open");};});
 afterEach(()=>{cleanup();bridge.call.mockReset();});
 test('unapproved model stays unavailable and never sends a generation request',async()=>{

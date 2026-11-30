@@ -10,7 +10,7 @@ import {open} from '@tauri-apps/plugin-dialog';
 import {call,errorText,native} from './bridge';
 import type {SparkRequest,SparkState} from './types';
 export function sparkSetupStatus(enabled:boolean,state:SparkState|null,error:string){return !enabled?'Beta off':error||state?.installation?.error?'Needs attention':state?.installation?.running?'Installing':!state?'Checking setup':!state.ready?'Setup needed':state.analyzed<2||state.analysis?.running?'Preparing songs':'Ready';}
-export default function SparkSetup({enabled,onChange,model=false}:{enabled:boolean;onChange:(enabled:boolean)=>void;model?:boolean}){
+export default function SparkSetup({enabled,onChange,model=false,onManageModels=openModels}:{enabled:boolean;onChange:(enabled:boolean)=>void;model?:boolean;onManageModels?:()=>void}){
  const active=useViewActive();
  const [state,setState]=useState<SparkState|null>(()=>peekDisplayData('sparklist',{request:{action:'status'}})??null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
  const previouslyReady=useRef(!!state?.ready);
@@ -58,7 +58,7 @@ export default function SparkSetup({enabled,onChange,model=false}:{enabled:boole
     <ThemedSwitch label="Audio Sparklists" ariaLabel="Experimental audio Sparklist beta" checked={enabled} onChange={onChange}/>
     <p className="spark-setup-description">{enabled?'Prepare your songs once, then create mixes from a song or a mood.':'Your model and prepared songs are kept while this is off.'}</p>
     <ol className="spark-setup-stages" aria-label="Sparklist setup">
-     <li data-ready={!!state?.ready}><span className="spark-stage-icon"><Icon name={state?.ready?'Downloaded':'Download'}/></span><div><strong>{installing?'Installing model':state?.ready?'Model installed':'Local model'}</strong></div><button className="soft-action" onClick={openModels}>Manage models</button></li>
+     <li data-ready={!!state?.ready}><span className="spark-stage-icon"><Icon name={state?.ready?'Downloaded':'Download'}/></span><div><strong>{installing?'Installing model':state?.ready?'Model installed':'Local model'}</strong></div><button className="soft-action" onClick={onManageModels}>Manage models</button></li>
      <li data-ready={prepared>=2}><span className="spark-stage-icon"><Icon name="Song"/></span><div><strong>{analysis?.paused?'Preparation paused':analysis?.running?'Preparing songs':'Song preparation'}</strong><small>{state?`${prepared} of ${available} songs prepared.`:'Checking your library…'}</small></div>{available>0&&<span className="spark-setup-count">{Math.round(prepared/available*100)}%</span>}</li>
     </ol>
     {enabled&&(analysis?.running||prepared>0)&&<div className="spark-setup-progress"><progress aria-label="Song preparation" max={1} value={progress}/>{analysis?.running&&<small role="status">{analysis.paused?'Paused':'Preparing songs'} · {analysis.processed} / {analysis.total}</small>}</div>}

@@ -1,8 +1,19 @@
 import {test,expect} from '@playwright/test';
+import {openSparklistCreator} from './support/ui';
 async function playlist(page:import('@playwright/test').Page,enabled=false){
  await page.addInitScript(enabled=>{localStorage.setItem('musicos-fixture-preferences',JSON.stringify({sparklist_beta:enabled,appearance:{mode:'dark',source:'artwork',accent:'#0064df',saturation:100,tint:15}}));localStorage.setItem('musicos-fixture-collections',JSON.stringify([{id:'playlist/1',name:'Morning',track_ids:[1],kind:'manual',spark:null,artwork_choice:'collage'}]));},enabled);
  await page.goto('/?fixture=1&sparkSetup=1');await page.getByRole('button',{name:'Open playlist Morning',exact:true}).click();
 }
+test('Manage models closes the Sparklist creator and opens Models on the first Settings visit',async({page})=>{
+ await page.goto('/?fixture=1');
+ await openSparklistCreator(page);
+ const dialog=page.getByRole('dialog',{name:'Create Sparklist',exact:true});
+ await expect(page.locator('.settings')).toHaveCount(0);
+ await dialog.getByRole('button',{name:'Manage models',exact:true}).click();
+ await expect(dialog).toHaveCount(0);
+ await expect(page.getByRole('tab',{name:'Models',exact:true})).toHaveAttribute('aria-selected','true');
+ await expect(page.getByRole('heading',{name:'CLAP for Sparklist',exact:true})).toBeVisible();
+});
 test('personal headings are Henry and setup opens Sparklists, not Audio Quality',async({page})=>{
  await playlist(page);const box=page.getByRole('region',{name:'Your playlists',exact:true});await expect(box.getByRole('heading',{name:'Henry',exact:true})).toBeVisible();await expect(page.locator('.sidebar-home')).toHaveText('Henry');
  const button=page.getByRole('button',{name:'Set up audio suggestions',exact:true});await expect(button).toBeVisible();
