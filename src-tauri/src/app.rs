@@ -2085,7 +2085,37 @@ fn is_gamescope_session(display: Option<&std::ffi::OsStr>, desktop: Option<&str>
         })
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn gamescope_uses_xwayland(
+    gamescope_display: Option<&std::ffi::OsStr>,
+    wayland_display: Option<&std::ffi::OsStr>,
+) -> bool {
+    match wayland_display.filter(|display| !display.is_empty()) {
+        None => true,
+        Some(wayland) => {
+            gamescope_display.is_some_and(|display| !display.is_empty() && display != wayland)
+        }
+    }
+}
+
 pub fn run() {
+    #[cfg(target_os = "linux")]
+    let gamescope = {
+        let display = std::env::var_os("GAMESCOPE_WAYLAND_DISPLAY");
+        let desktop = std::env::var("XDG_CURRENT_DESKTOP").ok();
+        let gamescope = is_gamescope_session(display.as_deref(), desktop.as_deref());
+        if gamescope
+            && std::env::var_os("DISPLAY").is_some_and(|display| !display.is_empty())
+            && gamescope_uses_xwayland(
+                display.as_deref(),
+                std::env::var_os("WAYLAND_DISPLAY").as_deref(),
+            )
+        {
+            // With WAYLAND_DISPLAY unset, GTK can still open the host's wayland-0.
+            std::env::set_var("GDK_BACKEND", "x11");
+        }
+        gamescope
+    };
     let context = tauri::generate_context!();
     let builder = tauri::Builder::default().plugin(tauri_plugin_dialog::init());
     let builder = if context.config().plugins.0.contains_key("updater") {
@@ -2103,7 +2133,7 @@ pub fn run() {
             cancel_task, inspect_import, metadata_review, metadata_workspace, metadata_edit, metadata_files, lyrics, apple_enrichment, album_metadata, collections, home_activity, spark_recommendations, playlist_suggestions, toggle_favorite, album_info, artist_info, metadata_status, library_source, relocate_source, forget_source, organize_files, audio_specs, discover, cancel_search,
             visualizer, artwork_palette, cache_artwork, artwork_rendition, portrait_artwork, depth_setup, depth_artwork, dj_diagnostics, artwork_performance, library_artwork, device, wifi_sync, open_provider, integration_status, integration_action, sync_window_chrome, mini_player, mini_resize, window_pin, reveal_track
         ])
-        .setup(|app| {
+        .setup(move |app| {
             if let Err(error) = crate::desktop_updates::initialize(app.handle()) {
                 eprintln!("Could not initialize desktop updates: {error:#}");
             }
@@ -2122,10 +2152,7 @@ pub fn run() {
             let builder=tauri::WebviewWindowBuilder::from_config(app.handle(),&app.config().app.windows[0])?
                 .initialization_script(init).visible(false);
             #[cfg(target_os = "linux")]
-            let builder = if is_gamescope_session(
-                std::env::var_os("GAMESCOPE_WAYLAND_DISPLAY").as_deref(),
-                std::env::var("XDG_CURRENT_DESKTOP").ok().as_deref(),
-            ) {
+            let builder = if gamescope {
                 builder.fullscreen(true)
             } else {
                 builder
@@ -2351,6 +2378,21 @@ mod tests {
         assert!(!is_gamescope_session(Some(OsStr::new("")), Some("KDE")));
         assert!(!is_gamescope_session(None, Some("not-gamescope")));
         assert!(!is_gamescope_session(None, None));
+    }
+
+    #[test]
+    fn gamescope_falls_back_to_its_x11_display_instead_of_host_wayland() {
+        use std::ffi::OsStr;
+
+        let gamescope = Some(OsStr::new("gamescope-0"));
+        assert!(gamescope_uses_xwayland(gamescope, None));
+        assert!(gamescope_uses_xwayland(gamescope, Some(OsStr::new(""))));
+        assert!(gamescope_uses_xwayland(
+            gamescope,
+            Some(OsStr::new("wayland-0")),
+        ));
+        assert!(!gamescope_uses_xwayland(gamescope, gamescope));
+        assert!(!gamescope_uses_xwayland(None, Some(OsStr::new("gamescope-0"))));
     }
 
     #[test]
