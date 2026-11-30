@@ -4,7 +4,7 @@ The manually dispatched Desktop release workflow builds on the native architectu
 
 | Updater key | Runner | Assets |
 | --- | --- | --- |
-| `darwin-aarch64` | `macos-15` (Apple Silicon) | DMG, `.app.tar.gz`, updater signature |
+| `darwin-aarch64` | `xcode-27` (macOS 27, Xcode 27 SDK, Apple Silicon) | DMG, `.app.tar.gz`, updater signature |
 | `darwin-x86_64` | `macos-15-intel` | DMG, `.app.tar.gz`, updater signature |
 | `linux-x86_64` | `ubuntu-22.04` | AppImage, updater signature, Arch `.pkg.tar.zst` |
 | `windows-x86_64` | `windows-2025` | NSIS installer, updater signature |
