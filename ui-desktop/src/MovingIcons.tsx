@@ -2,6 +2,7 @@ import {useLayoutEffect,useRef,type CSSProperties} from 'react';
 import {AssetIcon} from './AssetIcon';
 import {beatPosition,ripplePulse} from './BeatPulseGrid';
 import {clockPosition,currentPlaybackClock,subscribePlaybackClock} from './playbackFeed';
+import {prepareSvgMorph} from './svgMorph';
 import type {AlbumPalette} from './visualizer';
 
 const icons=[
@@ -11,6 +12,8 @@ const icons=[
 ];
 const colors=['#eea7c1','#ffc897','#93dddc','#b4b9fa','#b8e3a0'];
 const bands=[0,1,1,2,2];
+const morphDuration=320;
+const morphInterval=480;
 
 type MovingIconsProps={
  beatSync?:boolean;
@@ -25,19 +28,49 @@ type MovingIconsProps={
 
 export default function MovingIcons({beatSync=true,bpm,offset,trackId,playing,active,reduced,palette}:MovingIconsProps){
  const host=useRef<HTMLDivElement>(null);
+ const nextCell=useRef(0);
  useLayoutEffect(()=>{
   const scene=host.current;
   if(!scene)return;
   const cells=Array.from(scene.querySelectorAll<HTMLElement>('.moving-icons-cell'),(node,index)=>{
    const column=index%bands.length,row=Math.floor(index/bands.length);
-   return {node,band:bands[column],phase:column*.72+row*.46};
+   const glyphs=node.querySelectorAll<HTMLElement>('.moving-icons-glyph');
+   const morph=node.querySelector<HTMLElement>('.moving-icons-morph')!;
+   return {node,glyphs,morph,band:bands[column],phase:column*.72+row*.46};
   });
   const envelope=[0,0,0];
   let frame:number|undefined,previous:number|undefined;
+  let nextMorph:number|undefined;
+  let transition:{host:HTMLElement;render:(now:number)=>boolean}|undefined;
   let resting=false;
+  function clearMorph(){
+   if(!transition)return;
+   delete transition.host.dataset.morphing;
+   transition.host.replaceChildren();
+   transition=undefined;
+  }
   function stop(){
    if(frame!==undefined)cancelAnimationFrame(frame);
-   frame=previous=undefined;
+   frame=previous=nextMorph=undefined;
+   clearMorph();
+  }
+  function paintGlyphs(now:number){
+   if(transition&&!transition.render(now))clearMorph();
+   nextMorph??=now+morphInterval;
+   if(transition||now<nextMorph)return;
+   nextMorph=now+morphInterval;
+   const {node,glyphs,morph}=cells[nextCell.current];
+   nextCell.current=(nextCell.current+1)%cells.length;
+   const alternate=node.hasAttribute('data-alternate');
+   const from=glyphs[alternate?1:0],to=glyphs[alternate?0:1];
+   const render=prepareSvgMorph(morph,from.innerHTML,to.innerHTML,morphDuration);
+   node.toggleAttribute('data-alternate',!alternate);
+   if(render){
+    transition={host:morph,render};
+    render(now);
+   }else{
+    morph.replaceChildren();
+   }
   }
   function paint(now:number){
    const clock=currentPlaybackClock();
@@ -58,6 +91,7 @@ export default function MovingIcons({beatSync=true,bpm,offset,trackId,playing,ac
     node.style.setProperty('--moving-sway',`${(Math.sin(time-phase)*amplitude*.72).toFixed(2)}px`);
     node.style.setProperty('--moving-bob',`${(Math.cos(time-phase)*amplitude).toFixed(2)}px`);
    }
+   paintGlyphs(now);
    frame=requestAnimationFrame(paint);
   }
   function sync(){
@@ -100,7 +134,11 @@ export default function MovingIcons({beatSync=true,bpm,offset,trackId,playing,ac
      '--moving-level':`var(--moving-level-${band},0)`,
      '--moving-lift':y===1?'-.9rem':'-1.65rem',
      '--moving-tilt':(x+y)%2?'12deg':'-12deg',
-    } as CSSProperties}><AssetIcon name={name} motion={false}/></span>;
+    } as CSSProperties}>
+     <AssetIcon name={name} className="moving-icons-glyph" motion={false}/>
+     <AssetIcon name={row[(x+1)%row.length]} className="moving-icons-glyph" motion={false}/>
+     <i className="icon asset-icon moving-icons-morph"/>
+    </span>;
    }))}
   </div>
  </div>;

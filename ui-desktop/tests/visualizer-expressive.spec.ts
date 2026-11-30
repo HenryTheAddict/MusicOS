@@ -131,6 +131,95 @@ test('Beat Pulse morphs the SVG on a downbeat and clears it when paused',async({
   await expect(grid.locator('.beat-pulse-morph[data-morphing=true]')).toHaveCount(0);
  });
 
+test('Moving Icons interpolates SVG paths and settles on the destination glyph',async({page})=>{
+ await page.goto('/visualizer-proof.html?lyrics=timed&movingIcons=1');
+ await page.getByRole('button',{name:'Open visualizer'}).click();
+ await settleAnimations(page);
+ const player=page.getByRole('dialog',{name:'Music player'});
+ const cell=player.locator('.moving-icons-cell').first();
+ const morph=cell.locator('.moving-icons-morph');
+ const source=cell.locator('[data-icon=Album]');
+ const destination=cell.locator('[data-icon=Song]');
+ await expect(source).toBeVisible();
+ await expect(destination).toBeHidden();
+ await cell.evaluate(el=>{
+  let previous:string|null=null;
+  const observer=new MutationObserver(()=>{
+   const path=el.querySelector('.moving-icons-morph path')?.getAttribute('d');
+   if(!path)return;
+   if(previous&&previous!==path){
+    el.setAttribute('data-observed-morph',path);
+    observer.disconnect();
+   }else previous=path;
+  });
+  observer.observe(el,{childList:true,attributes:true,subtree:true,attributeFilter:['d']});
+ });
+ await page.mouse.move(300,120);
+ await player.getByRole('button',{name:'Play',exact:true}).click();
+ await expect(cell).toHaveAttribute('data-observed-morph',/^M.+L/);
+ await expect(destination).toBeVisible();
+ await expect(source).toBeHidden();
+ await expect(morph.locator('svg')).toHaveCount(0);
+ await page.mouse.move(320,120);
+ const pause=player.getByRole('button',{name:'Pause',exact:true});
+ const settling=await pause.evaluate(button=>new Promise<string[]>(resolve=>{
+  const scene=document.querySelector('.moving-icons-scene')!;
+  const watchMorph=new MutationObserver(()=>{
+   const active=scene.querySelector('.moving-icons-morph[data-morphing]');
+   const selected=active?.parentElement?.querySelector<HTMLElement>('.moving-icons-glyph:nth-child(2)');
+   if(!selected||!active?.querySelector('svg'))return;
+   watchMorph.disconnect();
+   getComputedStyle(selected).translate;
+   const watchPause=new MutationObserver(()=>{
+    if(!scene.hasAttribute('data-settling'))return;
+    watchPause.disconnect();
+    resolve(selected.getAnimations().flatMap(animation=>animation instanceof CSSTransition?[animation.transitionProperty]:[]).sort());
+   });
+   watchPause.observe(scene,{attributes:true,attributeFilter:['data-settling']});
+   (button as HTMLButtonElement).click();
+  });
+  watchMorph.observe(scene,{attributes:true,subtree:true,attributeFilter:['data-morphing']});
+ }));
+ expect(settling).toContain('translate');
+ await expect(player.locator('.moving-icons-morph svg')).toHaveCount(0);
+});
+
+test('Moving Icons grows and shrinks the closing segment of mixed SVG contours',async({page})=>{
+ await page.goto('/visualizer-proof.html?lyrics=timed&movingIcons=1');
+ await page.getByRole('button',{name:'Open visualizer'}).click();
+ const cell=page.locator('.moving-icons-cell').first();
+ const segments=await cell.evaluate(async(el,moduleUrl)=>{
+  const {prepareSvgMorph}=await import(moduleUrl) as typeof import('../src/svgMorph');
+  const album=el.querySelector('[data-icon=Album]')!.innerHTML;
+  const song=el.querySelector('[data-icon=Song]')!.innerHTML;
+  const host=document.createElement('i');
+  el.append(host);
+  try{
+   return [[song,album],[album,song]].map(([from,to])=>{
+    const render=prepareSvgMorph(host,from,to,320)!;
+    return [0,160,320].map(now=>{
+     render(now);
+     const d=host.querySelector('path')!.getAttribute('d')!;
+     const points=Array.from(d.matchAll(/[ML]([\d.-]+),([\d.-]+)/g),match=>match.slice(1).map(Number));
+     const [a,b]=points.slice(-2);
+     const [first]=points;
+     return {closedCommand:d.endsWith('Z'),length:Math.hypot(a[0]-b[0],a[1]-b[1]),endGap:Math.hypot(first[0]-b[0],first[1]-b[1])};
+    });
+   });
+  }finally{host.remove();}
+ },'/src/svgMorph.ts');
+ for(const segment of segments.flat())expect(segment.closedCommand).toBe(false);
+ const [[open,closing,closed],[reverseClosed,opening,reverseOpen]]=segments;
+ expect(open.length).toBe(0);
+ expect(closing.length).toBeGreaterThan(0);
+ expect(closed.length).toBeGreaterThan(closing.length);
+ expect(closed.endGap).toBe(0);
+ expect(reverseClosed.length).toBeCloseTo(closed.length);
+ expect(reverseClosed.endGap).toBe(0);
+ expect(opening.length).toBeCloseTo(closing.length);
+ expect(reverseOpen.length).toBe(0);
+});
+
 for(const {preset,scene,cell,property,rest} of [
  {preset:'beatPulse',scene:'.beat-pulse-grid',cell:'.beat-pulse-cell',property:'--beat-glow',rest:'0'},
  {preset:'movingIcons',scene:'.moving-icons-scene',cell:'.moving-icons-cell',property:'--moving-sway',rest:''},
