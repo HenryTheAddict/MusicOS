@@ -11,9 +11,12 @@ export function searchScore(query:string,title:string){
  if(q.length>=4&&words.some(word=>near(q,word)))return 4;
  return 5;
 }
-export function groupMusicResults<T extends {group:string;score:number;title:string}>(items:T[],expanded=false):T[]{
+export function rankMusicResults<T extends {score:number;title:string}>(items:T[]):T[]{
+ return [...items].sort((a,b)=>a.score-b.score||a.title.localeCompare(b.title));
+}
+export function groupMusicResults<T extends {group:string;score:number;title:string}>(items:T[]):T[]{
  const order=['Albums','Artists','Songs','Collections','Genres'];
- const groups=order.map(group=>({group,items:items.filter(item=>item.group===group).sort((a,b)=>a.score-b.score||a.title.localeCompare(b.title)).slice(0,expanded?40:group==='Songs'?12:8)})).filter(group=>group.items.length);
+ const groups=order.map(group=>({group,items:rankMusicResults(items.filter(item=>item.group===group)).slice(0,group==='Songs'?12:8)})).filter(group=>group.items.length);
  groups.sort((a,b)=>a.items[0].score-b.items[0].score||order.indexOf(a.group)-order.indexOf(b.group));
  return groups.flatMap(group=>group.items);
 }

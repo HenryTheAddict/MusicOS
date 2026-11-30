@@ -5,8 +5,9 @@ import {call,errorText} from './bridge';
 import {trackCredits} from './credits';
 import {albumLossless} from './albumQuality';
 import {compileListFind,extractHighlightTerms,fold,includesUnavailableSongs} from './findQuery';
-import {searchScore,groupMusicResults,highlightParts} from './commandSearch';
+import {searchScore,groupMusicResults,highlightParts,rankMusicResults} from './commandSearch';
 import type {Album,Artist,Genre,Library,SavedCollection,SparkRecommendation} from './types';
+const SCOPE_PAGE_SIZE=40;
 interface Result {group:string;score:number;id:string;title:string;detail:string;icon?:string;cover?:string|null;disabled?:boolean;run:()=>void}
 function Highlight({text,terms}:{text:string;terms:string[]}){
  const parts=highlightParts(text,terms);
@@ -20,6 +21,7 @@ export default function SuperCommand({presentation='dialog',focusRequest=0,open,
  const transition=useRef<Animation|null>(null);
  const handlers=useRef({onPlay,onAlbum,onArtist,onGenre,onCollection,onNavigate,onPlayback,onQueue});handlers.current={onPlay,onAlbum,onArtist,onGenre,onCollection,onNavigate,onPlayback,onQueue};
  const [query,setQuery]=useState(''),[scope,setScope]=useState<string>('All'),[active,setActive]=useState(0),[creating,setCreating]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState('');
+ const [visibleLimit,setVisibleLimit]=useState(SCOPE_PAGE_SIZE);
  useEffect(()=>{if(presentation!=='dialog')return;const opener=document.activeElement as HTMLElement|null;const modal=dialog.current;modal?.showModal();input.current?.focus();return()=>{modal?.close();if(opener?.isConnected)opener.focus({preventScroll:true});};},[presentation]);
  useEffect(()=>{if(open&&viewActive&&presentation==='page')input.current?.focus({preventScroll:true});},[open,viewActive,presentation,focusRequest]);
  useLayoutEffect(()=>{
@@ -69,12 +71,16 @@ export default function SuperCommand({presentation='dialog',focusRequest=0,open,
   return present.length>1||(counts.get(present[0])??0)>preview.length?present:[];
  },[query,preview,counts]);
  const activeScope=scope!=='All'&&scopeGroups.includes(scope)?scope:'All';
- const results=useMemo(()=>activeScope==='All'?preview:[...recommended,...groupMusicResults(music,true),...commands].filter(r=>r.group===activeScope),[preview,activeScope,recommended,music,commands]);
+ const scopedResults=useMemo(()=>activeScope==='All'?preview:activeScope==='Commands'?commands:rankMusicResults(music.filter(r=>r.group===activeScope)),[preview,activeScope,music,commands]);
+ const results=useMemo(()=>activeScope==='All'?scopedResults:scopedResults.slice(0,visibleLimit),[activeScope,scopedResults,visibleLimit]);
+ const hasMore=results.length<scopedResults.length;
  useEffect(()=>{setActive(0);if(!query.trim())setScope('All');},[query]);
  useEffect(()=>setActive(0),[activeScope]);
+ useEffect(()=>setVisibleLimit(SCOPE_PAGE_SIZE),[query,activeScope]);
  useEffect(()=>setActive(index=>Math.max(0,Math.min(index,results.length-1))),[results.length]);
  useEffect(()=>{if(open&&viewActive)resultList.current?.querySelector('[role="option"][aria-selected="true"]')?.scrollIntoView({block:'nearest'});},[active,results,open,viewActive]);
  function select(result:Result){if(!open||result.disabled)return;result.run();if(result.id!=='new-playlist'&&presentation==='dialog')onClose();}
+ function showMore(){setActive(results.length);setVisibleLimit(limit=>limit+SCOPE_PAGE_SIZE);input.current?.focus({preventScroll:true});}
  async function create(){if(busy)return;setBusy(true);setError('');try{onCreate(await call('collections',{request:{action:'create',name:query}}));if(presentation==='dialog')onClose();else setCreating(false);}catch(e){setError(errorText(e));}finally{setBusy(false);}}
  const body=<><header><Icon name="search"/><input ref={input} role="combobox" aria-label={creating?'Playlist name':'SuperCommand search'} aria-expanded={!creating} aria-controls={resultsId} aria-activedescendant={!creating&&results[active]?resultId(active):undefined} placeholder={creating?'Name your playlist…':'Search music, filters, or commands…'} value={query} onChange={e=>setQuery(e.target.value)}/>{!creating&&query&&<button type="button" className="command-clear" aria-label="Clear search" onClick={()=>{setQuery('');setScope('All');input.current?.focus();}}><Icon name="tinyX"/></button>}<button aria-label="Close SuperCommand" onClick={onClose}>Esc</button></header>
  {!creating&&scopeGroups.length>0&&<div className="command-scopes" role="tablist" aria-label="Filter search results">
@@ -82,7 +88,7 @@ export default function SuperCommand({presentation='dialog',focusRequest=0,open,
   {scopeGroups.map(group=><button key={group} type="button" role="tab" aria-selected={activeScope===group} className="command-scope" onClick={()=>{setScope(group);input.current?.focus();}}><span>{group}</span><small>{counts.get(group)??0}</small></button>)}
  </div>}
  {creating?<section className="command-create"><h2>Create playlist</h2><p>It will appear in your stuff.</p><button className="primary" disabled={busy||!query.trim()} onClick={()=>void create()}>{busy?'Creating…':'Create playlist'}</button>{error&&<p role="alert">{error}</p>}<button onClick={()=>{setCreating(false);setQuery('');}}>Back to commands</button></section>:<div ref={resultList} id={resultsId} className="command-results" role="listbox" aria-label="Commands and music">{[...new Set(results.map(result=>result.group))].map(group=><section className="command-group" key={group} role="group" aria-label={group}><h3 aria-hidden="true">{group}</h3>{results.map((result,index)=>result.group===group&&<button key={result.id} id={resultId(index)} role="option" aria-disabled={result.disabled||undefined} aria-selected={active===index} onMouseMove={()=>setActive(index)} onClick={()=>select(result)}>{result.cover?<Cover src={result.cover} title={result.title}/>:<Icon name={result.icon??'search'}/>}<span><strong><Highlight text={result.title} terms={highlightTerms}/></strong><small><Highlight text={result.detail} terms={highlightTerms}/></small></span>{!result.disabled&&<kbd>↵</kbd>}</button>)}</section>)}{!results.length&&<p className="command-empty">No matches. Try an artist, album, song, <code>is:favorite</code>, or command.</p>}</div>}
- <footer><strong>{query.trim()?`${results.length} ${results.length===1?'result':'results'}`:'Search musicOS'}</strong><span>↑↓ Move · ↵ Select · Esc {presentation==='page'?'Back':'Close'}</span></footer></>;
+ <footer><strong>{hasMore?`Showing ${results.length} of ${scopedResults.length} results`:query.trim()?`${results.length} ${results.length===1?'result':'results'}`:'Search musicOS'}</strong>{hasMore&&<button type="button" className="command-scope" onClick={showMore}>Show more results</button>}<span>↑↓ Move · ↵ Select · Esc {presentation==='page'?'Back':'Close'}</span></footer></>;
  const keys=(e:React.KeyboardEvent)=>{if(!open||!viewActive)return;if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();setActive(index=>Math.max(0,Math.min(results.length-1,index+(e.key==='ArrowDown'?1:-1))));}if(e.key==='Enter'&&e.target===input.current&&!e.nativeEvent.isComposing){e.preventDefault();if(creating)void create();else if(results[active])select(results[active]);}if(e.key==='Escape'&&presentation==='page'&&!document.querySelector('[role=menu]:not([inert])')){e.preventDefault();onClose();}};
  if(presentation==='page')return <section className="supercommand command-page" aria-label="Search musicOS" aria-busy={busy} onKeyDown={keys}>{body}</section>;
  return <dialog ref={dialog} className="supercommand" data-open={open} aria-busy={busy} aria-label="SuperCommand" onCancel={e=>{e.preventDefault();onClose();}} onClick={e=>{if(e.target===e.currentTarget)onClose();}} onKeyDown={keys}>{body}</dialog>;
