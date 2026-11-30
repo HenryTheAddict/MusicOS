@@ -1,7 +1,7 @@
 import {cleanup,render,within} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import {afterEach,expect,test,vi} from 'vitest';
-import SuperCommand from '../src/SuperCommand';
+import SuperCommand,{type SlashCommand} from '../src/SuperCommand';
 import type {Album,Library,Track} from '../src/types';
 
 const tracks:Track[]=Array.from({length:22},(_,i)=>({
@@ -13,14 +13,47 @@ const album:Album={id:'parade',title:'Teacup Parade',artist:'Moonspindle',artist
 const unavailable:Track={...tracks[0],id:23,title:'Missing Teacups',available:false};
 const library:Library={tracks:[...tracks,unavailable],albums:[album],artists:[],genres:[],sources:[]};
 
-function renderSearch(searchLibrary=library){
+function renderSearch(searchLibrary=library,slashCommands:SlashCommand[]=[]){
  const onPlay=vi.fn(),onAlbum=vi.fn();
- const view=within(render(<SuperCommand presentation="page" open library={searchLibrary} collections={[]} recommendations={[]} isPlaying={false} hasTrack={false}
+ const view=within(render(<SuperCommand presentation="page" open library={searchLibrary} collections={[]} recommendations={[]} isPlaying={false} hasTrack={false} slashCommands={slashCommands}
   onClose={vi.fn()} onPlay={onPlay} onAlbum={onAlbum} onArtist={vi.fn()} onCollection={vi.fn()} onNavigate={vi.fn()} onPlayback={vi.fn()} onQueue={vi.fn()} onCreate={vi.fn()}/>).container);
  return {view,field:view.getByRole('combobox'),user:userEvent.setup(),onPlay,onAlbum};
 }
 
 afterEach(cleanup);
+
+test('slash mode lists commands and aliases, supports arrows, and never runs an unavailable command',async()=>{
+ const add=vi.fn(),artist=vi.fn(),album=vi.fn();
+ const {view,field,user}=renderSearch(library,[
+  {name:'addtolastplaylist',aliases:['addtolp'],description:'Add to the last playlist',icon:'Playlist',unavailable:'Add a song to a playlist first.',run:add},
+  {name:'gotoartist',description:'Open the playing artist',icon:'Artist',run:artist},
+  {name:'gotoalbum',description:'Open the playing album',icon:'Album',run:album},
+ ]);
+ await user.type(field,'/');
+ expect(view.getAllByRole('option')).toHaveLength(3);
+ expect(view.queryByRole('tablist')).not.toBeInTheDocument();
+ const unavailable=view.getByRole('option',{name:/\/addtolastplaylist.*\/addtolp.*Add a song to a playlist first/});
+ expect(unavailable).toHaveAttribute('aria-disabled','true');
+ await user.click(unavailable);
+ expect(field).toHaveFocus();
+ await user.keyboard('{Enter}');
+ expect(add).not.toHaveBeenCalled();
+ await user.keyboard('{ArrowDown}{Enter}');
+ expect(artist).toHaveBeenCalledOnce();
+ artist.mockClear();
+ await user.type(field,'goto');
+ await user.keyboard('{ArrowDown}{Enter}');
+ expect(album).toHaveBeenCalledOnce();
+ expect(artist).not.toHaveBeenCalled();
+ await user.clear(field);
+ await user.type(field,'/AddToLP');
+ expect(view.getAllByRole('option')).toHaveLength(1);
+ expect(view.getByRole('option')).toHaveAccessibleName(/\/addtolastplaylist.*\/addtolp/);
+ await user.clear(field);
+ await user.type(field,'/artist');
+ expect(view.queryByRole('option')).not.toBeInTheDocument();
+ expect(view.getByText(/No commands match/)).toBeInTheDocument();
+});
 
 test('Enter activates the focused scope or Clear search without opening a result',async()=>{
  const {view,field,user,onPlay,onAlbum}=renderSearch();

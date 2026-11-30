@@ -25,6 +25,51 @@ test("SuperCommand searches, creates playlists and supports Escape",async({page}
   await expect(dialog).not.toBeVisible();
   await expect(page.getByRole('dialog',{name:'Create playlist',exact:true})).toBeVisible();
 });
+test('SuperCommand runs slash actions against the current song and last playlist',async({page})=>{
+  await start(page,'&slashFeatured=1');
+  const dialog=page.getByRole('dialog',{name:'SuperCommand'});
+  async function search(value:string){
+    await page.keyboard.press('ControlOrMeta+k');
+    await dialog.getByRole('combobox').fill(value);
+  }
+  await search('/');
+  await expect(dialog.getByRole('option',{name:/^\/gotoartist.*Nothing is playing/})).toBeDisabled();
+  await expect(dialog.getByRole('option',{name:/^\/settings/})).toBeEnabled();
+  await page.keyboard.press('Escape');
+
+  await page.getByRole('button',{name:'Open Clockwork Confetti',exact:true}).click();
+  await page.getByRole('button',{name:'Play collection',exact:true}).click();
+  await search('/addtolp');
+  const add=dialog.getByRole('option',{name:/^\/addtolastplaylist.*\/addtolp/});
+  await expect(add).toBeDisabled();
+  await expect(add).toContainText('Add a song to a playlist first.');
+  await page.keyboard.press('Enter');
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  await openPlaylistCreator(page);
+  const create=page.getByRole('dialog',{name:'Create playlist',exact:true});
+  await create.getByRole('textbox',{name:'Name',exact:true}).fill('Night drive');
+  await create.getByRole('button',{name:'Create playlist',exact:true}).click();
+  await addPlaylistSongs(page,[1]);
+  await search('/addtolp');
+  await expect(add).toContainText('Night drive');
+  await page.keyboard.press('Enter');
+  await expect(dialog).not.toBeVisible();
+  await expect(page.getByRole('status').filter({hasText:'Added to Night drive'})).toBeVisible();
+  await expect(page.locator('.playlist-hero')).toContainText('2 songs ·');
+
+  await search('/addto');
+  await expect(add).toBeDisabled();
+  await expect(add).toContainText('Already in Night drive.');
+  await dialog.getByRole('combobox').fill('/goto');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('heading',{name:'Clockwork Confetti',exact:true})).toBeVisible();
+  await search('/gotoartist');
+  await dialog.getByRole('option',{name:/^\/gotoartist/}).click();
+  await expect(page.getByRole('heading',{name:'Pixel Ferrets',exact:true})).toBeVisible();
+});
 test('player audio tooltip escapes header clipping and stays inside compact windows',async({page})=>{
   await start(page);
   await page.getByRole('button',{name:'Open Clockwork Confetti',exact:true}).click();

@@ -23,6 +23,7 @@ import {observeInputModality} from './inputModality';
 import {containTab,playbackSpace} from './desktopKeyboard';
 import {launchPreferences,rememberLaunchAppearance,rememberLaunchPalette,savedLaunchPalette} from './launchTheme';
 import {usePlaylistDrop} from './usePlaylistDrop';
+import type {SlashCommand} from './SuperCommand';
 import {clockPosition,currentPlaybackClock,usePlaybackFeed} from './playbackFeed';
 import {animateOwned} from './presentationMotion';
 import {secondaryInk} from './appearance';
@@ -202,7 +203,10 @@ export default function App() {
   const dropTarget=useRef(dropImportSource(library));dropTarget.current=dropImportSource(library);
   const tracksById=useMemo(()=>new Map(library.tracks.map(t=>[t.id,t])),[library.tracks]);
   const librarySummary=useMemo(()=>({favorites:library.tracks.filter(t=>t.favorited).length,duration:library.tracks.reduce((sum,t)=>sum+t.duration,0)}),[library.tracks]);
-  const dropNotice=usePlaylistDrop(collections,library.tracks,setCollections,setCollectionError);
+  const [playlistNotice,setPlaylistNotice]=useState('');
+  useEffect(()=>{if(!playlistNotice)return;const timer=setTimeout(()=>setPlaylistNotice(''),4500);return()=>clearTimeout(timer);},[playlistNotice]);
+  const [addingToLast,setAddingToLast]=useState(false);
+  usePlaylistDrop(collections,library.tracks,setCollections,setCollectionError,setPlaylistNotice);
   const collectionSummaries=useMemo(()=>new Map(collections.map(item=>{let duration=0,available=0;for(const id of item.track_ids){const track=tracksById.get(id);if(track){duration+=track.duration;available++;}}return [item.id,{duration,available}];})),[collections,tracksById]);
   const [preferences, setPreferences] = useState(()=>launchPreferences(defaultPreferences));
   useEffect(()=>setFeedbackSettings(preferences.trackpad_feedback),[preferences.trackpad_feedback]);
@@ -744,8 +748,13 @@ export default function App() {
     captureArtistCover(a.id,from);
     openRoute({ view: "artist", id: a.id, search: "", scroll: 0 });
   }
+  function findTrackArtist(track:Track,name?:string){
+    const candidates=library.artists.filter(a=>a.track_ids.includes(track.id));
+    const credit=name??trackCredits(track)[0];
+    return candidates.find(a=>a.name===credit||a.credited_names?.includes(credit))??(name?undefined:candidates[0]);
+  }
   function artistFor(track: Track, name?:string) {
-    const a = library.artists.find((a) => a.track_ids.includes(track.id)&&(!name||a.name===name||a.credited_names?.includes(name)));
+    const a = findTrackArtist(track,name);
     if (a) openArtist(a);
   }
   function albumFor(track: Track) {
@@ -1176,9 +1185,36 @@ export default function App() {
     if(player.track){setExpandedOpen(false);setSection('Library');if(kind==='artist')artistFor(player.track,name);else albumFor(player.track);}
   }
   async function showQueue(){if(miniMode!=='normal')await changeMini('normal');if(compact||expandedOpen)openPlayer('queue');else {setQueueView('queue');setQueueOpen(true);}}
+  async function showPlayer(view:PlayerView){if(miniMode!=='normal')await changeMini('normal');openPlayer(view);}
   nativeQueueAction.current=()=>void showQueue();
+  const currentSong=player.track;
+  const lastPlaylist=collections.reduce<SavedCollection|undefined>((latest,item)=>
+    !item.spark&&item.kind!=='audio'&&item.kind!=='rule'&&(item.last_added_order??0)>(latest?.last_added_order??0)?item:latest,undefined);
+  const noSong=currentSong?undefined:'Nothing is playing.';
+  const noLibrarySong=noSong??(currentSong&&tracksById.has(currentSong.id)?undefined:'The playing song is not in your library.');
+  const addUnavailable=noLibrarySong??(addingToLast?'Saving to playlist…':!lastPlaylist?'Add a song to a playlist first.':currentSong&&lastPlaylist.track_ids.includes(currentSong.id)?`Already in ${lastPlaylist.name}.`:undefined);
+  async function addToLastPlaylist(){
+    if(addUnavailable||!currentSong||!lastPlaylist)return;
+    setAddingToLast(true);
+    try{
+      setCollections(await call('collections',{request:{action:'add',id:lastPlaylist.id,track_ids:[currentSong.id]}}));
+      setPlaylistNotice(`Added to ${lastPlaylist.name}`);
+    }catch(e){setError(errorText(e));}
+    finally{setAddingToLast(false);}
+  }
+  const slashCommands:SlashCommand[]=[
+    {name:'addtolastplaylist',aliases:['addtolp'],icon:'Playlist',description:lastPlaylist?`Add the playing song to ${lastPlaylist.name}`:'Add the playing song to the last playlist you added to',unavailable:addUnavailable,run:()=>void addToLastPlaylist()},
+    {name:'gotoartist',icon:'Artist',description:'Open the playing song’s artist',unavailable:noSong??(currentSong&&findTrackArtist(currentSong)?undefined:'The playing song has no artist in your library.'),run:()=>void showPlaying('artist')},
+    {name:'gotoalbum',icon:'Album',description:'Open the playing song’s album',unavailable:noSong??(playingAlbum?undefined:'The playing song has no album in your library.'),run:()=>void showPlaying('album')},
+    {name:'favorite',aliases:['like'],icon:currentSong?.favorited?'hearted':'noheart',description:currentSong?.favorited?'Remove the playing song from Favorites':'Add the playing song to Favorites',unavailable:noLibrarySong,run:()=>{if(currentSong)favorite(currentSong);}},
+    {name:'playpause',icon:player.is_playing?'pause':'play',description:player.is_playing?'Pause playback':'Resume playback',unavailable:noSong,run:()=>void run({type:'toggle'})},
+    {name:'lyrics',icon:'Lyrics',description:'Show lyrics for the playing song',unavailable:noSong,run:()=>void showPlayer('lyrics')},
+    {name:'nowplaying',icon:'Song',description:'Open the expanded player',unavailable:noSong,run:()=>void showPlayer('playing')},
+    {name:'queue',icon:'queue',description:'Open the Up next queue',run:()=>void showQueue()},
+    {name:'settings',icon:'Settings',description:'Open musicOS Settings',run:()=>{setExpandedOpen(false);chooseSection('Settings');}},
+  ];
   const nowActions = player.track ? [
-    {label:'Lyrics',icon:'Lyrics',onSelect:()=>{void (async()=>{if(miniMode!=='normal')await changeMini('normal');openPlayer('lyrics');})();}},
+    {label:'Lyrics',icon:'Lyrics',onSelect:()=>void showPlayer('lyrics')},
     {label:player.track.favorited?'Unfavorite song':'Favorite song',icon:player.track.favorited?'hearted':'noheart',onSelect:()=>favorite(player.track!)},
     {label:'Add to playlist…',icon:'Playlist',onSelect:()=>{void (async()=>{if(miniMode!=='normal')await changeMini('normal');setExpandedOpen(false);setPlaylistTrack(player.track);})();}},
     {label:'Show artist',icon:'Artist',onSelect:()=>void showPlaying('artist')},
@@ -1427,7 +1463,7 @@ export default function App() {
                   libraryContent={<LibraryTools view={settingsLibraryView==='review'?'review':'sources'} entry={metadataEntry} library={library} copyOnlyNonLibraryDrops={!!preferences.copy_only_non_library_drops} onCopyOnlyNonLibraryDropsChange={copy_only_non_library_drops=>changePreferences({...preferences,copy_only_non_library_drops})} busy={task.running} task={task} playing={player.is_playing} onAdd={copy=>void chooseFolder(copy)} onTask={(kind,albumId)=>startTask(kind,undefined,albumId)} onRefresh={refresh} onError={setError}/>}
 
                 />
-              </Suspense></KeepView><KeepView className="search-page-view" active={section==='Library'&&route.view==='search'}><Suspense fallback={<div className="screen-placeholder" aria-label="Loading search"/>}><SuperCommand presentation="page" focusRequest={searchFocus} open recommendations={sparkRecommendations} library={library} collections={collections} isPlaying={player.is_playing} hasTrack={!!player.track} onClose={()=>chooseDestination(previousDestination.current)} onPlay={id=>playIds([id])} onAlbum={a=>{setSection('Library');openAlbum(a);}} onArtist={a=>{setSection('Library');openArtist(a);}} onGenre={g=>{setSection('Library');openRoute({view:'genre',id:g.id,search:'',scroll:0});}} onCollection={openCollection} onNavigate={value=>{if(value==='Settings'||value==='Devices')chooseSection(value);else goScope(value.toLowerCase() as Route['view']);}} onPlayback={type=>void run({type})} onQueue={()=>void showQueue()} onCreate={setCollections}/></Suspense></KeepView><KeepView className="library-view" active={section==='Library'&&route.view!=='search'}><Suspense fallback={<div className="screen-placeholder" aria-label="Loading library view" aria-busy="true"/>}>{content}</Suspense></KeepView>{section === "Devices" ? (<Suspense fallback={<div className="screen-placeholder" aria-label="Loading devices" aria-busy="true"/>}>
+              </Suspense></KeepView><KeepView className="search-page-view" active={section==='Library'&&route.view==='search'}><Suspense fallback={<div className="screen-placeholder" aria-label="Loading search"/>}><SuperCommand presentation="page" focusRequest={searchFocus} open slashCommands={slashCommands} recommendations={sparkRecommendations} library={library} collections={collections} isPlaying={player.is_playing} hasTrack={!!player.track} onClose={()=>chooseDestination(previousDestination.current)} onPlay={id=>playIds([id])} onAlbum={a=>{setSection('Library');openAlbum(a);}} onArtist={a=>{setSection('Library');openArtist(a);}} onGenre={g=>{setSection('Library');openRoute({view:'genre',id:g.id,search:'',scroll:0});}} onCollection={openCollection} onNavigate={value=>{if(value==='Settings'||value==='Devices')chooseSection(value);else goScope(value.toLowerCase() as Route['view']);}} onPlayback={type=>void run({type})} onQueue={()=>void showQueue()} onCreate={setCollections}/></Suspense></KeepView><KeepView className="library-view" active={section==='Library'&&route.view!=='search'}><Suspense fallback={<div className="screen-placeholder" aria-label="Loading library view" aria-busy="true"/>}>{content}</Suspense></KeepView>{section === "Devices" ? (<Suspense fallback={<div className="screen-placeholder" aria-label="Loading devices" aria-busy="true"/>}>
                 <Devices
                   library={library} collections={collections}
                   busy={task.running}
@@ -1541,14 +1577,14 @@ export default function App() {
       <ArtworkViewer depth={!!preferences.artwork_depth}/>
       {audioPanelPresent&&<AudioPanel view={queueView} theme={playingStyle} closing={!queueOpen} player={player} scale={scale} presentation={dockedAudio?'sidebar':'floating'} onClose={()=>setQueueOpen(false)} onAction={run} onSettings={()=>{sessionStorage.setItem('musicos-settings-tab','Audio');window.dispatchEvent(new CustomEvent('musicos-settings-tab',{detail:'Audio'}));setQueueOpen(false);setSection('Settings');}}/>}
       {expandedPresent&&<ExpandedPlayer depth={!!preferences.artwork_depth} background={preferences.player_background??'flowing'} previewTrack={lyricPreview} onPreviewPlay={async()=>{if(lyricPreview){if(!lyricPreview.available)throw Error('This song is unavailable.');setPlayer(await call('playback',{action:{type:'play',ids:[lyricPreview.id],start_index:0,shuffle:false}}));setLyricPreview(null);}}} onEditLyrics={id=>{setExpandedOpen(false);openMetadata({mode:'lyrics',trackId:id});}} layout={shell.layout} onWindowError={setError} returnFocus={playerOpener.current} open={expandedOpen&&!visualizerOpen} view={playerView} onView={view=>{setPlayerView(view);if(view!=='lyrics')setLyricPreview(null);}} onClose={()=>setExpandedOpen(false)} player={player} cover={playingCover??null} bpm={player.track?tempos.get(player.track.id):undefined} scale={scale} theme={playingStyle} onAction={runImmersive} onFavorite={()=>{if(player.track)void favorite(player.track);}} items={nowActions} origin={playerOrigin.current}/>}
-      {dropNotice&&<div className="song-drop-notice" role="status">{dropNotice}</div>}
+      {playlistNotice&&<div className="song-drop-notice" role="status">{playlistNotice}</div>}
       {activityOpen&&<Activity onClose={()=>setActivityOpen(false)} onResults={kind=>{
         setActivityOpen(false);
         if(kind==='enrich')openMetadata();
         else if(kind==='wifi')chooseSection('Devices');
         else {sessionStorage.setItem('musicos-settings-tab','Integrations');window.dispatchEvent(new CustomEvent('musicos-settings-tab',{detail:'Integrations'}));chooseSection('Settings');}
       }}/>}
-      {commandPresent&&<Suspense fallback={null}><SuperCommand open={commandOpen} recommendations={sparkRecommendations} library={library} collections={collections} isPlaying={player.is_playing} hasTrack={!!player.track} onClose={()=>setCommandOpen(false)} onPlay={id=>playIds([id])} onAlbum={a=>{setSection('Library');openAlbum(a);}} onArtist={a=>{setSection('Library');openArtist(a);}} onGenre={g=>{setSection('Library');openRoute({view:'genre',id:g.id,search:'',scroll:0});}} onCollection={openCollection} onNavigate={destination=>{if(destination==='Settings'||destination==='Devices')chooseSection(destination);else{setSection('Library');goScope(destination.toLowerCase() as Route['view']);}}} onPlayback={type=>void run({type})} onQueue={()=>void showQueue()} onCreate={setCollections}/></Suspense>}
+      {commandPresent&&<Suspense fallback={null}><SuperCommand open={commandOpen} slashCommands={slashCommands} recommendations={sparkRecommendations} library={library} collections={collections} isPlaying={player.is_playing} hasTrack={!!player.track} onClose={()=>setCommandOpen(false)} onPlay={id=>playIds([id])} onAlbum={a=>{setSection('Library');openAlbum(a);}} onArtist={a=>{setSection('Library');openArtist(a);}} onGenre={g=>{setSection('Library');openRoute({view:'genre',id:g.id,search:'',scroll:0});}} onCollection={openCollection} onNavigate={destination=>{if(destination==='Settings'||destination==='Devices')chooseSection(destination);else{setSection('Library');goScope(destination.toLowerCase() as Route['view']);}}} onPlayback={type=>void run({type})} onQueue={()=>void showQueue()} onCreate={setCollections}/></Suspense>}
       {(error || visiblePlaybackError) && (
         <div className="error-toast" role="alert">
           <span>{error || visiblePlaybackError}</span>

@@ -70,6 +70,10 @@ body:has(.app-shell:is([data-adaptive=true],[data-theme-mode=dark])) .section-dr
 .command-group>button strong{font-size:.8125rem;line-height:1.3;}
 .command-group>button small{font-size:.6875rem;line-height:1.35;color:var(--secondary-ink);opacity:1;}
 .command-group>button kbd{width:1rem;text-align:center;}
+.command-slash .command-slash-name{display:flex;align-items:baseline;flex-wrap:wrap;gap:.125rem .5rem;}
+.command-slash .command-alias{font-size:.6875rem;color:var(--secondary-ink);}
+.command-slash>button small{white-space:normal;overflow-wrap:anywhere;}
+.command-slash>button[aria-disabled=true]{color:var(--secondary-ink);cursor:default;}
 .supercommand>footer{align-items:center;padding:.625rem 1rem;font-size:.625rem;color:var(--secondary-ink);}
 /* Settings controls respond to the actual panel width. */
 .settings-panel{container-type:inline-size;container-name:settings;min-width:0;}

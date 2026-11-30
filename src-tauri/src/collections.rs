@@ -5,7 +5,7 @@ use std::path::Path;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Spark { pub id: String, pub definition: SmartPlaylistDef }
 #[derive(Serialize)]
-pub struct Collection { pub updated_at:i64, pub id: String, pub name: String, pub track_ids: Vec<i64>, pub spark: Option<SmartPlaylistDef>, pub kind: String, pub description: String, pub artwork: Option<String>, pub artwork_choice: Option<String>, pub target_count: Option<usize> }
+pub struct Collection { pub updated_at:i64, #[serde(skip_serializing_if="Option::is_none")] pub last_added_order:Option<i64>, pub id: String, pub name: String, pub track_ids: Vec<i64>, pub spark: Option<SmartPlaylistDef>, pub kind: String, pub description: String, pub artwork: Option<String>, pub artwork_choice: Option<String>, pub target_count: Option<usize> }
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Request { pub action: String, pub id: Option<String>, pub name: Option<String>, pub track_ids: Option<Vec<i64>>, pub definition: Option<SmartPlaylistDef>, pub description: Option<String>, pub artwork_choice: Option<String>, pub target_count: Option<usize> }
@@ -42,11 +42,12 @@ pub fn list(repo: &LocalLibraryRepository) -> Result<Vec<Collection>> {
     for p in repo.playlists()? {
         use rusqlite::OptionalExtension;
         let (description,artwork)=connection.query_row("SELECT description,artwork FROM desktop_playlist_details_v1 WHERE playlist_id=?1",[p.id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Option<String>>(1)?))).optional()?.unwrap_or_default();
-        items.push(Collection {updated_at:0,id:format!("playlist/{}",p.id),name:p.name.clone(),track_ids:crate::companion_sync::sequence(repo.db_path(),p.id,&p.name,db.get_playlist_tracks(p.id)?.iter().map(|t|t.id).collect())?,spark:None,kind:"manual".into(),description,artwork,target_count:None,artwork_choice:cover_choice(repo,&format!("playlist/{}",p.id))?});
+        let last_added_order=db.playlist_last_add_order(p.id)?;
+        items.push(Collection {updated_at:0,last_added_order,id:format!("playlist/{}",p.id),name:p.name.clone(),track_ids:crate::companion_sync::sequence(repo.db_path(),p.id,&p.name,db.get_playlist_tracks(p.id)?.iter().map(|t|t.id).collect())?,spark:None,kind:"manual".into(),description,artwork,target_count:None,artwork_choice:cover_choice(repo,&format!("playlist/{}",p.id))?});
     }
     let tracks=repo.snapshot(&Default::default())?.tracks;
-    for s in read_sparks(repo.db_path())? { items.push(Collection { updated_at:0,id:s.id.clone(), name:s.definition.name.clone(), track_ids:s.definition.evaluate(&tracks).iter().map(|t|t.id).collect(), spark:Some(s.definition),kind:"rule".into(),description:String::new(),artwork:None,target_count:None,artwork_choice:cover_choice(repo,&s.id)? }); }
-    for item in crate::audio_collections::list(repo.db_path())? {items.push(Collection{updated_at:item.updated_at,id:item.id,name:item.name,track_ids:item.track_ids,spark:None,kind:"audio".into(),description:item.description,artwork:None,target_count:Some(item.generation.target_count),artwork_choice:Some(item.artwork_choice)});}
+    for s in read_sparks(repo.db_path())? { items.push(Collection { updated_at:0,last_added_order:None,id:s.id.clone(), name:s.definition.name.clone(), track_ids:s.definition.evaluate(&tracks).iter().map(|t|t.id).collect(), spark:Some(s.definition),kind:"rule".into(),description:String::new(),artwork:None,target_count:None,artwork_choice:cover_choice(repo,&s.id)? }); }
+    for item in crate::audio_collections::list(repo.db_path())? {items.push(Collection{updated_at:item.updated_at,last_added_order:None,id:item.id,name:item.name,track_ids:item.track_ids,spark:None,kind:"audio".into(),description:item.description,artwork:None,target_count:Some(item.generation.target_count),artwork_choice:Some(item.artwork_choice)});}
     for item in &mut items {
         use rusqlite::OptionalExtension;
         let saved=connection.query_row("SELECT updated_at FROM desktop_collection_modified_v1 WHERE id=?",[&item.id],|r|r.get::<_,i64>(0)).optional()?;
@@ -167,6 +168,7 @@ pub fn change(repo: &LocalLibraryRepository, request: Request) -> Result<Vec<Col
         let definition=musicos_desktop::local::smart_playlists::default_smart_playlists().remove(0);
         change(&repo,Request{action:"create_spark".into(),id:None,name:None,track_ids:None,definition:Some(definition),..Default::default()}).unwrap();
         let items=list(&repo).unwrap(); assert_eq!(items.len(),2); assert_eq!(items[0].name,"Test"); assert!(items[1].spark.is_some());
+        assert_eq!(items[0].last_added_order,None);
         let db=musicos_init::database::Db::open(repo.db_path().to_str().unwrap()).unwrap();
         let archive=dir.path().join("archive");std::fs::create_dir_all(&archive).unwrap();let a_path=archive.join("a.flac"); let b_path=archive.join("b.flac"); std::fs::write(&a_path,b"fixture").unwrap(); std::fs::write(&b_path,b"fixture").unwrap();
         let a=db.insert_track(a_path.to_str().unwrap(),"One","Artist","Album",1,1,20).unwrap();
@@ -176,6 +178,12 @@ pub fn change(repo: &LocalLibraryRepository, request: Request) -> Result<Vec<Col
         let request=|action:&str,ids:Vec<i64>|Request{action:action.into(),id:Some(id.clone()),name:None,track_ids:Some(ids),definition:None,..Default::default()};
         change(&repo,request("add",vec![a,b,a])).unwrap();
         assert_eq!(list(&repo).unwrap()[0].track_ids,vec![a,b]);
+        assert_eq!(list(&repo).unwrap()[0].last_added_order,Some(1));
+        let second=change(&repo,Request{action:"create".into(),name:Some("Second".into()),track_ids:Some(vec![a]),..Default::default()}).unwrap().into_iter().find(|item|item.name=="Second").unwrap();
+        assert_eq!(second.last_added_order,Some(2));
+        change(&repo,request("add",vec![b])).unwrap();
+        assert_eq!(list(&repo).unwrap().into_iter().find(|item|item.id==id).unwrap().last_added_order,Some(1));
+        change(&repo,Request{action:"delete".into(),id:Some(second.id),..Default::default()}).unwrap();
         change(&repo,request("reorder",vec![b,a])).unwrap();
         assert_eq!(list(&repo).unwrap()[0].track_ids,vec![b,a]);
         assert!(change(&repo,request("add",vec![a,999999])).is_err());
@@ -187,10 +195,14 @@ pub fn change(repo: &LocalLibraryRepository, request: Request) -> Result<Vec<Col
         file_action(&repo,"artwork",Some(&id),&image).unwrap();
         std::fs::remove_file(image).unwrap();
         let reloaded=list(&repo).unwrap();assert_eq!(reloaded[0].description,"Saved after restarting");assert!(Path::new(reloaded[0].artwork.as_ref().unwrap()).is_file());
+        assert_eq!(reloaded[0].last_added_order,Some(1));
         let export=dir.path().join("preserved.m3u8");file_action(&repo,"export",Some(&id),&export).unwrap();
         let body=std::fs::read_to_string(&export).unwrap();assert!(body.contains(a_path.to_str().unwrap())&&body.contains(b_path.to_str().unwrap()));
         std::fs::write(&export,format!("{body}{}\n{}\n",a_path.display(),dir.path().join("missing.flac").display())).unwrap();
         let imported=file_action(&repo,"import",None,&export).unwrap();assert_eq!(imported["imported"],2);assert_eq!(imported["missing"].as_array().unwrap().len(),1);
+        let latest=list(&repo).unwrap().into_iter().max_by_key(|item|item.last_added_order).unwrap();
+        assert_ne!(latest.id,id);
+        assert_eq!(latest.track_ids,vec![a,b]);
         change(&repo,request("remove",vec![a])).unwrap();
         assert_eq!(list(&repo).unwrap()[0].track_ids,vec![b]);
         assert!(db.toggle_favorite(b).unwrap());

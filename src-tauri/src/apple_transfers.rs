@@ -483,6 +483,7 @@ mod tests {
         save(json!([{"id":"1"}]));
         transfer(&db, "test").unwrap();
         assert_eq!(d.get_playlists().unwrap().len(), 1);
+        assert_eq!(d.playlist_last_add_order(d.get_playlists().unwrap()[0].id).unwrap(), Some(1));
         assert!(transfer(&db, "test").is_err());
         assert_eq!(
             d.get_playlist_tracks(d.get_playlists().unwrap()[0].id)
