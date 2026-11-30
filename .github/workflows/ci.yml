@@ -99,9 +99,18 @@ jobs:
       - name: Install FFmpeg (macOS)
         if: runner.os == 'macOS'
         run: brew install ffmpeg vorbis-tools
+      - name: Cache pinned FFmpeg archive (Windows)
+        if: runner.os == 'Windows'
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.tool_cache }}/musicos-ffmpeg
+          key: windows-ffmpeg-9.1-b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd
       - name: Install FFmpeg (Windows)
         if: runner.os == 'Windows'
-        run: choco install ffmpeg -y --no-progress
+        timeout-minutes: 12
+        env:
+          FFMPEG_CACHE_DIR: ${{ runner.tool_cache }}/musicos-ffmpeg
+        run: python scripts/install-ci-ffmpeg.py
       - run: npm ci
       - run: npm run build
       - run: npm run test:tauri
