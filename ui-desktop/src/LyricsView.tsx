@@ -132,10 +132,10 @@ export default function LyricsView({track,player,active,onSeek,onPlay,onEdit,var
   if(variant==='full'&&(event.altKey||event.ctrlKey||event.metaKey||event.shiftKey))return;
   const {key,target,currentTarget}=event;
   if(variant==='full'&&(key==='ArrowUp'||key==='ArrowDown')&&target instanceof HTMLButtonElement&&target.matches('.lyric-line:enabled')){
-   event.preventDefault();
    const cues=Array.from(currentTarget.querySelectorAll<HTMLButtonElement>('.lyric-line:enabled'));
    const next=cues[cues.indexOf(target)+(key==='ArrowUp'?-1:1)];
    if(next){
+    event.preventDefault();
     stopFollowing();
     next.focus({preventScroll:true});
     next.scrollIntoView({block:'nearest'});

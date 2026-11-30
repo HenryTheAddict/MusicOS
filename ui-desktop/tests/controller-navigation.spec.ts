@@ -1,5 +1,18 @@
 import {test,expect} from '@playwright/test';
 const move=async(page:any,direction:string)=>page.evaluate(async(d:string)=>{const url='/src/controller.ts',c=await import(url);document.documentElement.dataset.controllerInput='true';return c.focusDirection(d as any);},direction);
+test('controller steps between overlapping lyric cues without adding tab stops',async({page})=>{
+ await page.goto('/?fixture=1&lyrics=1&lyricsCase=duet');
+ await page.getByRole('button',{name:'Open lyrics',exact:true}).click();
+ const lyrics=page.getByRole('region',{name:'Lyrics',exact:true});
+ const cues=lyrics.locator('.lyric-line[aria-current=true]');
+ await expect(cues).toHaveCount(2);
+ await cues.first().focus();
+ await move(page,'down');
+ await expect(cues.last()).toBeFocused();
+ await expect(lyrics.locator('.lyric-line[tabindex="0"]')).toHaveCount(1);
+ await move(page,'up');
+ await expect(cues.first()).toBeFocused();
+});
 for(const width of [480,720,1280])test(`controller focus and menus stay inside the window at ${width}px`,async({page})=>{
  await page.setViewportSize({width,height:width===1280?800:480});const errors:string[]=[];page.on('pageerror',e=>errors.push(e.message));await page.goto('/?fixture=1');await page.getByRole('button',{name:'Choose section',exact:true}).waitFor();if(await page.locator('.bottom-navigation').isVisible())await page.getByRole('navigation',{name:'Main navigation'}).getByRole('button',{name:'Library',exact:true}).click();await page.getByRole('button',{name:'Albums',exact:true}).click();await page.getByRole('button',{name:'Open Teacup Parade',exact:true}).waitFor();
  const first=page.getByRole('button',{name:'Open Teacup Parade',exact:true});await first.focus();await move(page,'right');const focused=await page.evaluate(()=>{const e=document.activeElement as HTMLElement,r=e.getBoundingClientRect();return{tag:e.tagName,x:r.x,right:r.right,y:r.y,bottom:r.bottom};});expect(focused.tag).not.toBe('BODY');expect(focused.x).toBeGreaterThanOrEqual(0);expect(focused.right).toBeLessThanOrEqual(width+1);expect(focused.bottom).toBeLessThanOrEqual(width===1280?800:480);

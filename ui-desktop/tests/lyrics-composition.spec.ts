@@ -54,6 +54,7 @@ for(const width of [480,1280])test(`lyrics keep their reading space when follow 
 });
 
 test('arrow keys reach upcoming lyric cues and Enter and Space seek with one cue tab stop',async({page})=>{
+ await page.setViewportSize({width:480,height:480});
  await page.goto('/?fixture=1&lyrics=1&lyricsCase=duplicateCue');
  await page.getByRole('button',{name:'Open lyrics',exact:true}).click();
  const lyrics=page.getByRole('region',{name:'Lyrics',exact:true});
@@ -75,8 +76,11 @@ test('arrow keys reach upcoming lyric cues and Enter and Space seek with one cue
 
  await page.keyboard.press('ArrowDown');
  await expect(next).toBeFocused();
+ await scroller.evaluate(el=>{el.scrollTop=0;});
+ await expect(later).not.toBeInViewport();
  await page.keyboard.press('ArrowDown');
  await expect(later).toBeFocused();
+ await expect(later).toBeInViewport({ratio:.8});
  await expect(later).toHaveAttribute('tabindex','0');
  await expect(tabStop).toHaveCount(1);
  await page.keyboard.press('Enter');
