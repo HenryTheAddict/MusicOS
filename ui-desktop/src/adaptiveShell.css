@@ -1,5 +1,5 @@
 /* The same player node occupies either grid slot; resizing never remounts it. */
-.adaptive-shell{--shell-side-inset:.25rem;display:grid;grid-template-columns:12rem 13rem minmax(0,1fr);grid-template-rows:3.875rem minmax(0,1fr);grid-template-areas:'brand selector player' 'workspace workspace workspace';column-gap:.5rem;align-items:center;}
+.adaptive-shell{--shell-side-inset:.25rem;display:grid;grid-template-columns:12rem 13rem minmax(0,1fr);grid-template-rows:max(3.875rem,60px) minmax(0,1fr);grid-template-areas:'brand selector player' 'workspace workspace workspace';column-gap:.5rem;align-items:center;}
 .adaptive-shell>.app-header{display:contents!important;}
 .adaptive-shell .window-drag-region{grid-area:brand;width:100%;min-width:0;height:100%;}
 .adaptive-shell .header-drag-spacer{display:none;}
@@ -18,7 +18,7 @@
   display:flex;
   min-width:0;
   width:auto;
-  height:max(44px,3rem);
+  height:max(56px,3rem);
   margin-right:var(--shell-side-inset);
   padding:3px 7px;
   gap:8px;
@@ -78,6 +78,14 @@
   height:var(--player-control-size);
   min-width:0;
   min-height:0;
+}
+.adaptive-shell[data-layout=wide] .now-playing .mini-controls{
+  display:grid;
+  grid-template:repeat(2,24px) / repeat(2,32px);
+}
+.adaptive-shell[data-layout=wide] .now-playing .mini-controls > :is(button,.audio-quality){
+  width:100%;
+  height:100%;
 }
 .adaptive-shell .now-playing .mini-controls .quality{
   display:grid;
@@ -264,9 +272,6 @@
  .adaptive-shell[data-layout=wide] .section-name{font-size:1.125rem;}
  .adaptive-shell[data-layout=wide] .header-brand>span{display:none;}
  .adaptive-shell[data-layout=wide] .now-playing{--player-control-size:32px;gap:4px;padding-inline:4px;}
- .adaptive-shell[data-layout=wide] .now-playing .mini-controls{display:grid;grid-template:repeat(2,20px) / repeat(2,22px);}
- .adaptive-shell[data-layout=wide] .now-playing .mini-controls > :is(button,.audio-quality){width:100%;height:100%;}
- .adaptive-shell[data-layout=wide] .now-playing .mini-controls .icon{width:16px;height:16px;}
 }
 
 .back-swipe-cue{display:none;}
