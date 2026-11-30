@@ -131,6 +131,40 @@ test('Beat Pulse morphs the SVG on a downbeat and clears it when paused',async({
   await expect(grid.locator('.beat-pulse-morph[data-morphing=true]')).toHaveCount(0);
  });
 
+test('Moving Icons interpolates SVG paths and settles on the destination glyph',async({page})=>{
+ await page.goto('/visualizer-proof.html?lyrics=timed&movingIcons=1');
+ await page.getByRole('button',{name:'Open visualizer'}).click();
+ await settleAnimations(page);
+ const player=page.getByRole('dialog',{name:'Music player'});
+ const cell=player.locator('.moving-icons-cell').first();
+ const morph=cell.locator('.moving-icons-morph');
+ const source=cell.locator('[data-icon=Album]');
+ const destination=cell.locator('[data-icon=Song]');
+ await expect(source).toBeVisible();
+ await expect(destination).toBeHidden();
+ await cell.evaluate(el=>{
+  let previous:string|null=null;
+  const observer=new MutationObserver(()=>{
+   const path=el.querySelector('.moving-icons-morph path')?.getAttribute('d');
+   if(!path)return;
+   if(previous&&previous!==path){
+    el.setAttribute('data-observed-morph',path);
+    observer.disconnect();
+   }else previous=path;
+  });
+  observer.observe(el,{childList:true,attributes:true,subtree:true,attributeFilter:['d']});
+ });
+ await page.mouse.move(300,120);
+ await player.getByRole('button',{name:'Play',exact:true}).click();
+ await expect(cell).toHaveAttribute('data-observed-morph',/^M.+L/);
+ await expect(destination).toBeVisible();
+ await expect(source).toBeHidden();
+ await expect(morph.locator('svg')).toHaveCount(0);
+ await page.mouse.move(320,120);
+ await player.getByRole('button',{name:'Pause',exact:true}).click();
+ await expect(player.locator('.moving-icons-morph svg')).toHaveCount(0);
+});
+
 for(const {preset,scene,cell,property,rest} of [
  {preset:'beatPulse',scene:'.beat-pulse-grid',cell:'.beat-pulse-cell',property:'--beat-glow',rest:'0'},
  {preset:'movingIcons',scene:'.moving-icons-scene',cell:'.moving-icons-cell',property:'--moving-sway',rest:''},
