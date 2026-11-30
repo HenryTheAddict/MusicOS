@@ -69,7 +69,16 @@ test('a large scope can show matches beyond forty in keyboard-accessible batches
  expect(view.getByText('Showing 40 of 85 results')).toBeInTheDocument();
 
  const more=view.getByRole('button',{name:'Show more results'});
- more.focus();
+ for(const control of [
+  view.getByRole('button',{name:'Clear search'}),
+  view.getByRole('button',{name:'Close SuperCommand'}),
+  view.getByRole('tab',{name:'All'}),
+  view.getByRole('tab',{name:/^Songs\s*85$/}),
+  more,
+ ]){
+  await user.tab();
+  expect(control).toHaveFocus();
+ }
  await user.keyboard('{Enter}');
  expect(field).toHaveFocus();
  const options=view.getAllByRole('option');
