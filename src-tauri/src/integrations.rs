@@ -276,6 +276,7 @@ struct Worker {
     journal: ListenJournal,
     phone_presence: Arc<Mutex<Option<PhonePresence>>>,
     listen: Listen,
+    retry_repeat: Option<Scrobble>,
     last_tick: Instant,
     last_retry: Instant,
     retry_delay: Duration,
@@ -528,6 +529,7 @@ impl Worker {
                 persist(&self.directory.join("integrations-v1.json"), &self.config)?;
                 self.credentials = None;
                 self.token = None;
+                self.retry_repeat = None;
                 self.journal = ListenJournal::default();
                 self.journal.save(&self.directory)?;
                 self.status.lastfm_reconnect = false;
@@ -695,15 +697,18 @@ impl Worker {
             return;
         }
         let reconnect = self.status.lastfm_reconnect;
-        if let Some(completed) = self.listen.pending_repeat(&s) {
-            match self.queue_listen(&completed.track, self.listen.started) {
-                Ok(()) => self.listen.sent = true,
-                Err(QueueListenError::Full) => {
-                    self.service_listen_queue();
-                    return;
-                }
-                Err(QueueListenError::Write) => return,
+        if let Some(repeat) = self.retry_repeat.take() {
+            if self.queue_listen(&repeat).is_err() {
+                self.retry_repeat = Some(repeat);
             }
+        }
+        let mut repeat_dropped = false;
+        if let Some(completed) = self.listen.pending_repeat(&s) {
+            let repeat = Scrobble::new(&completed.track, self.listen.started, &self.credentials.as_ref().unwrap().username);
+            if self.queue_listen(&repeat).is_err() {
+                repeat_dropped = self.retry_repeat.replace(repeat).is_some();
+            }
+            self.listen.sent = true;
         }
         let eligible = self.listen.update(&s, elapsed, now());
         if let Some(t) = s.track.as_ref() {
@@ -727,23 +732,27 @@ impl Worker {
                 }
             }
             if eligible {
-                match self.queue_listen(t, self.listen.started) {
+                let scrobble = Scrobble::new(t, self.listen.started, &self.credentials.as_ref().unwrap().username);
+                match self.queue_listen(&scrobble) {
                     Ok(()) => self.listen.sent = true,
-                    Err(QueueListenError::Full) => {}
-                    Err(QueueListenError::Write) => return,
+                    Err(QueueListenError::Write) if self.retry_repeat.is_none() => return,
+                    Err(_) => {}
                 }
             }
         }
         self.service_listen_queue();
+        if repeat_dropped {
+            self.status.lastfm.push_str(" An earlier repeat could not be saved.");
+        }
     }
 
-    fn queue_listen(&mut self, track: &musicos_desktop::models::Track, started: u64) -> Result<(), QueueListenError> {
+    fn queue_listen(&mut self, scrobble: &Scrobble) -> Result<(), QueueListenError> {
         let mut journal = self.journal.clone();
         if journal.queue.len() >= 500 {
             self.status.lastfm = "Listening queue is full. Waiting to send saved listens.".into();
             return Err(QueueListenError::Full);
         }
-        journal.queue.push(Scrobble::new(track, started, &self.credentials.as_ref().unwrap().username));
+        journal.queue.push(scrobble.clone());
         if journal.save(&self.directory).is_err() {
             self.status.lastfm = "Could not save listen history. Check available disk space.".into();
             return Err(QueueListenError::Write);
@@ -811,6 +820,7 @@ impl IntegrationService {
             journal,
             phone_presence: phone_presence.clone(),
             listen: Listen::default(),
+            retry_repeat: None,
             last_tick: Instant::now(),
             last_retry: Instant::now(),
             retry_delay: Duration::ZERO,
@@ -1245,6 +1255,95 @@ mod tests {
         assert_eq!(worker.journal.queue.len(), 1);
         assert!(!worker.listen.sent);
         assert!(worker.status.lastfm.starts_with("Could not save listen history"));
+    }
+    #[test]
+    fn a_completed_repeat_is_journaled_once_after_writes_recover() {
+        use musicos_desktop::{local::deck_playback::CompletedRepeat, models::Track};
+        let root = tempfile::tempdir().unwrap();
+        let pending = root.path().join("lastfm-journal-v2.pending");
+        std::fs::create_dir(&pending).unwrap();
+        let service = IntegrationService::open(root.path().to_path_buf()).unwrap();
+        let mut worker = service.worker.lock().unwrap();
+        worker.config.lastfm_enabled = true;
+        worker.credentials = Some(Credentials {
+            username: "local-test".into(),
+            ..Default::default()
+        });
+        worker.retry_delay = RETRY_CEILING;
+        let track = Track { id: 1, duration: 60, ..Default::default() };
+        let mut snapshot = LocalPlaybackSnapshot {
+            track: Some(track.clone()),
+            queue_index: Some(0),
+            queue_entry_ids: Arc::from([7]),
+            listened: Some(29.),
+            ..Default::default()
+        };
+        let started = 100;
+        assert!(!worker.listen.update(&snapshot, 1., started));
+        snapshot.repeat_iteration = 1;
+        snapshot.completed_repeat = Some(Arc::new(CompletedRepeat {
+            iteration: 0,
+            entry: 7,
+            track,
+            listened: 30.,
+        }));
+        snapshot.listened = Some(0.);
+
+        worker.tick(snapshot.clone());
+        assert!(worker.journal.queue.is_empty());
+        assert_eq!(worker.retry_repeat.as_ref().unwrap().timestamp, started);
+        assert_eq!(worker.listen.repeat_iteration, 1);
+
+        std::fs::remove_dir(&pending).unwrap();
+        worker.tick(snapshot.clone());
+        worker.tick(snapshot);
+        let journal = ListenJournal::load(root.path());
+        assert_eq!(journal.queue.len(), 1);
+        assert_eq!(journal.queue[0].timestamp, started);
+    }
+    #[test]
+    fn failed_repeat_writes_still_service_the_queue_and_track_later_listens() {
+        use musicos_desktop::{local::deck_playback::CompletedRepeat, models::Track};
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("lastfm-journal-v2.pending")).unwrap();
+        let service = IntegrationService::open(root.path().to_path_buf()).unwrap();
+        let mut worker = service.worker.lock().unwrap();
+        worker.config.lastfm_enabled = true;
+        worker.credentials = Some(Credentials {
+            username: "local-test".into(),
+            ..Default::default()
+        });
+        let first = Track { id: 1, duration: 60, ..Default::default() };
+        worker.journal.queue.push(Scrobble::new(&first, 1, "different-account"));
+        assert!(!worker.listen.update(&LocalPlaybackSnapshot {
+            track: Some(first.clone()),
+            queue_index: Some(0),
+            queue_entry_ids: Arc::from([7]),
+            listened: Some(29.),
+            ..Default::default()
+        }, 1., 100));
+
+        worker.tick(LocalPlaybackSnapshot {
+            track: Some(Track { id: 2, duration: 60, ..Default::default() }),
+            queue_index: Some(0),
+            queue_entry_ids: Arc::from([8]),
+            repeat_iteration: 1,
+            completed_repeat: Some(Arc::new(CompletedRepeat {
+                iteration: 0,
+                entry: 7,
+                track: first,
+                listened: 30.,
+            })),
+            listened: Some(30.),
+            ..Default::default()
+        });
+
+        assert_eq!(worker.listen.entry, Some(8));
+        assert_eq!(worker.listen.listened, 30.);
+        assert!(!worker.listen.sent);
+        assert_eq!(worker.retry_repeat.as_ref().unwrap().timestamp, 100);
+        assert_eq!(worker.status.queued, 1);
+        assert_eq!(worker.status.lastfm, "Queued listens belong to another account. Disconnect to clear them.");
     }
     #[test]
     fn paused_time_is_not_listening() {
