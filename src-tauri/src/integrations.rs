@@ -192,6 +192,10 @@ struct Listen {
     sent: bool,
     now_sent: bool,
 }
+enum QueueListenError {
+    Full,
+    Write,
+}
 impl Listen {
     fn pending_repeat<'a>(&self, s: &'a LocalPlaybackSnapshot) -> Option<&'a musicos_desktop::local::deck_playback::CompletedRepeat> {
         s.completed_repeat.as_deref().filter(|completed| {
@@ -692,11 +696,14 @@ impl Worker {
         }
         let reconnect = self.status.lastfm_reconnect;
         if let Some(completed) = self.listen.pending_repeat(&s) {
-            if !self.queue_listen(&completed.track, self.listen.started) {
-                self.service_listen_queue();
-                return;
+            match self.queue_listen(&completed.track, self.listen.started) {
+                Ok(()) => self.listen.sent = true,
+                Err(QueueListenError::Full) => {
+                    self.service_listen_queue();
+                    return;
+                }
+                Err(QueueListenError::Write) => return,
             }
-            self.listen.sent = true;
         }
         let eligible = self.listen.update(&s, elapsed, now());
         if let Some(t) = s.track.as_ref() {
@@ -719,26 +726,30 @@ impl Worker {
                     self.status.lastfm = e.to_string();
                 }
             }
-            if eligible && self.queue_listen(t, self.listen.started) {
-                self.listen.sent = true;
+            if eligible {
+                match self.queue_listen(t, self.listen.started) {
+                    Ok(()) => self.listen.sent = true,
+                    Err(QueueListenError::Full) => {}
+                    Err(QueueListenError::Write) => return,
+                }
             }
         }
         self.service_listen_queue();
     }
 
-    fn queue_listen(&mut self, track: &musicos_desktop::models::Track, started: u64) -> bool {
+    fn queue_listen(&mut self, track: &musicos_desktop::models::Track, started: u64) -> Result<(), QueueListenError> {
         let mut journal = self.journal.clone();
         if journal.queue.len() >= 500 {
             self.status.lastfm = "Listening queue is full. Waiting to send saved listens.".into();
-            return false;
+            return Err(QueueListenError::Full);
         }
         journal.queue.push(Scrobble::new(track, started, &self.credentials.as_ref().unwrap().username));
         if journal.save(&self.directory).is_err() {
             self.status.lastfm = "Could not save listen history. Check available disk space.".into();
-            return false;
+            return Err(QueueListenError::Write);
         }
         self.journal = journal;
-        true
+        Ok(())
     }
 
     fn service_listen_queue(&mut self) {
@@ -1207,6 +1218,33 @@ mod tests {
         assert!(l.pending_repeat(&s).is_none(), "already queued");
         assert!(!l.update(&s, 1., 101));
         assert!(l.pending_repeat(&s).is_none(), "already processed");
+    }
+    #[test]
+    fn a_journal_write_failure_does_not_flush_the_queue() {
+        use musicos_desktop::models::Track;
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("lastfm-journal-v2.pending")).unwrap();
+        let service = IntegrationService::open(root.path().to_path_buf()).unwrap();
+        let mut worker = service.worker.lock().unwrap();
+        worker.config.lastfm_enabled = true;
+        worker.credentials = Some(Credentials {
+            api_key: String::new(),
+            shared_secret: String::new(),
+            session_key: String::new(),
+            username: "local-test".into(),
+        });
+        let track = Track { id: 1, duration: 60, ..Default::default() };
+        worker.journal.queue.push(Scrobble::new(&track, 1, "different-account"));
+        let last_retry = worker.last_retry;
+        worker.tick(LocalPlaybackSnapshot {
+            track: Some(track),
+            listened: Some(30.),
+            ..Default::default()
+        });
+        assert_eq!(worker.last_retry, last_retry);
+        assert_eq!(worker.journal.queue.len(), 1);
+        assert!(!worker.listen.sent);
+        assert!(worker.status.lastfm.starts_with("Could not save listen history"));
     }
     #[test]
     fn paused_time_is_not_listening() {
