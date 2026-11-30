@@ -2,6 +2,7 @@ import {useEffect,useRef,type RefObject} from 'react';
 import {flushSync} from 'react-dom';
 import {listen} from '@tauri-apps/api/event';
 import {native} from './bridge';
+import {backReturnEasing} from './presentationMotion';
 import {swipeCover} from './swipeCover';
 import type {Palette} from './types';
 // A small stack of frozen pages is enough for Back. Keep their old subscriptions out of it.
@@ -19,6 +20,11 @@ type Snapshot = {
 };
 const snapshots=new Map<string,Snapshot>();
 let total=0;
+
+export function savedBackTheme(key:string,themeKey:string){
+ const theme=snapshots.get(locationKey(key))?.theme;
+ return theme?.key===themeKey?theme:undefined;
+}
 
 function freezeMarkup(source:HTMLElement){
  const copy=source.cloneNode(false) as HTMLElement;
@@ -133,7 +139,7 @@ export function useBackSwipe(root:RefObject<HTMLElement|null>,enabled:boolean,ca
  let axis:'pending'|'horizontal'|'ignored'='pending';
  let locked=false,timer=0,frame=0,amount=0,handoffFrame=0;
  let preview:ReturnType<typeof preparePreview>|undefined,theme:BackTheme|undefined;
- let animation:Animation|null=null,fingers=false,momentum=false,ending=false,disposed=false,unlisten:(()=>void)|undefined;
+ let animation:Animation|null=null,themeAnimation:Animation|null=null,fingers=false,momentum=false,ending=false,committing=false,disposed=false,unlisten:(()=>void)|undefined;
  let release=0;
  const inertBefore=page.inert;
  let cover:ReturnType<typeof swipeCover>;
@@ -142,6 +148,7 @@ export function useBackSwipe(root:RefObject<HTMLElement|null>,enabled:boolean,ca
  const setProgress=(progress:number)=>themeRoot.style.setProperty('--back-swipe-progress',String(progress));
  const clearTheme=()=>{
   if(!theme)return;
+  themeAnimation?.cancel();themeAnimation=null;
   for(const [color,value] of pageColors){
    if(value)page.style.setProperty(color,value);else page.style.removeProperty(color);
   }
@@ -161,8 +168,8 @@ export function useBackSwipe(root:RefObject<HTMLElement|null>,enabled:boolean,ca
   clearTheme();
   preview?.frame.remove();preview=undefined;
   themeRoot.style.removeProperty('--back-swipe-progress');
-  themeRoot.style.removeProperty('--back-swipe-duration');
-  page.style.removeProperty('--back-swipe-offset');
+  page.style.removeProperty('--back-swipe-width');
+  page.style.removeProperty('--back-swipe-position');
   delete column.dataset.backSwipe;
   delete document.documentElement.dataset.swipeNavigation;
   page.inert=inertBefore;
@@ -173,7 +180,7 @@ export function useBackSwipe(root:RefObject<HTMLElement|null>,enabled:boolean,ca
   if(!preview)return;
   if(theme&&theme.key!==latest.current.themeKey)clearTheme();
   const progress=Math.max(0,Math.min(1,-amount/Math.max(1,width)));
-  page.style.setProperty('--back-swipe-offset',`${progress*width}px`);
+  page.style.setProperty('--back-swipe-position',String(progress));
   cover?.seek(progress);
  };
  const reset=()=>{release++;ending=false;clearTimeout(timer);cancelAnimationFrame(frame);clear();x=0;y=0;axis='pending';locked=false;velocity=0;peakVelocity=0;peakAt=0;motionAt=0;sample=0;amount=0;};
@@ -186,13 +193,15 @@ export function useBackSwipe(root:RefObject<HTMLElement|null>,enabled:boolean,ca
   const owner=++release;
   commit=commit&&!blocked();
   cancelAnimationFrame(frame);
+  frame=0;
   if(!preview){
    clear();
    if(commit)flushSync(()=>latest.current.onBack(false));
    return;
   }
-  paint();
-  const progress=Math.min(1,Math.max(0,-amount/width));
+  if(commit)paint();
+  else if(theme&&theme.key!==latest.current.themeKey)clearTheme();
+  const progress=Number(page.style.getPropertyValue('--back-swipe-position'));
   const done=()=>{
    if(disposed||owner!==release)return;
    if(!commit){clear();return;}
@@ -200,7 +209,8 @@ export function useBackSwipe(root:RefObject<HTMLElement|null>,enabled:boolean,ca
    setProgress(1);
    column.dataset.backSwipe='handoff';
    document.documentElement.dataset.swipeNavigation='true';
-   flushSync(()=>latest.current.onBack(true,theme?.artwork));
+   committing=true;
+   try{flushSync(()=>latest.current.onBack(true,theme?.artwork));}finally{committing=false;}
    // Settle the colors before letting transitions run again.
    // Doing both at once gives the shell another unwanted tint change.
    if(theme&&swipeColors.every(color=>themeRoot.style.getPropertyValue(`--${color}`)===theme?.colors[color])){
@@ -224,16 +234,16 @@ export function useBackSwipe(root:RefObject<HTMLElement|null>,enabled:boolean,ca
   };
   // A fast swipe can finish moving in a blink.
   // Give the palette a little time to catch up without flashing.
+  const themeProgress=Number(themeRoot.style.getPropertyValue('--back-swipe-progress'));
   const floor=theme&&commit?128:0;
-  const duration=commit?Math.max(floor,180*(1-progress)):Math.min(140,70+progress*140);
-  if(duration<8){if(commit)cover?.seek(1);done();return;}
-  const from=progress*width,to=commit?width:0;
-  animation=page.animate([{transform:`translate3d(${from}px,0,0)`},{transform:`translate3d(${to}px,0,0)`}],
-    {duration,easing:'cubic-bezier(.2,.7,.2,1)',fill:'forwards'});
+  const duration=commit?Math.max(floor,180*(1-progress)):(progress||themeProgress)?Math.min(140,70+progress*140):0;
+  if(duration<8){cover?.seek(commit?1:0);done();return;}
+  const target=commit?'1':'0',options={duration,easing:backReturnEasing,fill:'forwards'} as const;
+  animation=page.animate([{'--back-swipe-position':String(progress)},{'--back-swipe-position':target}],options);
   if(theme){
    themeRoot.dataset.backSwipeTheme='release';
-   themeRoot.style.setProperty('--back-swipe-duration',`${duration}ms`);
-   setProgress(commit?1:0);
+   themeAnimation=themeRoot.animate([{'--back-swipe-progress':String(themeProgress)},{'--back-swipe-progress':target}],options);
+   themeAnimation.id='interactive-back-theme';
   }
   animation.id='interactive-back-finish';
   void Promise.all([animation.finished,cover?.finish(commit,duration)]).then(done).catch(()=>{});
@@ -249,7 +259,7 @@ export function useBackSwipe(root:RefObject<HTMLElement|null>,enabled:boolean,ca
   preview.page.scrollTop=preview.scroll;
   cover=swipeCover(page,preview.page);
   if(!cover)window.dispatchEvent(new Event('musicos-back-gesture-start'));
-  const cachedTheme=saved.theme?.key===latest.current.themeKey?saved.theme:undefined;
+  const cachedTheme=savedBackTheme(latest.current.previousKey,latest.current.themeKey);
   const targetTheme=cachedTheme??latest.current.playbackTheme?.();
   if(targetTheme&&(cachedTheme||swipeColors.some(name=>themeRoot.style.getPropertyValue(`--${name}`)!==targetTheme.colors[name]))){
    theme=targetTheme;
@@ -270,6 +280,7 @@ export function useBackSwipe(root:RefObject<HTMLElement|null>,enabled:boolean,ca
   }
   column.dataset.backSwipe='dragging';
   page.dataset.swiping='true';
+  page.style.setProperty('--back-swipe-width',`${width}px`);
   page.inert=true;
   amount=x;
   paint();
@@ -308,7 +319,8 @@ export function useBackSwipe(root:RefObject<HTMLElement|null>,enabled:boolean,ca
    axis='horizontal';beginPreview();
   }
   event.preventDefault();
-  if(Math.abs(y)>Math.abs(x)*.8||x>=0){finish(false);return;}
+  if(x>=0){finish(false);return;}
+  if(Math.abs(y)>Math.abs(x)*.8){finish(false);return;}
   amount=x;
   if(!frame)frame=requestAnimationFrame(paint);
   if(!ending)settle(fingers?500:80);
@@ -319,15 +331,13 @@ export function useBackSwipe(root:RefObject<HTMLElement|null>,enabled:boolean,ca
    clearTimeout(timer);
    const now=performance.now();
    if(animation&&axis==='horizontal'&&column.dataset.backSwipe!=='handoff'){
-    const transform=getComputedStyle(page).transform;
-    const offset=transform==='none'?0:new DOMMatrixReadOnly(transform).m41;
+    const offset=Number(getComputedStyle(page).getPropertyValue('--back-swipe-position'))*width;
     release++;animation.cancel();animation=null;locked=false;
     x=-offset;amount=x;y=0;velocity=0;peakVelocity=0;sample=0;
     if(theme){
-     const style=getComputedStyle(themeRoot);
-     const colors=swipeColors.map(color=>style.getPropertyValue(`--${color}`));
-     swipeColors.forEach((color,index)=>themeRoot.style.setProperty(`--swipe-from-${color}`,colors[index]));
-     themeRoot.dataset.backSwipeTheme='true';setProgress(0);
+     setProgress(Number(getComputedStyle(themeRoot).getPropertyValue('--back-swipe-progress')));
+     themeAnimation?.cancel();themeAnimation=null;
+     themeRoot.dataset.backSwipeTheme='true';
     }
     paint();
    }else if(locked||axis==='ignored'||now-last>50)reset();
@@ -344,7 +354,7 @@ export function useBackSwipe(root:RefObject<HTMLElement|null>,enabled:boolean,ca
   else if(value===5){momentum=false;last=performance.now();}
  };
  if(native)void listen<number>('trackpad-phase',event=>phase(event.payload)).then(off=>{if(disposed)off();else unlisten=off;});const testPhase=(event:Event)=>phase((event as CustomEvent<number>).detail);window.addEventListener('musicos-trackpad-phase',testPhase);
- host.addEventListener('wheel',wheel,{passive:false});window.addEventListener('resize',cancel);window.addEventListener('blur',cancel);window.addEventListener('pointerdown',cancel);const navigation=()=>{if(!document.documentElement.dataset.swipeNavigation)cancel();};window.addEventListener('musicos-navigation-start',navigation);media.addEventListener('change',cancel);
+ host.addEventListener('wheel',wheel,{passive:false});window.addEventListener('resize',cancel);window.addEventListener('blur',cancel);window.addEventListener('pointerdown',cancel);const navigation=()=>{if(!committing)cancel();};window.addEventListener('musicos-navigation-start',navigation);media.addEventListener('change',cancel);
  return()=>{disposed=true;unlisten?.();host.removeEventListener('wheel',wheel);window.removeEventListener('resize',cancel);window.removeEventListener('blur',cancel);window.removeEventListener('pointerdown',cancel);window.removeEventListener('musicos-navigation-start',navigation);window.removeEventListener('musicos-trackpad-phase',testPhase);media.removeEventListener('change',cancel);clearTimeout(timer);cancelAnimationFrame(frame);clear();};
  },[root,enabled]);return cue;
 }

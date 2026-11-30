@@ -1,4 +1,4 @@
-import {animateOwned} from './presentationMotion';
+import {animateOwned,backReturnEasing} from './presentationMotion';
 import {useLayoutEffect,type RefObject} from 'react';
 import {smoothPath} from './smoothCorners';
 
@@ -8,6 +8,7 @@ let origin:CoverOrigin|null=null;
 let toolbarExit:HTMLElement|null=null;
 let pageExit:HTMLElement|null=null;
 const reduced=()=>matchMedia('(prefers-reduced-motion: reduce)').matches;
+const coverDuration=320;
 function captureReturnPage(root:HTMLElement|null){
  pageExit?.remove();pageExit=null;if(!root||reduced())return;
  const page=root.querySelector<HTMLElement>('.page-content');if(!page)return;
@@ -46,7 +47,7 @@ function snapshot(kind:CoverKind,id:string,surface:HTMLElement|null|undefined,re
  const frame=image.closest<HTMLElement>('.card-artwork,.album-artwork,.artist-portrait-button')??image;const raw=getComputedStyle(frame).borderTopLeftRadius;
  origin={kind,id,url:image.currentSrc||image.src,rect,returning,at:performance.now(),radius:raw.endsWith('%')?rect.width*parseFloat(raw)/100:parseFloat(raw)||0,smoothing:Number(frame.dataset.cornerSmoothing??(kind==='artist'?.6:1))};
 }
-export function coverTransferPending(){return !!origin&&performance.now()-origin.at<750;}
+export function pageTransitionPending(){return !!pageExit||!!origin&&performance.now()-origin.at<750;}
 export function captureAlbumCover(id:string,surface?:HTMLElement){snapshot('album',id,surface,false);}
 export function captureAlbumReturn(root:HTMLElement|null){const album=root?.querySelector<HTMLElement>('.album-detail[data-album-id]');snapshot('album',album?.dataset.albumId??'',album,true);captureReturnPage(root);}
 
@@ -61,18 +62,24 @@ export function useAlbumReveal(root:RefObject<HTMLElement|null>,location:string,
   if(!ready||!page||!location.startsWith('Library:')){departingToolbar?.remove();departingPage?.remove();return;}
   const motion=matchMedia('(prefers-reduced-motion: reduce)');
   if(motion.matches||document.documentElement.dataset.swipeNavigation){departingToolbar?.remove();departingPage?.remove();return;}
-  const disposers:(()=>void)[]=[];let frame=0,removed=false;
+  const disposers:(()=>void)[]=[];let frame=0,removed=false,startReturn=()=>{};
   const cancel=()=>{if(removed)return;removed=true;cancelAnimationFrame(frame);disposers.forEach(dispose=>dispose());};
   const changed=()=>{if(motion.matches)cancel();},gesture=()=>cancel();motion.addEventListener('change',changed);window.addEventListener('musicos-back-gesture-start',gesture);
   const returning=!!captured?.returning;
   if(departingPage){
    document.body.append(departingPage);
-   disposers.push(animateOwned(departingPage,'library-return-out',[{opacity:1},{opacity:0}],180,'cubic-bezier(.4,0,.2,1)'),()=>departingPage.remove());
-   const timer=setTimeout(()=>departingPage.remove(),180);disposers.push(()=>clearTimeout(timer));
-   // Keep the destination opaque beneath the outgoing snapshot.
-
+   disposers.push(()=>departingPage.remove());
    const toolbar=page.closest('.content-column')?.querySelector<HTMLElement>(':scope > .library-toolbar:not(.library-toolbar-exit)');
-   if(toolbar)disposers.push(animateOwned(toolbar,'library-toolbar-return',[{opacity:0,clipPath:'inset(0 0 100% 0 round 1rem)'},{opacity:1,clipPath:'inset(0 0 0% 0 round 1rem)'}],180,'cubic-bezier(.4,0,.2,1)'));
+   const toolbarVisibility=toolbar?.style.visibility;
+   const showToolbar=()=>{if(toolbar)toolbar.style.visibility=toolbarVisibility??'';};
+   if(toolbar){toolbar.style.visibility='hidden';disposers.push(showToolbar);}
+   startReturn=()=>{
+    showToolbar();
+    disposers.push(animateOwned(departingPage,'library-return-out',[{opacity:1},{opacity:0}],coverDuration,backReturnEasing));
+    const timer=setTimeout(()=>departingPage.remove(),coverDuration);disposers.push(()=>clearTimeout(timer));
+    if(toolbar)disposers.push(animateOwned(toolbar,'library-toolbar-return',[{opacity:0,clipPath:'inset(0 0 100% 0 round 1rem)'},{opacity:1,clipPath:'inset(0 0 0% 0 round 1rem)'}],coverDuration,backReturnEasing));
+   };
+   // Keep the destination opaque beneath the outgoing snapshot.
    const scroller=root.current;let settled=false,restoredScroll=0;const settle=requestAnimationFrame(()=>{restoredScroll=scroller?.scrollTop??0;settled=true;});
    const stop=()=>cancel(),scroll=()=>{if(settled&&Math.abs((scroller?.scrollTop??0)-restoredScroll)>1)cancel();};
    window.addEventListener('resize',stop);scroller?.addEventListener('scroll',scroll,{passive:true});
@@ -116,24 +123,25 @@ export function useAlbumReveal(root:RefObject<HTMLElement|null>,location:string,
     movement?.cancel();lastEnd=end;
     Object.assign(image.style,{left:`${end.left}px`,top:`${end.top}px`,width:`${end.width}px`,height:`${end.height}px`,borderRadius:`${radius}px`});
     const startPath=smoothPath(end.width,end.height,captured.radius/Math.max(1,captured.rect.width)*end.width,captured.smoothing),endPath=smoothPath(end.width,end.height,radius,smoothing);
-    const animation=image.animate([{transform:`translate(${from.left-end.left}px,${from.top-end.top}px) scale(${from.width/end.width},${from.height/end.height})`,clipPath:`path('${startPath}')`},{transform:'translate(0,0) scale(1,1)',clipPath:`path('${endPath}')`}],{duration,easing:'cubic-bezier(.4,0,.2,1)',fill:'both'});
+    const animation=image.animate([{transform:`translate(${from.left-end.left}px,${from.top-end.top}px) scale(${from.width/end.width},${from.height/end.height})`,clipPath:`path('${startPath}')`},{transform:'translate(0,0) scale(1,1)',clipPath:`path('${endPath}')`}],{duration,easing:returning?backReturnEasing:'cubic-bezier(.4,0,.2,1)',fill:'both'});
     animation.id=`${captured.kind}-cover-transfer`;movement=animation;
     void animation.finished.then(()=>{if(finished||movement!==animation)return;const p=photo();if(p?.complete&&p.naturalWidth)release();else{target?.addEventListener('load',loaded,true);timeout=setTimeout(release,1200);}}).catch(()=>{});
    };
    const retarget=()=>{if(finished||!target||!lastEnd)return;const end=target.getBoundingClientRect();if(!end.width||!end.height)return;if(Math.max(Math.abs(end.x-lastEnd.x),Math.abs(end.y-lastEnd.y),Math.abs(end.width-lastEnd.width),Math.abs(end.height-lastEnd.height))<.5)return;const shown=image.getBoundingClientRect();place(end,shown,Math.max(1,deadline-performance.now()));};
    const transfer=()=>{
     frame=0;if(removed||finished)return;const next=destination();
-    if(!next){if(++attempts<4)frame=requestAnimationFrame(transfer);else release();return;}
+    if(!next){if(++attempts<4)frame=requestAnimationFrame(transfer);else{startReturn();release();}return;}
+    startReturn();
     if(!target)hide(next);
     const end=next.getBoundingClientRect();if(!end.width||!end.height||end.bottom<=0||end.top>=innerHeight){release();return;}
-    initialScroll=root.current?.scrollTop??0;deadline=performance.now()+320;
-    place(end,captured.rect,320);
+    initialScroll=root.current?.scrollTop??0;deadline=performance.now()+coverDuration;
+    place(end,captured.rect,coverDuration);
     resize=new ResizeObserver(retarget);resize.observe(next);if(next.parentElement)resize.observe(next.parentElement);
     root.current?.addEventListener('scroll',scrolled,{passive:true});window.addEventListener('resize',release);
    };
    const immediate=destination();if(immediate)hide(immediate);
    disposers.push(release);frame=requestAnimationFrame(transfer);
-  }
+  }else startReturn();
   return()=>{cancel();motion.removeEventListener('change',changed);window.removeEventListener('musicos-back-gesture-start',gesture);};
  },[root,location,ready]);
 }

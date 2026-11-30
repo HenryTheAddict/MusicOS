@@ -10,7 +10,7 @@ import PlayerViewCycle from './PlayerViewCycle';
 import {setFeedbackSettings,installInteractionFeedback} from './haptics';
 import{usePlayerHandoff}from'./usePlayerHandoff';
 import type {MetadataEntry} from './MetadataWorkspace';
-import {captureBackPage,useBackSwipe,type BackArtwork,type BackTheme} from './useBackSwipe';
+import {captureBackPage,savedBackTheme,useBackSwipe,type BackArtwork,type BackTheme} from './useBackSwipe';
 import Onboarding from './Onboarding';
 import {product} from './product';
 import {dropImportSource} from './importDestination';
@@ -526,7 +526,7 @@ export default function App() {
     scan();const mutations=new MutationObserver(scan);if(scrollRef.current)mutations.observe(scrollRef.current,{childList:true,subtree:true});
     return()=>{gone=true;observer.disconnect();mutations.disconnect();setArtistLoading(old=>{const next=new Set(old);pending.forEach(name=>next.delete(name));return next;});};
   },[route.view,section,enrichArtist]);
-  function openCollection(item:SavedCollection){captureScroll();setSection('Library');dispatch({type:'open',route:{view:'playlist',id:item.id,search:'',scroll:0}});}
+  function openCollection(item:SavedCollection){setSection('Library');openRoute({view:'playlist',id:item.id,search:'',scroll:0});}
   function favorite(track:Track){
     setLibrary(old=>({...old,tracks:old.tracks.map(t=>t.id===track.id?{...t,favorited:!t.favorited}:t)}));
     const previous=favoritePending.current.get(track.id)??Promise.resolve();
@@ -564,12 +564,13 @@ export default function App() {
     appliedPlayerTheme.current={appearance:appearanceKey,palette:playingArtPalette};
   },[playingArtPalette,appearanceKey]);
   useLayoutEffect(()=>()=>{delete document.documentElement.dataset.playerMotion;},[]);
+  const previousRouteKey=previousRoute?JSON.stringify({...previousRoute,scroll:0}):'';
   const previousThemeKey=swipeThemeKey(previousRoute);
   function playbackBackTheme():BackTheme|undefined{
     if(!previousThemeKey||!previousRoute||!followsPlaybackTheme(previousRoute)||playingArtwork?.request!==playingThemeRequest||playingArtwork.epoch!==themeEpoch)return;
     return {key:previousThemeKey,artwork:playingArtwork,colors:shellThemeColors(playingPalette,true,true,dark)};
   }
-  const backSwipeCue=useBackSwipe(shell.root,section==='Library'&&miniMode==='normal'&&!onboardingOpen&&!commandOpen&&!expandedOpen&&!visualizerOpen,!!previousRoute,goBack,previousRoute?JSON.stringify({...previousRoute,scroll:0}):'',previousThemeKey,playbackBackTheme);
+  const backSwipeCue=useBackSwipe(shell.root,section==='Library'&&miniMode==='normal'&&!onboardingOpen&&!commandOpen&&!expandedOpen&&!visualizerOpen,!!previousRoute,goBack,previousRouteKey,previousThemeKey,playbackBackTheme);
   const source = themeSource(
     section === "Library"
       ? route.view === "catalog" && route.catalog?.kind === "album"
@@ -710,10 +711,13 @@ export default function App() {
       });
   }
   function goBack(interactive=false,artwork?:BackArtwork) {
-    if(artwork)setResolvedArtwork(artwork);
-    if(!interactive&&section==='Library'&&route.view==='album')captureAlbumReturn(scrollRef.current);
-    else if(!interactive&&section==='Library'&&route.view==='artist')captureArtistReturn(scrollRef.current);
     window.dispatchEvent(new Event("musicos-navigation-start"));
+    if(!interactive&&section==='Library'){
+      if(route.view==='album')captureAlbumReturn(scrollRef.current);
+      else if(route.view==='artist')captureArtistReturn(scrollRef.current);
+      artwork??=(savedBackTheme(previousRouteKey,previousThemeKey)??playbackBackTheme())?.artwork;
+    }
+    if(artwork)setResolvedArtwork(artwork);
     captureScroll();
     dispatch({ type: "back" });
   }
@@ -723,7 +727,7 @@ export default function App() {
     setSection(next);
   }
   function openRoute(next: Route) {
-    const artwork=resolvedArtwork?.request===themeRequest?resolvedArtwork:undefined;
+    const artwork=resolvedArtwork?.request===themeRequest&&(resolvedArtwork.result||launchFallback)?resolvedArtwork:undefined;
     captureBackPage(scrollRef.current,JSON.stringify({...route,scroll:0}),swipeThemeKey(route),artwork);
     window.dispatchEvent(new Event("musicos-navigation-start"));
     if(section==='Library'&&['album','artist'].includes(next.view))captureLibraryToolbar(scrollRef.current);

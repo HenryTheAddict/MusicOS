@@ -1,5 +1,5 @@
 import {animateOwned} from './presentationMotion';
-import {useAlbumReveal,coverTransferPending} from "./albumTransitions";
+import {useAlbumReveal,pageTransitionPending} from "./albumTransitions";
 import { useLayoutEffect, useRef, type RefObject } from "react";
 
 // Keep depth geometry synchronized without animating artwork between columns.
@@ -30,11 +30,11 @@ export function useContentFade(root:RefObject<HTMLElement|null>,location:string,
  },[root,location,ready,selector,id]);
 }
 export function usePageEntrance(root:RefObject<HTMLElement|null>,location:string,ready:boolean) {
- const transfer=coverTransferPending();
+ const transition=pageTransitionPending();
  useAlbumReveal(root,location,ready);
  // Detail groups and artwork already animate independently. Fading the whole
  // retained page as well adds a large compositing layer and doubles the fade.
- useContentFade(root,location,ready&&!transfer&&!/^Library:(album|artist):/.test(location),'.page-content',/^Library:(albums|artists)(:|$)/.test(location)?'library-labels':'navigation-content',!location.startsWith('Library:'));
+ useContentFade(root,location,ready&&!transition&&!/^Library:(album|artist):/.test(location),'.page-content',/^Library:(albums|artists)(:|$)/.test(location)?'library-labels':'navigation-content',!location.startsWith('Library:'));
 }
 
 export function parallaxOffset(center:number,top:number,height:number) {

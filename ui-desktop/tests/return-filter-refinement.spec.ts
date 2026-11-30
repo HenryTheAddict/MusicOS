@@ -1,12 +1,37 @@
 import {test,expect} from '@playwright/test';
+type ReturnFrame={startTime:CSSNumberish|null;connected:boolean;opacity:number;inert:boolean};
 test('revision return shares progressive cover, fade and toolbar frames',async({page})=>{
  await page.addInitScript(()=>{const run=Element.prototype.animate;(window as any).motion=[];Element.prototype.animate=function(f,o){const a=run.call(this,f,o);(window as any).motion.push(a);return a;};});
  await page.goto('/?fixture=1');await page.getByRole('button',{name:'Albums',exact:true}).click();await page.getByRole('button',{name:'Open Teacup Parade',exact:true}).click();await expect(page.locator('.album-cover-transfer')).toHaveCount(0,{timeout:2000});
- await page.evaluate(()=>{const run=Element.prototype.animate;Element.prototype.animate=function(f,o){const a=run.call(this,f,o);a.pause();a.currentTime=80;if(this.classList.contains('library-page-exit'))(window as any).returnExit={connected:this.isConnected,opacity:Number(getComputedStyle(this).opacity),inert:this.hasAttribute('inert')};if(this.classList.contains('album-cover-transfer'))(window as any).returnCover=this.isConnected;return a;};});
+ await page.evaluate(()=>{
+  const state=window as unknown as {returnFrames:Record<string,ReturnFrame>};
+  state.returnFrames={};
+  const run=Element.prototype.animate;
+  Element.prototype.animate=function(f,o){
+   const animation=run.call(this,f,o);
+   queueMicrotask(()=>{
+    if(!/^(library-return-out|library-toolbar-return|album-cover-transfer)$/.test(animation.id))return;
+    void animation.ready.then(()=>{
+     if(animation.id in state.returnFrames)return;
+     const startTime=animation.startTime;
+     animation.pause();animation.currentTime=80;
+     state.returnFrames[animation.id]={startTime,connected:this.isConnected,opacity:Number(getComputedStyle(this).opacity),inert:this.hasAttribute('inert')};
+    },()=>{});
+   });
+   return animation;
+  };
+ });
  await page.locator('.sidebar-back').click();const exit=page.locator('.library-page-exit');
- const frame=await page.evaluate(()=>(window as any).returnExit);expect(frame.connected).toBe(true);expect(frame.opacity).toBeGreaterThan(.01);expect(frame.opacity).toBeLessThan(.99);expect(frame.inert).toBe(true);
- await expect.poll(()=>page.evaluate(()=>(window as any).returnCover)).toBe(true);
+ const capture=()=>page.evaluate(()=>(window as unknown as {returnFrames:Record<string,ReturnFrame>}).returnFrames);
+ await expect.poll(async()=>Object.keys(await capture()).sort(),{message:'Back starts the cover, outgoing page, and toolbar animations'}).toEqual(['album-cover-transfer','library-return-out','library-toolbar-return']);
+ const frames=await capture(),frame=frames['library-return-out'];expect(frame.connected).toBe(true);expect(frame.opacity).toBeGreaterThan(.01);expect(frame.opacity).toBeLessThan(.99);expect(frame.inert).toBe(true);
+ expect(frames['album-cover-transfer'].connected).toBe(true);
+ expect(frame.startTime).not.toBeNull();
+ expect(new Set(Object.values(frames).map(sample=>sample.startTime)).size).toBe(1);
  const bar=page.locator('.library-toolbar');expect(await bar.evaluate(n=>n.getAnimations().some(a=>a.id==='library-toolbar-return'))).toBe(true);
+ const timings=await page.evaluate(()=>(window as any).motion.filter((a:Animation)=>a.playState==='paused'&&/^(library-return-out|library-toolbar-return|album-cover-transfer)$/.test(a.id)).map((a:Animation)=>a.effect!.getTiming()));
+ expect(timings.map((timing:EffectTiming)=>timing.duration)).toEqual([320,320,320]);
+ expect(new Set(timings.map((timing:EffectTiming)=>timing.easing)).size).toBe(1);
  await page.evaluate(()=>{for(const a of (window as any).motion)if(a.effect?.target?.isConnected&&a.playState==='paused')a.finish();});await expect(exit).toHaveCount(0,{timeout:1000});await expect(page.locator('.album-cover-transfer')).toHaveCount(0);
 });
 test('revision filter reverses its clipped reveal, preserves nested Escape and releases exit',async({page})=>{
