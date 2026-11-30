@@ -3,7 +3,7 @@ use std::sync::{mpsc, Arc, Condvar, Mutex, RwLock, OnceLock, Weak};
 use std::thread;
 use std::time::Duration;
 
-use super::deck_playback::{DesktopPlayer as AudioPlayer, Transition};
+use super::deck_playback::{CompletedRepeat, DesktopPlayer as AudioPlayer, Transition};
 use anyhow::{Context, Result};
 use musicos_init::audio::LoopMode;
 use musicos_init::database::Db;
@@ -122,6 +122,7 @@ pub struct LocalPlaybackSnapshot {
     pub plan_revision: u64,
     pub listened: Option<f32>,
     pub repeat_iteration: u64,
+    pub completed_repeat: Option<Arc<CompletedRepeat>>,
     pub listening: super::listening::Listening,
     pub listening_applied: bool,
     pub applied_listening_revision:u64,
@@ -158,6 +159,7 @@ impl Default for LocalPlaybackSnapshot {
             plan_revision: 0,
             listened: None,
             repeat_iteration: 0,
+            completed_repeat: None,
             audio_levels: [0.; 3],
             listening:Default::default(),
             listening_applied:true,applied_listening_revision:0,requested_listening_revision:0,applied_reverb:0.,applied_reverb_depth:0.5,reverb_processed_frames:0,transition_outcome:None,failed_entries:vec![],
@@ -644,6 +646,7 @@ fn publish(
             plan_revision: player.plan_revision,
             listened: Some(player.listened()),
             repeat_iteration: player.repeat_iteration,
+            completed_repeat: player.completed_repeat.clone(),
                 audio_levels: player.audio_levels(),
             listening:player.listening.clone(),
             listening_applied:player.listening_applied(),

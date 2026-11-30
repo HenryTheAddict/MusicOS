@@ -193,6 +193,17 @@ struct Listen {
     now_sent: bool,
 }
 impl Listen {
+    fn pending_repeat<'a>(&self, s: &'a LocalPlaybackSnapshot) -> Option<&'a musicos_desktop::local::deck_playback::CompletedRepeat> {
+        s.completed_repeat.as_deref().filter(|completed| {
+            !self.sent
+                && self.id == Some(completed.track.id)
+                && self.entry == Some(completed.entry)
+                && self.repeat_iteration == completed.iteration
+                && completed.track.duration > 30
+                && completed.listened >= threshold(completed.track.duration)
+        })
+    }
+
     fn update(&mut self, s: &LocalPlaybackSnapshot, elapsed: f32, now: u64) -> bool {
         let id = s.track.as_ref().map(|t| t.id);
         let entry = s
@@ -680,6 +691,13 @@ impl Worker {
             return;
         }
         let reconnect = self.status.lastfm_reconnect;
+        if let Some(completed) = self.listen.pending_repeat(&s) {
+            if !self.queue_listen(&completed.track, self.listen.started) {
+                self.service_listen_queue();
+                return;
+            }
+            self.listen.sent = true;
+        }
         let eligible = self.listen.update(&s, elapsed, now());
         if let Some(t) = s.track.as_ref() {
             if s.is_playing && !self.listen.now_sent && !reconnect {
@@ -701,31 +719,29 @@ impl Worker {
                     self.status.lastfm = e.to_string();
                 }
             }
-            if eligible {
-                let item = Scrobble::new(
-                    t,
-                    self.listen.started,
-                    &self.credentials.as_ref().unwrap().username,
-                );
-                let mut journal = self.journal.clone();
-                if journal.queue.len() >= 500 {
-                    self.status.lastfm = "Listening queue is full. Waiting to send saved listens.".into();
-                } else {
-                    journal.queue.push(item);
-                    match journal.save(&self.directory) {
-                        Ok(()) => {
-                            self.journal = journal;
-                            self.listen.sent = true;
-                        }
-                        Err(_) => {
-                            self.status.lastfm =
-                                "Could not save listen history. Check available disk space.".into();
-                            return;
-                        }
-                    }
-                }
+            if eligible && self.queue_listen(t, self.listen.started) {
+                self.listen.sent = true;
             }
         }
+        self.service_listen_queue();
+    }
+
+    fn queue_listen(&mut self, track: &musicos_desktop::models::Track, started: u64) -> bool {
+        let mut journal = self.journal.clone();
+        if journal.queue.len() >= 500 {
+            self.status.lastfm = "Listening queue is full. Waiting to send saved listens.".into();
+            return false;
+        }
+        journal.queue.push(Scrobble::new(track, started, &self.credentials.as_ref().unwrap().username));
+        if journal.save(&self.directory).is_err() {
+            self.status.lastfm = "Could not save listen history. Check available disk space.".into();
+            return false;
+        }
+        self.journal = journal;
+        true
+    }
+
+    fn service_listen_queue(&mut self) {
         if !self.journal.queue.is_empty()
             && !self.status.lastfm_reconnect
             && self.last_retry.elapsed() >= self.retry_delay
@@ -1161,6 +1177,36 @@ mod tests {
         assert_eq!(l.started, 102);
         s.listened = Some(30.);
         assert!(l.update(&s, 1., 132));
+    }
+    #[test]
+    fn scrobbles_a_repeat_that_qualified_after_the_last_poll_only_once() {
+        use musicos_desktop::{local::deck_playback::CompletedRepeat, models::Track};
+        let track = Track { id: 1, duration: 60, ..Default::default() };
+        let mut s = LocalPlaybackSnapshot {
+            track: Some(track.clone()),
+            queue_index: Some(0),
+            queue_entry_ids: Arc::from([7]),
+            position: 59.7,
+            is_playing: true,
+            listened: Some(29.8),
+            ..Default::default()
+        };
+        let mut l = Listen::default();
+        assert!(!l.update(&s, 1., 100));
+        s.repeat_iteration = 1;
+        s.completed_repeat = Some(Arc::new(CompletedRepeat {
+            iteration: 0,
+            entry: 7,
+            track,
+            listened: 30.04,
+        }));
+        s.listened = Some(0.);
+        s.position = 29.;
+        assert!(l.pending_repeat(&s).is_some());
+        l.sent = true;
+        assert!(l.pending_repeat(&s).is_none(), "already queued");
+        assert!(!l.update(&s, 1., 101));
+        assert!(l.pending_repeat(&s).is_none(), "already processed");
     }
     #[test]
     fn paused_time_is_not_listening() {

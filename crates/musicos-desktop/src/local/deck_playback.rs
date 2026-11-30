@@ -99,6 +99,13 @@ struct Entry {
     key: u64,
     track: Track,
 }
+#[derive(Clone, Debug)]
+pub struct CompletedRepeat {
+    pub iteration: u64,
+    pub entry: u64,
+    pub track: super::super::models::Track,
+    pub listened: f32,
+}
 pub struct Status {
     pub track: Option<Track>,
     pub queue_index: Option<usize>,
@@ -150,6 +157,7 @@ pub struct DesktopPlayer {
     shuffle: bool,
     repeat: LoopMode,
     pub repeat_iteration: u64,
+    pub completed_repeat: Option<Arc<CompletedRepeat>>,
     pub pins: std::collections::BTreeSet<u64>,
     pub arranged: std::collections::BTreeSet<u64>,
     pub plan_revision: u64,
@@ -366,6 +374,7 @@ impl DesktopPlayer {
             shuffle: false,
             repeat: LoopMode::None,
             repeat_iteration: 0,
+            completed_repeat: None,
             pins: Default::default(),
             arranged: Default::default(),
             plan_revision: 0,
@@ -752,8 +761,14 @@ impl DesktopPlayer {
         let generation = self.decks[0].generation.load(Ordering::Acquire);
         self.start(index, 0., false);
         if self.decks[0].generation.load(Ordering::Acquire) != generation {
+            let entry = &self.queue[index];
+            self.completed_repeat = Some(Arc::new(CompletedRepeat {
+                iteration: self.repeat_iteration,
+                entry: entry.key,
+                track: super::library::track_from_init(entry.track.clone()),
+                listened: self.listens.remove(&entry.key).unwrap_or(0.),
+            }));
             self.repeat_iteration = self.repeat_iteration.wrapping_add(1);
-            self.listens.remove(&self.queue[index].key);
         }
     }
 
@@ -1218,6 +1233,8 @@ pub fn next_request_id()->u64{static IDS:AtomicU64=AtomicU64::new(1_000_000);IDS
      p.restart_repeated_track(0);
      assert_eq!(p.repeat_iteration, 1);
      assert_eq!(p.listened(), 0.);
+     let completed = p.completed_repeat.as_deref().unwrap();
+     assert_eq!((completed.iteration, completed.entry, completed.listened), (0, 1, 32.));
      assert_eq!(p.entry_ids(), [1, 2]);
  }
  #[test]fn dominant_presentation_and_explicit_controls_keep_incoming_identity(){let mut p=pending();p.queue[1].track.id=2;p.control.clock.mixing.store(true,Ordering::Release);p.control.clock.dominant.store(1,Ordering::Release);p.control.clock.source_frames[1].store(3*RATE as u64,Ordering::Release);p.listens.insert(2,3.);let shown=p.get_status();assert_eq!(shown.queue_index,Some(1));assert_eq!(shown.track.unwrap().id,2);assert_eq!(shown.position,3.);assert_eq!(p.listened(),3.);assert_eq!(p.current,Some(0));p.settle_audible().unwrap();assert_eq!(p.current,Some(1));assert_eq!(p.active,1);assert!(p.transition.is_none());assert_eq!(p.entry_ids(),vec![1,2]);}
