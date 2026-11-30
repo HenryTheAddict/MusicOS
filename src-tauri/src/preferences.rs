@@ -37,6 +37,7 @@ pub struct Preferences {
     pub artwork_depth:bool,
     pub show_song_durations: bool,
     pub show_now_playing_time: bool,
+    pub skip_silence: bool,
     pub sparklist_beta: bool,
     pub copy_only_non_library_drops: bool,
     pub library_filters: LibraryFilters,
@@ -66,6 +67,7 @@ impl Default for Preferences {
             artwork_depth:false,
             show_song_durations: true,
             show_now_playing_time: true,
+            skip_silence: false,
             sparklist_beta: false,
             copy_only_non_library_drops: false,
             library_filters: Default::default(),
@@ -154,6 +156,9 @@ pub fn load_from(path: &Path, legacy: Option<&Path>) -> Preferences {
             if let Some(value)=v["artwork_depth"].as_bool(){p.artwork_depth=value;}
             if let Some(value) = v["show_song_durations"].as_bool() { p.show_song_durations=value; }
             if let Some(value) = v["show_now_playing_time"].as_bool() { p.show_now_playing_time=value; }
+            if let Some(value) = v.get("skip_silence").and_then(|value| value.as_bool()) {
+                p.skip_silence = value;
+            }
             if let Some(value) = v["copy_only_non_library_drops"].as_bool() {
                 p.copy_only_non_library_drops = value;
             }
@@ -290,6 +295,17 @@ mod tests {
         assert!(!loaded.artwork_parallax&&!loaded.show_song_durations&&!loaded.show_now_playing_time&&loaded.sparklist_beta);
         std::fs::write(&path,r#"{"show_song_durations":"bad","sparklist_beta":"true"}"#).unwrap();
         let loaded=load_from(&path,None);assert!(loaded.show_song_durations&&!loaded.sparklist_beta);
+    }
+    #[test]
+    fn skip_silence_is_opt_in_and_persists() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("prefs.json");
+        std::fs::write(&path, r#"{"display_name":"Listener"}"#).unwrap();
+        let mut preferences = load_from(&path, None);
+        assert!(!preferences.skip_silence);
+        preferences.skip_silence = true;
+        atomic_write_json(&path, &preferences).unwrap();
+        assert!(load_from(&path, None).skip_silence);
     }
     #[test]fn theme_migration_preserves_light_artwork_and_new_defaults_follow_system(){let tmp=tempfile::tempdir().unwrap();let path=tmp.path().join("prefs.json");assert_eq!(load_from(&path,None).appearance.mode,"system");std::fs::write(&path,r#"{"coverflow_colors":true}"#).unwrap();let migrated=load_from(&path,None);assert_eq!(migrated.appearance.mode,"light");assert_eq!(migrated.appearance.source,"artwork");let custom=Preferences{appearance:Appearance{mode:"dark".into(),source:"custom".into(),accent:"#ff6688".into(),saturation:125,tint:8},..migrated};atomic_write_json(&path,&custom).unwrap();assert_eq!(load_from(&path,None).appearance,custom.appearance);}
     #[test]

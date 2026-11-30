@@ -44,12 +44,48 @@ struct Load {
     start: f32,
     transpose: f32,
     generation: u64,
+    skip_silence: bool,
 }
 struct Deck {
     load: mpsc::Sender<Load>,
     parameters: Arc<Mutex<(f32,f32,u64)>>,
     generation: Arc<AtomicU64>,
     worker: Option<thread::JoinHandle<()>>,
+    skip_silence: bool,
+}
+
+const SILENCE_PEAK: f32 = 0.001;
+const MIN_SILENCE_FRAMES: f64 = 6. * RATE as f64;
+
+#[derive(Default)]
+struct SilenceFilter {
+    pending: Vec<Frame>,
+    skipped_tail: Option<Frame>,
+}
+
+impl SilenceFilter {
+    fn push(&mut self, frame: Frame, step: f64, mut emit: impl FnMut(Frame) -> bool) -> bool {
+        if frame.samples.iter().all(|sample| sample.abs() <= SILENCE_PEAK) {
+            if self.skipped_tail.is_some()
+                || self.pending.first().is_some_and(|first| {
+                    frame.source_frame - first.source_frame + step >= MIN_SILENCE_FRAMES
+                })
+            {
+                self.pending.clear();
+                self.skipped_tail = Some(frame);
+            } else {
+                self.pending.push(frame);
+            }
+            return true;
+        }
+        self.skipped_tail = None;
+        self.pending.drain(..).all(&mut emit) && emit(frame)
+    }
+
+    fn finish(self, mut emit: impl FnMut(Frame) -> bool) -> bool {
+        // Keep a terminal source-clock position even when the entire track is silent.
+        self.pending.into_iter().chain(self.skipped_tail).all(&mut emit)
+    }
 }
 
 fn deck_frames(decoder: decoded_audio::DecodedAudio) -> impl Iterator<Item = [f32; 2]> {
@@ -107,6 +143,7 @@ pub struct DesktopPlayer {
     pub listening: super::listening::Listening,
     pub listening_revision:u64,
     dj_mode:bool,
+    skip_silence: bool,
     shuffle: bool,
     repeat: LoopMode,
     pub pins: std::collections::BTreeSet<u64>,
@@ -161,6 +198,32 @@ impl DesktopPlayer {
                             let mut dry_at=0;
                             let mut wet=if processing {1_f32}else{0_f32};
                             let mut latency=delay;
+                            let mut silence = load.skip_silence.then(SilenceFilter::default);
+                            let mut emit = |mut frame| -> bool {
+                                loop {
+                                    if token.load(Ordering::Acquire) != load.generation {
+                                        return false;
+                                    }
+                                    match producer.push(frame) {
+                                        Ok(()) => return true,
+                                        Err(e) => {
+                                            frame = match e {
+                                                rtrb::PushError::Full(value) => value,
+                                            };
+                                            if decoding_for_output.load(Ordering::Acquire) {
+                                                let audible = clock.active.load(Ordering::Acquire) == index as u64
+                                                    || clock.mixing.load(Ordering::Acquire);
+                                                // Both waits fit inside the deck's buffered audio.
+                                                let wait = if audible { 6 } else { 24 };
+                                                thread::park_timeout(Duration::from_millis(wait));
+                                            } else {
+                                                // Resume or a new generation unparks this decoder.
+                                                thread::park_timeout(Duration::from_millis(750));
+                                            }
+                                        }
+                                    }
+                                }
+                            };
                             let mut push = |samples: &[f32], rate:f32, revision:u64| -> bool {
                                 for pair in samples.chunks_exact(2) {
                                     if latency > 0 {
@@ -174,30 +237,11 @@ impl DesktopPlayer {
                                         listening_revision:revision,
                                     };
                                     position += rate as f64;
-                                    let mut frame = frame;
-                                    loop {
-                                        if token.load(Ordering::Acquire) != load.generation {
-                                            return false;
-                                        }
-                                        match producer.push(frame) {
-                                            Ok(()) => break,
-                                            Err(e) => {
-                                                frame = match e {
-                                                    rtrb::PushError::Full(value) => value,
-                                                };
-                                                if decoding_for_output.load(Ordering::Acquire) {
-                                                    let audible = clock.active.load(Ordering::Acquire) == index as u64
-                                                        || clock.mixing.load(Ordering::Acquire);
-                                                    // Both waits fit inside the deck's buffered audio.
-                                                    let wait = if audible { 6 } else { 24 };
-                                                    thread::park_timeout(Duration::from_millis(wait));
-                                                } else {
-                                                    // Resume or a new generation unparks this decoder.
-                                                    thread::park_timeout(Duration::from_millis(750));
-                                                }
-                                            }
-                                        }
-                                    }
+                                    let sent = match &mut silence {
+                                        Some(filter) => filter.push(frame, rate as f64, &mut emit),
+                                        None => emit(frame),
+                                    };
+                                    if !sent { return false; }
                                 }
                                 true
                             };
@@ -244,6 +288,9 @@ impl DesktopPlayer {
                             let mut output=vec![0.;delay*2];
                             if processing {stretch.flush(&mut output);}else{for i in 0..delay {output[i*2..i*2+2].copy_from_slice(&dry[(dry_at+i)%dry.len()]);}}
                             if !push(&output,tempo,worker_parameters.lock().unwrap_or_else(|e|e.into_inner()).2){return Ok(());}
+                            if let Some(filter) = silence {
+                                if !filter.finish(&mut emit) { return Ok(()); }
+                            }
                             clock.finished[index].store(load.generation, Ordering::Release);
                             Ok(())
                         })();
@@ -262,6 +309,7 @@ impl DesktopPlayer {
                 parameters,
                 generation,
                 worker: Some(worker),
+                skip_silence: false,
             });
         }
         let output = super::audio_output::AudioOutput::new(mixer);
@@ -294,6 +342,7 @@ impl DesktopPlayer {
             listening: Default::default(),
             listening_revision:0,
             dj_mode:false,
+            skip_silence: false,
             shuffle: false,
             repeat: LoopMode::None,
             pins: Default::default(),
@@ -368,7 +417,9 @@ impl DesktopPlayer {
         self.control.clock.ready[deck].store(false,Ordering::Release);
         *self.decks[deck].parameters.lock().unwrap_or_else(|e|e.into_inner())=(tempo*self.listening.speed,self.listening.transpose(),self.rate_revision);
         self.output.service_parked();
-        self.decks[deck].load.send(Load{entry_key:key,path:track.path,start,transpose:self.listening.transpose(),generation}).context("Audio decoder stopped")?;
+        let skip_silence = key != 0 && self.should_skip_silence();
+        self.decks[deck].load.send(Load{entry_key:key,path:track.path,start,transpose:self.listening.transpose(),generation,skip_silence}).context("Audio decoder stopped")?;
+        self.decks[deck].skip_silence = skip_silence;
         if let Some(worker)=&self.decks[deck].worker { worker.thread().unpark(); }
         Ok(())
     }
@@ -622,6 +673,19 @@ impl DesktopPlayer {
             }
         }
         if let Some(index)=self.current {let generation=self.decks[self.active].generation.load(Ordering::Acquire);if generation>0&&self.control.clock.failed[self.active].load(Ordering::Acquire)==generation {self.failed_entries.insert(self.queue[index].key);if self.repeat==LoopMode::One{self.pause();}}}
+        if let Some(index) = self.current {
+            let deck = &self.decks[self.active];
+            if deck.skip_silence != self.should_skip_silence()
+                && !mixing
+                && self.control.commands.slots() >= 4
+                && self.control.clock.generations[self.active].load(Ordering::Acquire)
+                    == deck.generation.load(Ordering::Acquire)
+                && !self.failed_entries.contains(&self.queue[index].key)
+            {
+                self.start(index, self.get_position(), self.paused);
+                return;
+            }
+        }
         if self.paused {
             return;
         }
@@ -752,6 +816,12 @@ impl DesktopPlayer {
         }
     }
     pub fn set_dj_mode(&mut self,enabled:bool){self.dj_mode=enabled;self.cancel_reason("DJmode changed");}
+    pub fn set_skip_silence(&mut self, enabled: bool) {
+        self.skip_silence = enabled;
+    }
+    fn should_skip_silence(&self) -> bool {
+        self.skip_silence && !self.dj_mode
+    }
     pub fn set_listening(&mut self,value:super::listening::Listening)->Result<()> {
         let value=value.normalize();let revision=self.listening_revision.wrapping_add(1);
         self.control.commands.push(Command::Equalizer(value.coefficients(),revision)).map_err(|_|anyhow::anyhow!("Audio controls are busy; retry"))?;
@@ -977,6 +1047,50 @@ fn smooth_parameter(current:f32,target:f32)->f32 {if (target-current).abs()<0.00
 mod deck_decode_tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn long_intro_middle_and_outro_are_skipped_at_source_speed() {
+        let mut filter = SilenceFilter::default();
+        let mut positions = Vec::new();
+        let mut emit = |frame: Frame| {
+            positions.push(frame.source_frame);
+            true
+        };
+        let step = 2.;
+        let gap = (MIN_SILENCE_FRAMES / step) as usize;
+        for index in 0..(3 * gap + 2) {
+            let samples = if index == gap || index == 2 * gap + 1 {
+                [0., 0.2]
+            } else {
+                [0.0005, -0.0005]
+            };
+            let frame = Frame { samples, source_frame: index as f64 * step, ..Frame::default() };
+            assert!(filter.push(frame, step, &mut emit));
+        }
+        assert!(filter.finish(&mut emit));
+        assert_eq!(positions, [MIN_SILENCE_FRAMES, 2. * MIN_SILENCE_FRAMES + step, 3. * MIN_SILENCE_FRAMES + step]);
+    }
+
+    #[test]
+    fn a_gap_just_short_of_six_seconds_is_not_trimmed() {
+        let mut filter = SilenceFilter::default();
+        let mut count = 0;
+        let mut emit = |frame: Frame| {
+            assert_eq!(frame.source_frame, count as f64);
+            count += 1;
+            true
+        };
+        for index in 0..MIN_SILENCE_FRAMES as usize {
+            let frame = Frame {
+                samples: if index == 0 { [0.002, 0.] } else { [0., 0.] },
+                source_frame: index as f64,
+                ..Frame::default()
+            };
+            assert!(filter.push(frame, 1., &mut emit));
+        }
+        assert!(filter.finish(&mut emit));
+        assert_eq!(count as f64, MIN_SILENCE_FRAMES);
+    }
 
     #[test]
     fn decoded_audio_keeps_a_late_cue_on_the_deck_clock() {

@@ -29,6 +29,7 @@ pub enum LocalPlaybackCommand {
     SeekRelative(f32),
     SetVolume(f32),
     SetListening(super::listening::Listening),
+    SetSkipSilence(bool),
     SetDjMode(bool),
     PlanTransition(Transition),
     ArrangeUpcoming { ids: Vec<u64>, revision: u64 },
@@ -544,6 +545,7 @@ fn apply_command(db: &Db, player: &mut AudioPlayer, command: LocalPlaybackComman
         }
         LocalPlaybackCommand::SetVolume(value) => player.set_volume(value),
         LocalPlaybackCommand::SetListening(value) => player.set_listening(value)?,
+        LocalPlaybackCommand::SetSkipSilence(enabled) => player.set_skip_silence(enabled),
         LocalPlaybackCommand::SetDjMode(enabled) => {
             player.set_dj_mode(enabled);
             if enabled {

@@ -121,6 +121,9 @@ impl AppState {
         let runtime = RuntimeManager::new(&config);
         let prefs = preferences::load();
         playback.send(LocalPlaybackCommand::SetDjMode(prefs.dj_config.enabled))?;
+        if prefs.skip_silence {
+            playback.send(LocalPlaybackCommand::SetSkipSilence(true))?;
+        }
         let preference_error = if !preferences::path().exists() {
             preferences::save(&prefs)
                 .err()
@@ -705,6 +708,11 @@ fn save_preferences(state: State<AppState>, preferences: Preferences) -> ApiResu
     };
     if previous.sparklist_beta && !normalized.sparklist_beta {let _=state.analysis.control("cancel");crate::spark_install::cancel();}
     let snapshot=state.playback.lock().unwrap_or_else(|e|e.into_inner()).snapshot();
+    if previous.skip_silence != normalized.skip_silence {
+        state.playback.lock().unwrap_or_else(|e|e.into_inner())
+            .send(LocalPlaybackCommand::SetSkipSilence(normalized.skip_silence))
+            .map_err(AppError::from)?;
+    }
     let track=snapshot.track.as_ref().map(|t|t.id);
     let listening=normalized.listening_for(track);
     // A preview or crossfade owns the shared effects; the playback watcher applies the saved settings once it ends.

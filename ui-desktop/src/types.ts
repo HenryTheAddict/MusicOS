@@ -91,6 +91,7 @@ export interface Preferences {
   artwork_parallax?:boolean;
   artwork_depth?:boolean;
   show_song_durations?:boolean;
+  skip_silence?: boolean;
   show_now_playing_time?:boolean;
   sparklist_beta?:boolean;
   audio_presentation?: "sidebar" | "floating";
