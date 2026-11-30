@@ -753,7 +753,9 @@ export default function App() {
     openRoute({ view: "artist", id: a.id, search: "", scroll: 0 });
   }
   function findTrackArtist(track:Track,name?:string){
-    return library.artists.find(a=>a.track_ids.includes(track.id)&&(!name||a.name===name||a.credited_names?.includes(name)));
+    const candidates=library.artists.filter(a=>a.track_ids.includes(track.id));
+    const credit=name??trackCredits(track)[0];
+    return candidates.find(a=>a.name===credit||a.credited_names?.includes(credit))??(name?undefined:candidates[0]);
   }
   function artistFor(track: Track, name?:string) {
     const a = findTrackArtist(track,name);

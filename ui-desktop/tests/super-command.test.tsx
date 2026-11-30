@@ -35,9 +35,12 @@ test('slash mode lists commands and aliases, supports arrows, and never runs an 
  const unavailable=view.getByRole('option',{name:/\/addtolastplaylist.*\/addtolp.*Add a song to a playlist first/});
  expect(unavailable).toHaveAttribute('aria-disabled','true');
  await user.click(unavailable);
- await user.click(field);
+ expect(field).toHaveFocus();
  await user.keyboard('{Enter}');
  expect(add).not.toHaveBeenCalled();
+ await user.keyboard('{ArrowDown}{Enter}');
+ expect(artist).toHaveBeenCalledOnce();
+ artist.mockClear();
  await user.type(field,'goto');
  await user.keyboard('{ArrowDown}{Enter}');
  expect(album).toHaveBeenCalledOnce();

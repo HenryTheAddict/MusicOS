@@ -26,7 +26,7 @@ test("SuperCommand searches, creates playlists and supports Escape",async({page}
   await expect(page.getByRole('dialog',{name:'Create playlist',exact:true})).toBeVisible();
 });
 test('SuperCommand runs slash actions against the current song and last playlist',async({page})=>{
-  await start(page);
+  await start(page,'&slashFeatured=1');
   const dialog=page.getByRole('dialog',{name:'SuperCommand'});
   async function search(value:string){
     await page.keyboard.press('ControlOrMeta+k');

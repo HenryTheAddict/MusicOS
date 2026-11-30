@@ -276,6 +276,10 @@ impl Db {
                 FOREIGN KEY (playlist_id) REFERENCES playlists (id) ON DELETE CASCADE,
                 FOREIGN KEY (track_id) REFERENCES tracks (id) ON DELETE CASCADE
             );
+            CREATE TABLE IF NOT EXISTS desktop_playlist_last_add_v1 (
+                playlist_id INTEGER PRIMARY KEY REFERENCES playlists(id) ON DELETE CASCADE,
+                add_order INTEGER NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS pins (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 pin_type TEXT NOT NULL,
@@ -2046,18 +2050,7 @@ impl Db {
     }
 
     pub fn add_track_to_playlist(&self, playlist_id: i64, track_id: i64) -> Result<()> {
-        let next_position: i64 = self.conn.query_row(
-            "SELECT COALESCE(MAX(position), -1) + 1 FROM playlist_tracks WHERE playlist_id = ?1",
-            params![playlist_id],
-            |row| row.get(0),
-        )?;
-        let changed = self.conn.execute(
-            "INSERT OR IGNORE INTO playlist_tracks (playlist_id, track_id, position) VALUES (?1, ?2, ?3)",
-            params![playlist_id, track_id, next_position],
-        )?;
-        if changed > 0 {
-            self.bump_playlist_revision(playlist_id)?;
-        }
+        self.add_tracks_to_playlist(playlist_id, &[track_id])?;
         Ok(())
     }
 
@@ -2065,7 +2058,10 @@ impl Db {
         if track_ids.is_empty() {
             return Ok(0);
         }
-        self.begin_transaction()?;
+        let owns_transaction = self.conn.is_autocommit();
+        if owns_transaction {
+            self.begin_transaction()?;
+        }
         let result = (|| {
             let mut next_position: i64 = self.conn.query_row(
                 "SELECT COALESCE(MAX(position), -1) + 1 FROM playlist_tracks WHERE playlist_id = ?1",
@@ -2085,9 +2081,18 @@ impl Db {
             }
             if added > 0 {
                 self.bump_playlist_revision(playlist_id)?;
+                self.conn.execute(
+                    "INSERT INTO desktop_playlist_last_add_v1 (playlist_id, add_order)
+                     VALUES (?1, (SELECT COALESCE(MAX(add_order), 0) + 1 FROM desktop_playlist_last_add_v1))
+                     ON CONFLICT(playlist_id) DO UPDATE SET add_order = excluded.add_order",
+                    [playlist_id],
+                )?;
             }
             Ok(added)
         })();
+        if !owns_transaction {
+            return result;
+        }
         match result {
             Ok(added) => {
                 self.commit_transaction()?;
@@ -2098,6 +2103,14 @@ impl Db {
                 Err(error)
             }
         }
+    }
+
+    pub fn playlist_last_add_order(&self, playlist_id: i64) -> Result<Option<i64>> {
+        Ok(self.conn.query_row(
+            "SELECT add_order FROM desktop_playlist_last_add_v1 WHERE playlist_id = ?1",
+            [playlist_id],
+            |row| row.get(0),
+        ).optional()?)
     }
 
     pub fn playlist_track_count(&self, playlist_id: i64) -> Result<i64> {
@@ -2592,6 +2605,9 @@ mod tests {
                 .unwrap(),
             3
         );
+        assert_eq!(db.playlist_last_add_order(playlist).unwrap(), Some(1));
+        assert_eq!(db.add_tracks_to_playlist(playlist, &[second]).unwrap(), 0);
+        assert_eq!(db.playlist_last_add_order(playlist).unwrap(), Some(1));
 
         let tracks = db.get_playlist_tracks(playlist).unwrap();
         assert_eq!(
@@ -2601,6 +2617,7 @@ mod tests {
 
         db.reorder_playlist_tracks(playlist, &[third, first, second])
             .unwrap();
+        assert_eq!(db.playlist_last_add_order(playlist).unwrap(), Some(1));
         let tracks = db.get_playlist_tracks(playlist).unwrap();
         assert_eq!(
             tracks.iter().map(|track| track.id).collect::<Vec<_>>(),

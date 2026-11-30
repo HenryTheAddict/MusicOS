@@ -127,6 +127,12 @@ if (new URLSearchParams(location.search).has('contributors')) {
  const album=albums.find(a=>a.title==='Teacup Parade')!;
  for(let i=0;i<17;i++)artists.push({id:`local/artist/guest-${i}`,name:i===0?'A contributor with a particularly long name':`Guest artist ${i+1}`,portrait:i%2?fixtureAssets['assets/artists/moonspindle.png']:null,album_ids:[album.id],track_ids:[album.track_ids[i%album.track_ids.length]]});
 }
+if(new URLSearchParams(location.search).has('slashFeatured')){
+ const album=albums.find(a=>a.title==='Clockwork Confetti')!;
+ const track=tracks.find(t=>t.id===album.track_ids[0])!;
+ track.artist+=' feat. Guest musician';
+ artists.unshift({id:'local/artist/slash-guest',name:'Guest musician',portrait:null,album_ids:[album.id],track_ids:[track.id]});
+}
 if(new URLSearchParams(location.search).has("consistency")){albums[0].release_type="single";albums[0].release_type_source="file_tag";tracks[1].cover_art_path=albums[1].cover;}
 const library: Library = {
   tracks,
