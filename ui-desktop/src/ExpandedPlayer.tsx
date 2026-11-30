@@ -73,6 +73,7 @@ export default function ExpandedPlayer({background="flowing",layout="compact",on
  const playbackKeyDown=(event:ReactKeyboardEvent<HTMLDialogElement>)=>{
   if(event.code!=='Space'||event.defaultPrevented||event.metaKey||event.ctrlKey||event.altKey)return;
   const target=event.target as Element;
+  if(target.closest('.lyrics-pane[data-variant=full] .lyric-line')&&document.documentElement.dataset.inputModality!=='pointer')return;
   const surface=target.closest('dialog,[role=dialog],[role=alertdialog],[popover]');
   if(surface&&surface!==event.currentTarget)return;
   if(target.closest('input,textarea,select,[role=menu],[data-native-space]'))return;

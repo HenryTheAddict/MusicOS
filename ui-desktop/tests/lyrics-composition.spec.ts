@@ -95,6 +95,26 @@ test('arrow keys reach upcoming lyric cues and Enter and Space seek with one cue
  await expect(lyrics).toHaveAttribute('data-following','true');
 });
 
+test('Space toggles playback without seeking after clicking a timed lyric cue',async({page})=>{
+ await page.goto('/?fixture=1&lyrics=1');
+ await page.getByRole('button',{name:'Open lyrics',exact:true}).click();
+ const player=page.getByRole('dialog',{name:'Music player'});
+ const lyrics=player.getByRole('region',{name:'Lyrics',exact:true});
+ const cue=lyrics.getByRole('button',{name:/Let the evening unfold/});
+ const playPause=player.locator('.expanded-primary-play button');
+ const playbackActions=()=>page.evaluate(()=>(window as any).__musicosCalls.filter((call:any)=>call.command==='playback').map((call:any)=>call.args.action.type));
+ await expect(playPause).toHaveAttribute('aria-label','Play');
+ await cue.click();
+ await expect(cue).toBeFocused();
+ await expect(cue).toHaveAttribute('aria-current','true');
+ const before=await playbackActions();
+ expect(before.at(-1)).toBe('seek');
+
+ await page.keyboard.press('Space');
+ await expect(playPause).toHaveAttribute('aria-label','Pause');
+ expect((await playbackActions()).slice(before.length)).toEqual(['toggle']);
+});
+
 test('outward arrow keys keep the first and last cues in place while following',async({page})=>{
  await page.setViewportSize({width:480,height:480});
  await page.emulateMedia({reducedMotion:'reduce'});
