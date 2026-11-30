@@ -36,6 +36,20 @@ test('album playback actions share the More button footprint and work from the k
  await expect.poll(()=>page.evaluate(()=>(window as any).__musicosCalls.filter((c:any)=>c.command==='playback').at(-1)?.args.action)).toMatchObject({type:'play',shuffle:false});
 });
 
+test.describe('album playback touch targets',()=>{
+ test.use({hasTouch:true});
+ test('Play, Shuffle and More remain at least 44px square',async({page})=>{
+  await page.goto('/?fixture=1');
+  await page.getByRole('button',{name:'Open Bubblewrap Lagoon',exact:true}).click();
+  const actions=page.locator('.album-footer .collection-actions');
+  for(const name of ['Play collection','Shuffle collection','More actions']){
+   const {width,height}=(await actions.getByRole('button',{name,exact:true}).boundingBox())!;
+   expect(width).toBeGreaterThanOrEqual(44);
+   expect(height).toBeGreaterThanOrEqual(44);
+  }
+ });
+});
+
 test('guest-heavy album headers remain compact and reveal clickable artist names',async({page})=>{
  test.setTimeout(60000);
  for(const width of [720,1280])for(const scale of [80,100,125,150]){

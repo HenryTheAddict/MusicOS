@@ -30,7 +30,7 @@ body:has(.app-shell[data-adaptive=true]) .section-dropdown{background:var(--cont
 .app-shell .collection-actions.collection-actions-compact>button:active:not(:disabled){transform:none;scale:.98;}
 .app-shell .collection-actions.collection-actions-compact>button>.icon{width:1.2rem;height:1.2rem;--icon-fill:var(--ink);--icon-stroke:var(--ink);pointer-events:none;}
 .collection-actions-compact>.collection-play>.icon{--transport-top:var(--collection-transport-top,var(--ink));--transport-bottom:var(--collection-transport-bottom,color-mix(in srgb,var(--ink) 80%,var(--accent)));}
-@media(pointer:coarse){.app-shell .collection-actions.collection-actions-compact>button{--collection-action-size:max(2rem,44px);}}
+@media(any-pointer:coarse){.app-shell .collection-actions.collection-actions-compact>button{--collection-action-size:max(2rem,44px);}}
 @media(prefers-reduced-motion:reduce){.app-shell .collection-actions.collection-actions-compact>button{transition:none;}.app-shell .collection-actions.collection-actions-compact>button:active:not(:disabled){scale:1;}}
 /* Column labels and navigation are reading controls, including in Dark mode. */
 .app-shell :is(.track-head,.track-heading){color:var(--secondary-ink,var(--ink));opacity:1;}
