@@ -4,6 +4,7 @@ import {defaultVisualizer} from './visualizer';
 import Credits from './SoftwareCredits';
 import {defaultFeedback} from './haptics';
 import {product} from './product';
+import {Wordmark} from './Wordmark';
 import MiniPresetPicker from './MiniPresetPicker';
 import {personalName} from './personalName';
 import {KeepView} from './ViewScope';
@@ -55,7 +56,7 @@ export default function Settings({onSetup,preferences,onChange,error,cover,palet
   useEffect(()=>{const open=(event:Event)=>{const next=(event as CustomEvent).detail;if(tabs.includes(next))select(next);};window.addEventListener('musicos-settings-tab',open);return()=>window.removeEventListener('musicos-settings-tab',open);},[]);
   function editName(value:string){setName(value);setNameError("");onChange({...preferences,display_name:value.trim()});}
   return <section className="settings" data-library-view={tab==='Library'?libraryView:undefined}>
-    <header className="page-heading"><span className="settings-wordmark">{product.name}</span><h1>Settings</h1><button className="lyric-settings-back" onClick={()=>{select('Library');onLibraryView('sources');}}><Icon name="Back"/>Library settings</button></header>
+    <header className="page-heading"><span className="settings-wordmark"><Wordmark/></span><h1>Settings</h1><button className="lyric-settings-back" onClick={()=>{select('Library');onLibraryView('sources');}}><Icon name="Back"/>Library settings</button></header>
     <div className="settings-layout"><div className="settings-tabs" role="tablist" aria-orientation="vertical" aria-label="Settings categories" ref={list}>
       {tabs.map(t=><button key={t} role="tab" id={`settings-tab-${t}`} aria-controls={`settings-panel-${t}`} aria-selected={tab===t} tabIndex={tab===t?0:-1} onClick={()=>select(t)} onKeyDown={keyboard}><Icon name={categoryInfo[t].icon}/><span>{t}</span><span className="settings-chevron" aria-hidden="true">›</span></button>)}
     </div>
@@ -76,7 +77,7 @@ export default function Settings({onSetup,preferences,onChange,error,cover,palet
       <KeepView active={tab==="General"}><div className="bento general-bento"><article className="settings-tile"><Icon name="Artist"/><h2>Your name</h2><p>Optional. Leave it blank to use “Your library”.</p><label className="field-label" htmlFor="display-name">Name</label><input id="display-name" className="name-input" value={name} maxLength={48} onChange={e=>editName(e.target.value)} onBlur={()=>{if(!name.trim()){setName(preferences.display_name);setNameError("");}}} aria-invalid={!!nameError}/><small className="name-preview">{personalName(name.trim()||preferences.display_name)}</small>{nameError&&<p role="alert" className="inline-error">{nameError}</p>}</article>
         <SoftwareUpdates audioPlaying={playback.is_playing || !!playback.dj_transition?.active || !!playback.audition}/>
         {/Mac/.test(navigator.platform)&&<article className="settings-tile trackpad-feedback"><h2>Trackpad feedback</h2><p>Subtle taps on supported Force Touch trackpads.</p>{([['enabled','Trackpad feedback'],['beat_hover','Beat while hovering over hearts'],['interactions','Interaction feedback']] as const).map(([key,label])=><ThemedSwitch key={key} label={label} checked={(preferences.trackpad_feedback??defaultFeedback)[key]} disabled={key!=='enabled'&&!(preferences.trackpad_feedback??defaultFeedback).enabled} onChange={checked=>onChange({...preferences,trackpad_feedback:{...(preferences.trackpad_feedback??defaultFeedback),[key]:checked}})}/>)}</article>}
-        <ControllerSettings value={preferences.controller} onChange={controller=>onChange({...preferences,controller})}/><article className="settings-tile about-musicos"><Icon name="Album"/><h2>{product.name}</h2><small>Desktop beta · {product.version}<br/>Typography: Figtree, SIL Open Font License.</small><Credits/>{onSetup&&<button className="soft-action welcome-setup-action" onClick={onSetup}><Icon name="Home"/>Open welcome setup</button>}</article></div></KeepView>
+        <ControllerSettings value={preferences.controller} onChange={controller=>onChange({...preferences,controller})}/><article className="settings-tile about-musicos"><Icon name="Album"/><h2><Wordmark/></h2><small>Desktop beta · {product.version}<br/>Typography: Figtree, SIL Open Font License.</small><Credits/>{onSetup&&<button className="soft-action welcome-setup-action" onClick={onSetup}><Icon name="Home"/>Open welcome setup</button>}</article></div></KeepView>
     </div>
     </div>
     {error&&<p className="inline-error" role="alert">{error}</p>}

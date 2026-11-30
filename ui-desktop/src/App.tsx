@@ -13,6 +13,7 @@ import type {MetadataEntry} from './MetadataWorkspace';
 import {captureBackPage,savedBackTheme,useBackSwipe,type BackArtwork,type BackTheme} from './useBackSwipe';
 import Onboarding from './Onboarding';
 import {product} from './product';
+import {Wordmark} from './Wordmark';
 import {dropImportSource} from './importDestination';
 import {usePlayfulControls} from './playfulControls';
 import {useShellLayout} from './useShellLayout';
@@ -1211,7 +1212,7 @@ export default function App() {
       <header className="app-header" onMouseDown={e=>dragWindow(e,setError)}>
         <div
           className="window-drag-region"
-        ><div className="header-brand"><Icon name="Album"/><span>{product.name}</span></div></div>
+        ><div className="header-brand"><Icon name="Album"/><Wordmark/></div></div>
         <div className="section-control">
         <Menu
           label="Choose section"
