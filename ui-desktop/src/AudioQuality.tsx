@@ -1,11 +1,11 @@
-import {useEffect,useId,useLayoutEffect,useRef,useState} from 'react';
+import {useEffect,useId,useLayoutEffect,useRef,useState,type RefObject} from 'react';
 import {call,errorText} from './bridge';
 import {Icon} from './components';
 import type {Track} from './types';
 type Specs=Awaited<ReturnType<typeof getSpecs>>;
 const requests=new Map<string,ReturnType<typeof getSpecs>>();
 function getSpecs(trackId:number){return call('audio_specs',{trackId});}
-export default function AudioQuality({tracks,compact=false}:{tracks:Track[];compact?:boolean}){
+export default function AudioQuality({tracks,compact=false,tooltipBoundary}:{tracks:Track[];compact?:boolean;tooltipBoundary?:RefObject<HTMLElement|null>}){
  const unique=useId().replace(/:/g,'');
  const tooltipId=`audio-specs-${compact?'player':'album'}-${unique}`;
  const [specs,setSpecs]=useState<Specs|null>(null),[error,setError]=useState(''),[loading,setLoading]=useState(false);
@@ -20,9 +20,10 @@ export default function AudioQuality({tracks,compact=false}:{tracks:Track[];comp
   const showFrame=requestAnimationFrame(()=>{if(panel.isConnected){panel.showPopover();position();}});
   const position=()=>{
    const rect=button.getBoundingClientRect(),bounds=panel.getBoundingClientRect();
+   const boundary=tooltipBoundary?.current?.getBoundingClientRect()??rect;
    const gap=6,edge=8;
-   const below=rect.bottom+gap;
-   const top=below+bounds.height<=window.innerHeight-edge?below:rect.top-gap-bounds.height;
+   const below=boundary.bottom+gap;
+   const top=below+bounds.height<=window.innerHeight-edge?below:boundary.top-gap-bounds.height;
    panel.style.left=`${Math.max(edge,Math.min(rect.right-bounds.width,window.innerWidth-bounds.width-edge))}px`;
    panel.style.top=`${Math.max(edge,Math.min(top,window.innerHeight-bounds.height-edge))}px`;
   };
@@ -31,7 +32,7 @@ export default function AudioQuality({tracks,compact=false}:{tracks:Track[];comp
   const outside=(event:PointerEvent)=>{if(!button.contains(event.target as Node))close();};
   position();window.addEventListener('resize',position);window.addEventListener('scroll',position,true);window.addEventListener('keydown',dismiss);window.addEventListener('pointerdown',outside,true);window.addEventListener('blur',close);
   return()=>{cancelAnimationFrame(showFrame);window.removeEventListener('resize',position);window.removeEventListener('scroll',position,true);window.removeEventListener('keydown',dismiss);window.removeEventListener('pointerdown',outside,true);window.removeEventListener('blur',close);panel.hidePopover();};
- },[open,specs,error,loading]);
+ },[open,specs,error,loading,tooltipBoundary]);
  const track=tracks[0];
  const signature=track?`${track.id}:${track.path}:${JSON.stringify(track.audio_quality)}`:'';
  const currentSignature=useRef(signature);currentSignature.current=signature;

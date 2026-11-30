@@ -1282,7 +1282,7 @@ export default function App() {
           </div>
           <div className="mini-controls">
             <PlayerViewCycle value={queueOpen?queueView:'playing'} onChange={next=>{if(compact){openPlayer(next);}else{if(next!=='playing')setQueueView(next);setQueueOpen(next!=='playing');}}}/>
-            <AudioQuality key={player.track?.id??'empty'} tracks={player.track?[player.track]:[]} compact/>
+            <AudioQuality key={player.track?.id??'empty'} tracks={player.track?[player.track]:[]} compact tooltipBoundary={compact?undefined:barMotion}/>
             <IconButton
               name={player.shuffle ? "ShuffleON" : "ShuffleOFF"}
               label="Shuffle"

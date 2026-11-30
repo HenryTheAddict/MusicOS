@@ -29,6 +29,14 @@ test('header reserves fixed icon targets and gives remaining width to the player
   const r=await page.evaluate(()=>{const rect=(s:string)=>{const r=document.querySelector(s)!.getBoundingClientRect();return {x:r.x,right:r.right,y:r.y,bottom:r.bottom,width:r.width,height:r.height};};return {actions:rect('.section-actions-trigger'),label:rect('.section-name'),section:rect('.section-control'),player:rect('.now-playing'),layout:document.querySelector('.adaptive-shell')!.getAttribute('data-layout'),overflow:document.documentElement.scrollWidth-innerWidth};});
   expect(r.actions.width).toBeGreaterThanOrEqual(44);expect(r.actions.height).toBeGreaterThanOrEqual(44);expect(r.actions.right).toBeLessThanOrEqual(r.label.x+1);expect(r.overflow).toBeLessThan(2);
   if(r.layout==='wide'){expect(r.player.x-r.section.right).toBeLessThanOrEqual(8*scale/100+1);expect(r.player.width).toBeGreaterThan(width-460*scale/100);}
+  if(width===720&&scale===150){
+   await page.evaluate(()=>document.fonts.ready);
+   const gap=await page.getByRole('button',{name:'Choose section',exact:true}).evaluate(el=>{
+    const text=document.createRange();text.selectNodeContents(el.querySelector('.section-name')!);
+    return el.querySelector('.chevron')!.getBoundingClientRect().left-text.getBoundingClientRect().right;
+   });
+   expect(gap).toBeGreaterThanOrEqual(0);
+  }
  }
  await page.setViewportSize({width:1280,height:800});await page.goto('/?fixture=1&scale=100');await page.getByRole('button',{name:'Albums',exact:true}).click();await expect(page.getByRole('button',{name:'Open Bubblewrap Lagoon',exact:true})).toBeVisible();await expect(page.locator('.now-playing-cover img')).toBeVisible();await page.screenshot({path:'out/persistent-qa/header-musicos-1280.png'});
 });

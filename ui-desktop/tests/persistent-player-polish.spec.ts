@@ -33,6 +33,48 @@ test('the now-playing bar shares the workspace right edge as the window resizes'
   }
 });
 
+test('wide secondary controls form a 2×2 grid across window and interface sizes', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.addInitScript(() => {
+    const scale = Number(new URLSearchParams(location.search).get('scale'));
+    localStorage.setItem('musicos-fixture-preferences', JSON.stringify({ interface_percent: scale }));
+  });
+  for (const [width, scale] of [[1280, 100], [1000, 80], [540, 80], [520, 80], [1280, 150]]) {
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto(`/?fixture=1&scale=${scale}`);
+    await expect(page.locator('.adaptive-shell')).toHaveAttribute('data-layout', 'wide');
+    await expect(page.locator('.adaptive-shell')).toHaveAttribute('data-size', String(scale));
+    const bar = page.getByRole('region', { name: 'Now playing', exact: true });
+    const lyrics = bar.getByRole('button', { name: 'Open lyrics', exact: true });
+    await expect(lyrics).toBeEnabled();
+    expect((await lyrics.boundingBox())?.width, `song title at ${width}px and ${scale}%`).toBeGreaterThanOrEqual(24);
+    const controls = bar.locator('.mini-controls button');
+    await expect(controls).toHaveCount(4);
+    const [view, audio, shuffle, repeat] = await controls.evaluateAll(buttons => buttons.map(button => {
+      const { x, y, width, height } = button.getBoundingClientRect();
+      return { x, y, width, height };
+    }));
+    expect(view.y).toBe(audio.y);
+    expect(shuffle.y).toBe(repeat.y);
+    expect(view.x).toBe(shuffle.x);
+    expect(audio.x).toBe(repeat.x);
+    expect(shuffle.y).toBeGreaterThanOrEqual(view.y + view.height);
+    expect(audio.x).toBeGreaterThanOrEqual(view.x + view.width);
+    const bounds = (await bar.boundingBox())!;
+    for (const { x, y, width, height } of [view, audio, shuffle, repeat]) {
+      expect(Math.round(width)).toBeGreaterThanOrEqual(24);
+      expect(Math.round(height)).toBeGreaterThanOrEqual(24);
+      expect(x + width).toBeLessThan(bounds.x + bounds.width);
+      expect(y).toBeGreaterThan(bounds.y);
+      expect(y + height).toBeLessThan(bounds.y + bounds.height);
+    }
+    if (width === 540) {
+      await lyrics.click();
+      await expect(page.getByRole('dialog', { name: 'Music player' })).toHaveAttribute('data-view', 'lyrics');
+    }
+  }
+});
+
 test('wide secondary controls reveal without shifting transport and are usable from the keyboard', async ({ page }) => {
   await page.goto('/?fixture=1');
   const bar = page.getByRole('region', { name: 'Now playing', exact: true });

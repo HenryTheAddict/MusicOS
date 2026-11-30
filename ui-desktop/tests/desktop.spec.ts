@@ -37,6 +37,8 @@ test('player audio tooltip escapes header clipping and stays inside compact wind
     await expect(popup).toContainText('44.1 kHz');
     expect(await popup.evaluate(e=>e.matches(':popover-open'))).toBe(true);
     const box=await popup.boundingBox();
+    const bar=(await page.getByRole('region',{name:'Now playing',exact:true}).boundingBox())!;
+    expect(box!.y).toBeGreaterThanOrEqual(bar.y+bar.height);
     expect(box!.x).toBeGreaterThanOrEqual(0);expect(box!.y).toBeGreaterThanOrEqual(0);
     expect(box!.x+box!.width).toBeLessThanOrEqual(size.width);
     expect(box!.y+box!.height).toBeLessThanOrEqual(size.height);
