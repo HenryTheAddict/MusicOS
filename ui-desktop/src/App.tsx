@@ -627,7 +627,10 @@ export default function App() {
   useNativePlayerShortcuts(shortcut=>shortcutDispatch.current(shortcut));
   useEffect(() => {
     const transportSpace=(e:KeyboardEvent)=>{
-      if(!player.track||!playbackSpace(e)||(e.target as Element).closest('dialog,[role=dialog],[role=alertdialog]'))return;
+      if(!player.track||!playbackSpace(e))return;
+      const target=e.target as Element;
+      const dialog=target.closest('dialog,[role=dialog],[role=alertdialog]');
+      if(dialog&&!(dialog.matches('[popover]')&&target.matches('input[type=range],[role=slider]')))return;
       e.preventDefault();e.stopPropagation();if(!e.repeat)void run({type:"toggle"});
     };
     window.addEventListener("keydown",transportSpace,true);

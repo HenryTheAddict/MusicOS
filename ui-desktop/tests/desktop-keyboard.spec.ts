@@ -13,7 +13,7 @@ function playbackActions(page:Page){
   .__musicosCalls.filter(call=>call.command==='playback').map(call=>call.args.action.type));
 }
 
-test('Space pauses once from a range or mini-player button and does not consume search text',async({page})=>{
+test('Space toggles once from a range, Quick Audio slider, or Mini Player button and does not consume search text',async({page})=>{
  await playAlbum(page);
  await page.getByRole('slider',{name:'Playback position',exact:true}).focus();
  await page.keyboard.down('Space');
@@ -23,13 +23,20 @@ test('Space pauses once from a range or mini-player button and does not consume 
  await expect(bar.getByRole('button',{name:'Play',exact:true})).toBeVisible();
  await expect.poll(()=>playbackActions(page)).toEqual(['play','toggle']);
 
+ await bar.getByRole('button',{name:/Audio quality/}).click();
+ const audio=page.getByRole('dialog',{name:'Audio controls',exact:true});
+ await audio.getByRole('slider',{name:'Bass gain',exact:true}).press('Space');
+ await expect(bar.getByRole('button',{name:'Pause',exact:true})).toBeVisible();
+ await audio.getByRole('button',{name:'Close audio controls',exact:true}).press('Space');
+ await expect(audio).not.toBeVisible();
+
  await page.keyboard.press('ControlOrMeta+k');
  const search=page.getByRole('combobox',{name:'SuperCommand search'});
  await expect(search).toBeFocused();
  await search.fill('Bubblewrap');
  await page.keyboard.press('Space');
  await expect(search).toHaveValue('Bubblewrap ');
- expect(await playbackActions(page)).toEqual(['play','toggle']);
+ expect(await playbackActions(page)).toEqual(['play','toggle','toggle']);
  await page.keyboard.press('Escape');
  await expect(search).toHaveCount(0);
 
@@ -41,8 +48,8 @@ test('Space pauses once from a range or mini-player button and does not consume 
  await page.keyboard.press('Tab');
  await next.focus();
  await page.keyboard.press('Space');
- await expect(mini.getByRole('button',{name:'Pause',exact:true})).toBeVisible();
- expect(await playbackActions(page)).toEqual(['play','toggle','toggle']);
+ await expect(mini.getByRole('button',{name:'Play',exact:true})).toBeVisible();
+ expect(await playbackActions(page)).toEqual(['play','toggle','toggle','toggle']);
 });
 
 test('Tab stays in the app, wraps in the search dialog and restores focus on Escape',async({page})=>{
