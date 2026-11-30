@@ -71,6 +71,7 @@ export const defaultPreferences: Preferences = {
   appearance:product.defaults.appearance,
   onboarding_version:0,
   coverflow_colors: false,
+  skip_silence: false,
   copy_only_non_library_drops: false,
 };
 export const emptyPlayback: Playback = {

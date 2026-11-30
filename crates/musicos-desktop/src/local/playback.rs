@@ -3,7 +3,7 @@ use std::sync::{mpsc, Arc, Condvar, Mutex, RwLock, OnceLock, Weak};
 use std::thread;
 use std::time::Duration;
 
-use super::deck_playback::{DesktopPlayer as AudioPlayer, Transition};
+use super::deck_playback::{CompletedRepeat, DesktopPlayer as AudioPlayer, Transition};
 use anyhow::{Context, Result};
 use musicos_init::audio::LoopMode;
 use musicos_init::database::Db;
@@ -29,6 +29,7 @@ pub enum LocalPlaybackCommand {
     SeekRelative(f32),
     SetVolume(f32),
     SetListening(super::listening::Listening),
+    SetSkipSilence(bool),
     SetDjMode(bool),
     PlanTransition(Transition),
     ArrangeUpcoming { ids: Vec<u64>, revision: u64 },
@@ -120,6 +121,8 @@ pub struct LocalPlaybackSnapshot {
     pub arranged_entries: Vec<u64>,
     pub plan_revision: u64,
     pub listened: Option<f32>,
+    pub repeat_iteration: u64,
+    pub completed_repeat: Option<Arc<CompletedRepeat>>,
     pub listening: super::listening::Listening,
     pub listening_applied: bool,
     pub applied_listening_revision:u64,
@@ -155,6 +158,8 @@ impl Default for LocalPlaybackSnapshot {
             arranged_entries: vec![],
             plan_revision: 0,
             listened: None,
+            repeat_iteration: 0,
+            completed_repeat: None,
             audio_levels: [0.; 3],
             listening:Default::default(),
             listening_applied:true,applied_listening_revision:0,requested_listening_revision:0,applied_reverb:0.,applied_reverb_depth:0.5,reverb_processed_frames:0,transition_outcome:None,failed_entries:vec![],
@@ -544,6 +549,7 @@ fn apply_command(db: &Db, player: &mut AudioPlayer, command: LocalPlaybackComman
         }
         LocalPlaybackCommand::SetVolume(value) => player.set_volume(value),
         LocalPlaybackCommand::SetListening(value) => player.set_listening(value)?,
+        LocalPlaybackCommand::SetSkipSilence(enabled) => player.set_skip_silence(enabled),
         LocalPlaybackCommand::SetDjMode(enabled) => {
             player.set_dj_mode(enabled);
             if enabled {
@@ -639,6 +645,8 @@ fn publish(
             arranged_entries: player.arranged.iter().copied().collect(),
             plan_revision: player.plan_revision,
             listened: Some(player.listened()),
+            repeat_iteration: player.repeat_iteration,
+            completed_repeat: player.completed_repeat.clone(),
                 audio_levels: player.audio_levels(),
             listening:player.listening.clone(),
             listening_applied:player.listening_applied(),
