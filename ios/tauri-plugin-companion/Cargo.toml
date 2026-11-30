@@ -1,6 +1,6 @@
 [package]
 name = "tauri-plugin-companion"
-version = "0.1.4"
+version = "0.1.5"
 authors = ["musicOS contributors"]
 description = "Native offline musicOS companion services"
 edition = "2024"
