@@ -115,13 +115,33 @@ test('Space still activates modal buttons and native disclosures with a track lo
  await page.locator('.home-collection-grid .home-collection-open').first().click({button:'right'});
  await page.getByRole('menuitem',{name:'Delete collection…',exact:true}).click();
  const dialog=page.getByRole('dialog',{name:'Delete Listening mix?',exact:true});
- await dialog.getByRole('button',{name:'Cancel',exact:true}).press('Space');
+ await expect(dialog.getByRole('button',{name:'Cancel',exact:true})).toBeFocused();
+ await page.keyboard.press('Space');
  await expect(dialog).toHaveCount(0);
+ await expect(page.getByRole('button',{name:'Open playlist Listening mix',exact:true})).toBeVisible();
 
  await chooseSection(page,'Settings');
  await page.getByRole('tab',{name:'General',exact:true}).click();
  const disclosure=page.locator('summary').filter({hasText:'Controller buttons'});
  await disclosure.press('Space');
  await expect(disclosure.locator('..')).toHaveAttribute('open','');
+ await page.getByRole('button',{name:'Open welcome setup',exact:true}).click();
+ const setup=page.locator('dialog.onboarding');
+ await setup.getByRole('button',{name:'Close setup',exact:true}).press('Space');
+ await expect(setup).toHaveCount(0);
+ expect(await playbackActions(page)).toEqual(['play']);
+});
+
+test('Space activates Cancel by default when forgetting a folder',async({page})=>{
+ await playAlbum(page);
+ await chooseSection(page,'Settings');
+ await page.getByRole('tab',{name:'Library',exact:true}).click();
+ await page.getByRole('button',{name:'Remove from library',exact:true}).click();
+ await page.getByRole('button',{name:'Forget…',exact:true}).click();
+ const dialog=page.getByRole('dialog',{name:'Forget folder',exact:true});
+ await expect(dialog.getByRole('button',{name:'Cancel',exact:true})).toBeFocused();
+ await page.keyboard.press('Space');
+ await expect(dialog).toHaveCount(0);
+ await expect(page.getByRole('button',{name:'Restore folder',exact:true})).toBeVisible();
  expect(await playbackActions(page)).toEqual(['play']);
 });

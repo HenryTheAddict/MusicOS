@@ -199,6 +199,12 @@ export async function fixtureCall(
     case 'audio_specs': return {format:'FLAC',sample_rate:44100,bit_depth:16,bitrate:900,channels:2,lossless:true};
     case 'organize_files': {if(a.action==='preview')return {token:'fixture-preview',moves:library.tracks.slice(0,3).map(t=>({id:t.id,from:t.path,to:`/fixture/${t.artist}/${t.album}/${t.path.split('/').pop()}`})),skipped:0,undo_available:0};return {count:3};}
     case 'library_source': {const source=library.sources.find(s=>s.id===a.id);if(!source)throw new Error('Folder no longer exists');source.enabled=a.enabled;return;}
+    case 'forget_source': {
+      const source=library.sources.find(s=>s.id===a.id);
+      if(!source||source.enabled!==false||a.token)throw new Error('Folder cannot be forgotten in browser preview');
+      const songs=library.tracks.filter(track=>track.path.startsWith(source.path+'/'));
+      return {id:source.id,name:source.display_name,path:source.path,songs:songs.length,favorites:songs.filter(track=>track.favorited).length,memberships:0,token:'fixture-forget'};
+    }
     case "toggle_favorite": {const track=tracks.find(t=>t.id===a.trackId);if(!track)throw new Error('Song no longer exists');track.favorited=!track.favorited;return track.favorited;}
     case "collections": {
       const r=a.request;
