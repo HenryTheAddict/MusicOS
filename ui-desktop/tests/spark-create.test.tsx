@@ -17,6 +17,21 @@ test('unapproved model stays unavailable and never sends a generation request',a
  expect(screen.getByRole('button',{name:'Preview Sparklist'})).toBeDisabled();expect(screen.getByRole('button',{name:'Choose for me'})).toBeDisabled();
  expect(bridge.call).toHaveBeenCalledTimes(1);
 });
+test('the legacy setup button hands off the first-step draft',async()=>{
+ bridge.call.mockResolvedValue({...base,ready:false});
+ const handlers=props();
+ render(<SparkCreate {...handlers}/>);
+ const setup=await screen.findByRole('button',{name:'Open model setup'});
+ fireEvent.click(screen.getByRole('button',{name:'Select song'}));
+ fireEvent.click(screen.getByRole('button',{name:/Seed song/}));
+ fireEvent.click(screen.getByRole('button',{name:'Dreamy'}));
+ fireEvent.change(screen.getByRole('slider',{name:'Sparklist length'}),{target:{value:'40'}});
+ fireEvent.change(screen.getByRole('slider',{name:'Variety'}),{target:{value:'70'}});
+ fireEvent.change(screen.getByRole('slider',{name:'Familiar to Discovery'}),{target:{value:'35'}});
+ fireEvent.click(setup);
+ expect(handlers.onSetup).toHaveBeenCalledWith({seed:1,mood:'Dreamy',target_count:40,refinement:{seed_ids:[1],moods:['Dreamy'],variety:70,discovery:35}});
+ expect(handlers.onClose).not.toHaveBeenCalled();
+});
 test('motion timing follows the audible song BPM, then the seed, and never invents missing tempo',async()=>{
  bridge.call.mockResolvedValue({...base,ready:false});
  const shared=props(),tempos=new Map([[1,120],[2,90]]);

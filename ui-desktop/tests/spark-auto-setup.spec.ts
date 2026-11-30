@@ -19,6 +19,36 @@ test('Manage models closes the Sparklist creator and opens Models on the first S
  await model.getByText('Model, storage & details',{exact:true}).click();
  await expect(model.getByText(/Apache 2.0/)).toBeVisible();
 });
+test('Sparklist setup preserves the first step once and closing discards the draft',async({page})=>{
+ await page.goto('/?fixture=1');
+ await openSparklistCreator(page);
+ const dialog=page.getByRole('dialog',{name:'Create Sparklist',exact:true});
+ const picker=page.getByRole('dialog',{name:'Select starting song',exact:true});
+ for(const id of [1,2]){
+  await dialog.getByRole('button',{name:id===1?'Select song':'Add starting song',exact:true}).click();
+  await picker.locator(`button[data-track-id="${id}"]`).click();
+ }
+ const seeds=dialog.getByRole('button',{name:/^Remove starting song /});
+ const moods=['Bright','Dreamy'].map(name=>dialog.getByRole('button',{name,exact:true}));
+ for(const mood of moods)await mood.click();
+ const sliders=[['Sparklist length','40','25'],['Variety','70','50'],['Familiar to Discovery','35','50']] as const;
+ for(const [name,value] of sliders)await dialog.getByRole('slider',{name}).fill(value);
+ await dialog.getByRole('button',{name:'Manage models',exact:true}).click();
+ await expect(dialog).toHaveCount(0);
+ await expect(page.getByRole('tab',{name:'Models',exact:true})).toHaveAttribute('aria-selected','true');
+ await page.getByRole('button',{name:'Choose section',exact:true}).click();
+ await page.getByRole('menuitem',{name:'Library',exact:true}).click();
+ await openSparklistCreator(page);
+ await expect(seeds).toHaveCount(2);
+ for(const mood of moods)await expect(mood).toHaveAttribute('aria-pressed','true');
+ for(const [name,value] of sliders)await expect(dialog.getByRole('slider',{name})).toHaveValue(value);
+ await dialog.getByRole('button',{name:'Close Sparklist creator',exact:true}).click();
+ await expect(dialog).toHaveCount(0);
+ await openSparklistCreator(page);
+ await expect(seeds).toHaveCount(0);
+ for(const mood of moods)await expect(mood).toHaveAttribute('aria-pressed','false');
+ for(const [name,,value] of sliders)await expect(dialog.getByRole('slider',{name})).toHaveValue(value);
+});
 test('personal headings are Henry and setup opens Sparklists, not Audio Quality',async({page})=>{
  await playlist(page);const box=page.getByRole('region',{name:'Your playlists',exact:true});await expect(box.getByRole('heading',{name:'Henry',exact:true})).toBeVisible();await expect(page.locator('.sidebar-home')).toHaveText('Henry');
  const button=page.getByRole('button',{name:'Set up audio suggestions',exact:true});await expect(button).toBeVisible();

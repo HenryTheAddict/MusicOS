@@ -54,6 +54,7 @@ import ArtworkViewer,{openArtwork} from "./ArtworkViewer";
 import AlbumArtwork from './AlbumCoverMotion';
 import AlbumArtists from "./AlbumArtists";
 import CollectionCreate from "./CollectionDesign";
+import type {SparkDraft} from './SparkCreate';
 import {SmartCreate} from "./SmartEditor";
 import {CollectionDelete} from "./CollectionActions";
 import PlaylistPicker from "./PlaylistPicker";
@@ -189,8 +190,13 @@ export default function App() {
   const [playlistTrack,setPlaylistTrack]=useState<(Track&{selectionIds?:number[]})|null>(null);
   const [collectionEdit,setCollectionEdit]=useState<{id:string;revision:number}|null>(null);
   const [deletingCollection,setDeletingCollection]=useState<SavedCollection|null>(null);
-  const [sparkSeed,setSparkSeed]=useState<number|undefined>();
-  function createCollection(kind:"manual"|"spark"|"rule"){setSparkSeed(undefined);setCreatingCollection(kind);}
+  const [sparkStart,setSparkStart]=useState<{seed?:number;draft?:SparkDraft}>({});
+  const sparkSetupDraft=useRef<SparkDraft|undefined>(undefined);
+  function createCollection(kind:"manual"|"spark"|"rule"){
+    if(kind==='spark'){setSparkStart({draft:sparkSetupDraft.current});sparkSetupDraft.current=undefined;}
+    setCreatingCollection(kind);
+  }
+  function closeSparkCreator(){setSparkStart({});setCreatingCollection(null);}
   const [creatingCollection,setCreatingCollection]=useState<"manual"|"spark"|"rule"|null>(null);
   const [collectionError,setCollectionError]=useState("");
 
@@ -714,6 +720,23 @@ export default function App() {
         patch: { scroll: scrollRef.current.scrollTop },
       });
   }
+  function openSparkSetup(draft:SparkDraft,tab:'Audio'|'Models'){
+    sparkSetupDraft.current=draft;
+    if(tab==='Audio'){
+      sessionStorage.setItem('musicos-audio-page','spark');
+      window.dispatchEvent(new CustomEvent('musicos-audio-page',{detail:'spark'}));
+    }
+    closeSparkCreator();
+    captureScroll();
+    if(tab==='Models'){
+      openModels(false);
+      setFocusModels(true);
+    }else{
+      sessionStorage.setItem('musicos-settings-tab',tab);
+      window.dispatchEvent(new CustomEvent('musicos-settings-tab',{detail:tab}));
+    }
+    setSection('Settings');
+  }
   function goBack(interactive=false,artwork?:BackArtwork) {
     window.dispatchEvent(new Event("musicos-navigation-start"));
     if(!interactive&&section==='Library'){
@@ -969,7 +992,7 @@ export default function App() {
       </div>
     );
   else if(route.view==='search')content=null;
-  else if(route.view==='home')content=<PersonalHome name={preferences.display_name} library={library} collections={collections} recommendations={sparkRecommendations} player={player} canResume={!homePlaybackStarted&&!player.is_playing} active={section==='Library'&&miniMode==='normal'} onAlbum={openAlbum} betaEnabled={!!preferences.sparklist_beta} onMixIdea={seed=>{setSparkSeed(seed);setCreatingCollection('spark');}} trackActions={actionsForTrack} albumActions={actionsForAlbum} collectionActions={actionsForCollection} onCollection={openCollection} onPlay={ids=>playIds(ids)} onToggle={()=>void run({type:'toggle'})} onScope={goScope} onCreate={createCollection} onAdd={()=>void chooseFolder(false)}/>;
+  else if(route.view==='home')content=<PersonalHome name={preferences.display_name} library={library} collections={collections} recommendations={sparkRecommendations} player={player} canResume={!homePlaybackStarted&&!player.is_playing} active={section==='Library'&&miniMode==='normal'} onAlbum={openAlbum} betaEnabled={!!preferences.sparklist_beta} onMixIdea={seed=>{setSparkStart({seed});setCreatingCollection('spark');}} trackActions={actionsForTrack} albumActions={actionsForAlbum} collectionActions={actionsForCollection} onCollection={openCollection} onPlay={ids=>playIds(ids)} onToggle={()=>void run({type:'toggle'})} onScope={goScope} onCreate={createCollection} onAdd={()=>void chooseFolder(false)}/>;
   else if (route.view === "album" && album)
     content = (
       <article className="album-detail" data-album-id={album.id}>
@@ -1493,7 +1516,7 @@ export default function App() {
       {playlistTrack&&<PlaylistPicker ids={(playlistTrack as Track&{selectionIds?:number[]}).selectionIds} track={playlistTrack} library={library} items={collections} onChange={setCollections} onClose={()=>setPlaylistTrack(null)}/>}
       {deletingCollection&&<CollectionDelete item={deletingCollection} onChange={setCollections} onClose={()=>setDeletingCollection(null)}/>}
       {creatingCollection==='rule'&&<SmartCreate onChange={setCollections} onClose={()=>setCreatingCollection(null)}/>}
-      {creatingCollection&&creatingCollection!=='rule'&&<CollectionCreate kind={creatingCollection} library={library} items={collections} onChange={setCollections} onOpen={openCollection} onClose={()=>setCreatingCollection(null)} sparkContent={<Suspense fallback={<div className="screen-placeholder" aria-label="Loading Sparklist" aria-busy="true"/>}><SparkCreate initialSeed={sparkSeed} preferences={preferences} onPreferences={changePreferences} playingId={player.track?.id} isPlaying={player.is_playing} tempos={tempos} onToggle={async()=>setPlayer(await call("playback",{action:{type:"toggle"}}))} onPlay={async ids=>{const playable=ids.filter(id=>availableIds.has(id));if(!playable.length)throw Error("No available preview songs.");setPlayer(await call("playback",{action:{type:"play",ids:playable,start_index:0,shuffle:false}}));}} onManageModels={()=>{setCreatingCollection(null);captureScroll();openModels(false);setFocusModels(true);setSection('Settings');}} onSetup={()=>{sessionStorage.setItem("musicos-audio-page","spark");window.dispatchEvent(new CustomEvent("musicos-audio-page",{detail:"spark"}));setCreatingCollection(null);captureScroll();sessionStorage.setItem("musicos-settings-tab","Audio");window.dispatchEvent(new CustomEvent("musicos-settings-tab",{detail:"Audio"}));setSection("Settings");}} library={library} items={collections} onChange={setCollections} onOpen={openCollection} onClose={()=>setCreatingCollection(null)}/></Suspense>}/>}
+      {creatingCollection&&creatingCollection!=='rule'&&<CollectionCreate kind={creatingCollection} library={library} items={collections} onChange={setCollections} onOpen={openCollection} onClose={creatingCollection==='spark'?closeSparkCreator:()=>setCreatingCollection(null)} sparkContent={<Suspense fallback={<div className="screen-placeholder" aria-label="Loading Sparklist" aria-busy="true"/>}><SparkCreate initialSeed={sparkStart.seed} initialDraft={sparkStart.draft} preferences={preferences} onPreferences={changePreferences} playingId={player.track?.id} isPlaying={player.is_playing} tempos={tempos} onToggle={async()=>setPlayer(await call("playback",{action:{type:"toggle"}}))} onPlay={async ids=>{const playable=ids.filter(id=>availableIds.has(id));if(!playable.length)throw Error("No available preview songs.");setPlayer(await call("playback",{action:{type:"play",ids:playable,start_index:0,shuffle:false}}));}} onManageModels={draft=>openSparkSetup(draft,'Models')} onSetup={draft=>openSparkSetup(draft,'Audio')} library={library} items={collections} onChange={setCollections} onOpen={openCollection} onClose={closeSparkCreator}/></Suspense>}/>}
       {pendingImport && (
         <dialog
           ref={importDialog}
