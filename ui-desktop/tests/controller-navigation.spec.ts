@@ -12,6 +12,11 @@ test('controller steps between overlapping lyric cues without adding tab stops',
  await expect(lyrics.locator('.lyric-line[tabindex="0"]')).toHaveCount(1);
  await move(page,'up');
  await expect(cues.first()).toBeFocused();
+ expect(await move(page,'up')).toBe(true);
+ await expect(page.locator(':focus')).not.toHaveClass(/\blyric-line\b/);
+ await lyrics.locator('.lyric-line').last().focus();
+ expect(await move(page,'down')).toBe(true);
+ await expect(page.locator(':focus')).not.toHaveClass(/\blyric-line\b/);
 });
 for(const width of [480,720,1280])test(`controller focus and menus stay inside the window at ${width}px`,async({page})=>{
  await page.setViewportSize({width,height:width===1280?800:480});const errors:string[]=[];page.on('pageerror',e=>errors.push(e.message));await page.goto('/?fixture=1');await page.getByRole('button',{name:'Choose section',exact:true}).waitFor();if(await page.locator('.bottom-navigation').isVisible())await page.getByRole('navigation',{name:'Main navigation'}).getByRole('button',{name:'Library',exact:true}).click();await page.getByRole('button',{name:'Albums',exact:true}).click();await page.getByRole('button',{name:'Open Teacup Parade',exact:true}).waitFor();
