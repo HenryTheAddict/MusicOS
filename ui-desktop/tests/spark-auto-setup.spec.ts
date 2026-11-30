@@ -9,10 +9,12 @@ test('Manage models closes the Sparklist creator and opens Models on the first S
  await openSparklistCreator(page);
  const dialog=page.getByRole('dialog',{name:'Create Sparklist',exact:true});
  await expect(page.locator('.settings')).toHaveCount(0);
- await dialog.getByRole('button',{name:'Manage models',exact:true}).click();
+ await dialog.getByRole('button',{name:'Manage models',exact:true}).focus();
+ await page.keyboard.press('Enter');
  await expect(dialog).toHaveCount(0);
  await expect(page.getByRole('tab',{name:'Models',exact:true})).toHaveAttribute('aria-selected','true');
  await expect(page.getByRole('heading',{name:'CLAP for Sparklist',exact:true})).toBeVisible();
+ await expect(page.getByRole('tab',{name:'Models',exact:true})).toBeFocused();
 });
 test('personal headings are Henry and setup opens Sparklists, not Audio Quality',async({page})=>{
  await playlist(page);const box=page.getByRole('region',{name:'Your playlists',exact:true});await expect(box.getByRole('heading',{name:'Henry',exact:true})).toBeVisible();await expect(page.locator('.sidebar-home')).toHaveText('Henry');

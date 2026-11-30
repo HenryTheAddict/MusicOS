@@ -37,7 +37,7 @@ pub mod apple {
         fn mos_audio_probe(path:*const c_char,rate:*mut f64,duration:*mut f64,codec:*mut u32,channels:*mut u32,bits:*mut u32,bitrate:*mut f64)->i32;
         fn mos_oriented_png(source:*const c_char,destination:*const c_char)->i32;
         fn mos_artwork_png(source:*const c_char,destination:*const c_char,maximum:u32)->i32;
-        fn mos_depth(package:*const c_char,source:*const c_char,destination:*const c_char,error:*mut c_char,size:usize)->i32;
+        fn mos_depth(package:*const c_char,compiled:*const c_char,source:*const c_char,destination:*const c_char,error:*mut c_char,size:usize)->i32;
     }
     /// Requires a live WKWebView pointer on the AppKit main thread.
     pub unsafe fn prefer_native_refresh(pointer:*mut c_void)->bool{mos_webview_native_refresh(pointer)==1}
@@ -73,5 +73,5 @@ pub mod apple {
     /// ImageIO prepares a bounded, orientation-correct display image.
     pub fn artwork_png(source:&Path,destination:&Path,maximum:u32)->Result<()>{anyhow::ensure!(unsafe{mos_artwork_png(path(source)?.as_ptr(),path(destination)?.as_ptr(),maximum)}==0,"Cannot prepare artwork");Ok(())}
     /// Caller serializes inference and validates the package before this call.
-    pub fn depth(package:&Path,source:&Path,destination:&Path)->Result<()>{let mut error=[0;1024];anyhow::ensure!(unsafe{mos_depth(path(package)?.as_ptr(),path(source)?.as_ptr(),path(destination)?.as_ptr(),error.as_mut_ptr(),error.len())}==0,"{}",failure(&error));Ok(())}
+    pub fn depth(package:&Path,compiled:&Path,source:&Path,destination:&Path)->Result<()>{let mut error=[0;1024];anyhow::ensure!(unsafe{mos_depth(path(package)?.as_ptr(),path(compiled)?.as_ptr(),path(source)?.as_ptr(),path(destination)?.as_ptr(),error.as_mut_ptr(),error.len())}==0,"{}",failure(&error));Ok(())}
 }

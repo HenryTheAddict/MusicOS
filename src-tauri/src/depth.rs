@@ -22,6 +22,7 @@ impl Variant {
  pub fn package(self)->&'static str{match self{Self::F32=>"DepthAnythingV2SmallF32.mlpackage",Self::F16=>"DepthAnythingV2SmallF16.mlpackage"}}
  fn files(self)->&'static [(&'static str,u64,&'static str)]{match self{Self::F32=>&F32_FILES,Self::F16=>&F16_FILES}}
  fn precision(self)->&'static str{match self{Self::F32=>"f32",Self::F16=>"f16"}}
+ fn staging(self)->&'static str{match self{Self::F32=>"installing.mlpackage",Self::F16=>"installing-DepthAnythingV2SmallF16.mlpackage"}}
  fn cache(self)->&'static str{match self{Self::F32=>"maps",Self::F16=>"maps-f16"}}
  fn installation(self)->&'static Installation{
   static F32:OnceLock<Installation>=OnceLock::new();static F16:OnceLock<Installation>=OnceLock::new();
@@ -52,12 +53,12 @@ fn remove_at(root:&Path,variant:Variant)->Result<()>{
  let _lock=WORKER.lock().unwrap_or_else(|e|e.into_inner());
  let mut value=variant.installation().status.lock().unwrap_or_else(|e|e.into_inner());
  ensure!(!value.running,"Cancel installation before removing the model");
- for directory in [variant.package(),variant.cache()]{let path=root.join(directory);if path.exists(){std::fs::remove_dir_all(path)?;}}
+ for directory in [variant.package(),variant.cache(),variant.staging()]{let path=root.join(directory);if path.exists(){std::fs::remove_dir_all(path)?;}}
  value.error=None;Ok(())
 }
 pub fn install_at(root:&Path,variant:Variant)->Result<()> {
  let installation=variant.installation();let package=variant.package();
- std::fs::create_dir_all(root)?;let staged=root.join(format!("installing-{package}"));if staged.exists(){std::fs::remove_dir_all(&staged)?;}
+ std::fs::create_dir_all(root)?;let staged=root.join(variant.staging());if staged.exists(){std::fs::remove_dir_all(&staged)?;}
  let result=(||->Result<()>{let client=reqwest::blocking::Client::builder().connect_timeout(std::time::Duration::from_secs(15)).timeout(std::time::Duration::from_secs(300)).build()?;
  for &(name,size,expected) in variant.files() {ensure!(!installation.cancel.load(Ordering::Acquire),"Installation canceled");let destination=staged.join(name);std::fs::create_dir_all(destination.parent().context("Invalid model path")?)?;
  let url=format!("https://huggingface.co/apple/coreml-depth-anything-v2-small/resolve/{REVISION}/{package}/{name}");let mut response=client.get(url).send()?.error_for_status()?;let mut file=std::fs::File::create(destination)?;let mut hash=Sha256::new();let mut count=0;let mut buffer=[0;65536];
@@ -80,7 +81,7 @@ pub fn generate_report(root:&Path,source:&Path,variant:Variant)->Result<(Option<
  if output.exists(){if valid_map(&output){return Ok((Some(output),false));}let _=std::fs::remove_file(&output);let _=std::fs::remove_file(output.with_extension("depth-texture.png"));}if negative.exists(){return Ok((None,false));}
  let temp=cache.join(format!("{id}.tmp.png"));
  #[cfg(target_os="macos")]
- musicos_desktop::local::decoded_audio::apple::depth(&package,source,&temp)?;
+ musicos_desktop::local::decoded_audio::apple::depth(&package,&compiled_model(&cache),source,&temp)?;
  #[cfg(not(target_os="macos"))]
  anyhow::bail!("Depth artwork currently requires macOS");
  let map=image::open(&temp)?.thumbnail(256,256).to_luma8();let _=std::fs::remove_file(&temp);
@@ -88,6 +89,8 @@ pub fn generate_report(root:&Path,source:&Path,variant:Variant)->Result<(Option<
  if variance<64. {std::fs::write(negative,b"flat")?;return Ok((None,false));}
  map.save(&temp)?;std::fs::rename(temp,&output)?;Ok((Some(output),true))
 }
+#[cfg(any(target_os="macos",test))]
+fn compiled_model(cache:&Path)->PathBuf{cache.join(format!("{REVISION}.mlmodelc"))}
 #[cfg(test)]
 mod tests{
  use super::*;
@@ -102,7 +105,12 @@ mod tests{
  #[test]fn variants_keep_their_own_packages_and_cache_keys(){
   let dir=tempfile::tempdir().unwrap();let f32=dir.path().join(Variant::F32.package());let f16=dir.path().join(Variant::F16.package());
   std::fs::create_dir(&f32).unwrap();std::fs::create_dir(&f16).unwrap();
-  remove_at(dir.path(),Variant::F16).unwrap();remove_at(dir.path(),Variant::F16).unwrap();assert!(f32.is_dir());assert!(!f16.exists());
+  let f32_compiled=compiled_model(&dir.path().join(Variant::F32.cache()));std::fs::create_dir_all(&f32_compiled).unwrap();
+  let f16_compiled=compiled_model(&dir.path().join(Variant::F16.cache()));std::fs::create_dir_all(&f16_compiled).unwrap();
+  remove_at(dir.path(),Variant::F16).unwrap();remove_at(dir.path(),Variant::F16).unwrap();assert!(f32.is_dir());assert!(!f16.exists());assert!(f32_compiled.is_dir());assert!(!f16_compiled.exists());
+  let legacy=dir.path().join("installing.mlpackage");std::fs::create_dir(&legacy).unwrap();
+  let f16_staging=dir.path().join(Variant::F16.staging());std::fs::create_dir(&f16_staging).unwrap();
+  remove_at(dir.path(),Variant::F32).unwrap();assert!(!legacy.exists());assert!(f16_staging.is_dir());
   assert_eq!(map_key(Variant::F32,"art"),format!("depth-v3-f32-crop-v3:{REVISION}:art"));
   assert_ne!(map_key(Variant::F32,"art"),map_key(Variant::F16,"art"));
  }

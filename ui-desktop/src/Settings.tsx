@@ -31,7 +31,7 @@ const categoryInfo:Record<Tab,{icon:string;description:string}>={
  Integrations:{icon:'sync',description:'Share your music or save a listening history. You choose what connects.'},
  General:{icon:'Artist',description:'Your name and information about musicOS.'}
 };
-export default function Settings({onSetup,preferences,onChange,error,cover,palette,playback,onVolume,libraryView,onLibraryView,onManageCollections,libraryContent,audioContent,miniTheme}:{onSetup?:()=>void;miniTheme?:CSSProperties;preferences:Preferences;onChange:(p:Preferences)=>void;error:string;cover?:string|null;palette?:Palette|null;playback:Playback;onVolume:(volume:number)=>void|Promise<void>;libraryView:"sources"|"review"|"playlists"|"sparklists";onLibraryView:(view:"sources"|"review"|"playlists"|"sparklists")=>void;onManageCollections?:()=>void;libraryContent:ReactNode;audioContent:ReactNode}) {
+export default function Settings({onSetup,onModelsFocused,preferences,onChange,error,cover,palette,playback,onVolume,libraryView,onLibraryView,onManageCollections,libraryContent,audioContent,miniTheme}:{onSetup?:()=>void;onModelsFocused?:()=>void;miniTheme?:CSSProperties;preferences:Preferences;onChange:(p:Preferences)=>void;error:string;cover?:string|null;palette?:Palette|null;playback:Playback;onVolume:(volume:number)=>void|Promise<void>;libraryView:"sources"|"review"|"playlists"|"sparklists";onLibraryView:(view:"sources"|"review"|"playlists"|"sparklists")=>void;onManageCollections?:()=>void;libraryContent:ReactNode;audioContent:ReactNode}) {
   const [tab,setTab]=useState<Tab>(()=>{const saved=sessionStorage.getItem("musicos-settings-tab");return tabs.find(t=>t===saved)??"Appearance";});
   const [audioPage,setAudioPage]=useState<'playback'|'quality'|'spark'>(()=>{const saved=sessionStorage.getItem('musicos-audio-page');return saved==='quality'||saved==='spark'?saved:'playback';});
   function audioSelect(value:'playback'|'quality'|'spark'){setAudioPage(value);sessionStorage.setItem('musicos-audio-page',value);}
@@ -54,6 +54,7 @@ export default function Settings({onSetup,preferences,onChange,error,cover,palet
     e.preventDefault();select(tabs[index]);list.current?.querySelectorAll<HTMLButtonElement>("button")[index].focus();
   }
   useEffect(()=>{const open=(event:Event)=>{const next=(event as CustomEvent).detail;if(tabs.includes(next))select(next);};window.addEventListener('musicos-settings-tab',open);return()=>window.removeEventListener('musicos-settings-tab',open);},[]);
+  useEffect(()=>{if(tab==='Models'&&onModelsFocused){list.current?.querySelector<HTMLButtonElement>('#settings-tab-Models')?.focus({preventScroll:true});onModelsFocused();}},[tab,onModelsFocused]);
   function editName(value:string){setName(value);setNameError("");onChange({...preferences,display_name:value.trim()});}
   return <section className="settings" data-library-view={tab==='Library'?libraryView:undefined}>
     <header className="page-heading"><span className="settings-wordmark">{product.name}</span><h1>Settings</h1><button className="lyric-settings-back" onClick={()=>{select('Library');onLibraryView('sources');}}><Icon name="Back"/>Library settings</button></header>

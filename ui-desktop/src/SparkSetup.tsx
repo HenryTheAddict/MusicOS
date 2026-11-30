@@ -10,7 +10,7 @@ import {open} from '@tauri-apps/plugin-dialog';
 import {call,errorText,native} from './bridge';
 import type {SparkRequest,SparkState} from './types';
 export function sparkSetupStatus(enabled:boolean,state:SparkState|null,error:string){return !enabled?'Beta off':error||state?.installation?.error?'Needs attention':state?.installation?.running?'Installing':!state?'Checking setup':!state.ready?'Setup needed':state.analyzed<2||state.analysis?.running?'Preparing songs':'Ready';}
-export default function SparkSetup({enabled,onChange,model=false,onManageModels=openModels}:{enabled:boolean;onChange:(enabled:boolean)=>void;model?:boolean;onManageModels?:()=>void}){
+export default function SparkSetup({enabled,onChange,model=false,onManageModels=()=>openModels()}:{enabled:boolean;onChange:(enabled:boolean)=>void;model?:boolean;onManageModels?:()=>void}){
  const active=useViewActive();
  const [state,setState]=useState<SparkState|null>(()=>peekDisplayData('sparklist',{request:{action:'status'}})??null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
  const previouslyReady=useRef(!!state?.ready);
