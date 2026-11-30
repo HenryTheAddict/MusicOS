@@ -19,6 +19,7 @@ import {useShellLayout} from './useShellLayout';
 import {useDestinationNavigation,type Destination} from './useDestinationNavigation';
 import ExpandedPlayer,{type PlayerView} from './ExpandedPlayer';
 import {observeInputModality} from './inputModality';
+import {containTab,playbackSpace} from './desktopKeyboard';
 import {launchPreferences,rememberLaunchAppearance,rememberLaunchPalette,savedLaunchPalette} from './launchTheme';
 import {usePlaylistDrop} from './usePlaylistDrop';
 import {clockPosition,currentPlaybackClock,usePlaybackFeed} from './playbackFeed';
@@ -602,8 +603,11 @@ export default function App() {
     }
     void resolve();return ()=>{gone=true;};
   }, [loading,look.source,themeRequest,themeEpoch]);
-  const inputModality=useRef<ReturnType<typeof observeInputModality>|null>(null);
-  useEffect(()=>{const observer=observeInputModality();inputModality.current=observer;return()=>{observer.dispose();inputModality.current=null;};},[]);
+  useEffect(()=>{
+    const observer=observeInputModality();
+    window.addEventListener('keydown',containTab);
+    return()=>{observer.dispose();window.removeEventListener('keydown',containTab);};
+  },[]);
   const nativeQueueAction=useRef<()=>void>(()=>{});
   const run = useCallback(async (action: PlaybackAction) => {
     if(action.type==='next'||action.type==='previous')window.dispatchEvent(new CustomEvent('musicos-transport-intent',{detail:action.type}));
@@ -622,13 +626,11 @@ export default function App() {
   useEffect(()=>installController(preferences.controller??defaultController,Object.fromEntries(Object.keys(controllerActions.current).map(key=>[key,(...args:unknown[])=>(controllerActions.current[key as keyof typeof controllerActions.current] as (...v:unknown[])=>void)(...args)])) as typeof controllerActions.current),[preferences.controller]);
   useNativePlayerShortcuts(shortcut=>shortcutDispatch.current(shortcut));
   useEffect(() => {
-    const pointerSpace=(e:KeyboardEvent)=>{
-      const target=e.target as HTMLElement;
-      if(e.code!=="Space"||e.defaultPrevented||e.metaKey||e.ctrlKey||e.altKey||!player.track||!inputModality.current?.pointerFocus())return;
-      if(!target.closest("button,[role=button]")||target.closest("dialog,[role=menu],input,textarea,select,[contenteditable=true]")||document.querySelector('[role=menu]:not([inert])'))return;
+    const transportSpace=(e:KeyboardEvent)=>{
+      if(!player.track||!playbackSpace(e)||(e.target as Element).closest('.expanded-player'))return;
       e.preventDefault();e.stopPropagation();if(!e.repeat)void run({type:"toggle"});
     };
-    window.addEventListener("keydown",pointerSpace,true);
+    window.addEventListener("keydown",transportSpace,true);
     const listener = (e: KeyboardEvent) => {
       if (e.defaultPrevented||document.querySelector(".onboarding[open]")) return;
       const target = e.target as HTMLElement;
@@ -659,19 +661,9 @@ export default function App() {
         setQueueOpen(false);
         return;
       }
-      if (
-        target.closest(
-          "input,textarea,select,button,a,summary,dialog,[contenteditable=true],[role=menu],[role=button]",
-        )
-      )
-        return;
-      if (e.code === "Space" && player.track) {
-        e.preventDefault();
-        void run({ type: "toggle" });
-      }
     };
     window.addEventListener("keydown", listener);
-    return () => {window.removeEventListener("keydown", listener);window.removeEventListener("keydown",pointerSpace,true);};
+    return () => {window.removeEventListener("keydown", listener);window.removeEventListener("keydown",transportSpace,true);};
   }, [run, section, queueOpen, queueView, expandedOpen, playerView, visualizerOpen,visualizerView,preferences.visualizer,player.track?.id,findRoute,findOpen,miniMode,commandOpen,compact,destination,route.view]);
   function changePreferences(next: Preferences) {
     // A deliberate theme choice must not continue the launch interpolation:

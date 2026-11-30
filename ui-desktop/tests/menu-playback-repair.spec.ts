@@ -2,17 +2,18 @@ import {test,expect,type Page} from '@playwright/test';
 async function track(page:Page){await page.route('**/src/fixtures.ts*',async route=>{const response=await route.fetch();await route.fulfill({response,body:(await response.text()).replace('let player = { ...emptyPlayback };','let player = {...emptyPlayback,track:tracks[0],queue:[tracks[0]],queue_index:0,position:30};')});});}
 async function closed(page:Page){await expect(page.locator('.section-dropdown')).toHaveCount(0);}
 const playback=(page:Page)=>page.evaluate(()=>(window as any).__musicosCalls.filter((c:any)=>c.command==='playback').length);
-test('pointer menu return preserves Space playback, while Tab retains button activation',async({page})=>{
+test('Space controls playback from pointer and keyboard focus; Enter still opens the menu',async({page})=>{
  await track(page);await page.goto('/?fixture=1');const trigger=page.getByRole('button',{name:'Choose section',exact:true});
  await trigger.click();await page.keyboard.press('Escape');await closed(page);await expect(trigger).toBeFocused();
  expect(await trigger.evaluate(el=>getComputedStyle(el).outlineStyle)).toBe('none');
  const before=await playback(page);await page.keyboard.press('Space');await expect.poll(()=>playback(page)).toBe(before+1);await closed(page);
  // Pointer selection also returns focus without turning the next Space into a menu command.
  await trigger.click();await page.getByRole('menuitem',{name:'Settings',exact:true}).click();await closed(page);await expect(trigger.locator('.section-name')).toHaveText('Settings');await page.keyboard.press('Space');await expect.poll(()=>playback(page)).toBe(before+2);await closed(page);
- // A deliberate Tab visit is a real control focus and retains native activation.
+ // Keyboard focus stays visible without changing the playback shortcut.
  await page.keyboard.press('Tab');await trigger.focus();await expect(trigger).toBeFocused();
  expect(await trigger.evaluate(el=>getComputedStyle(el).outlineStyle)).toBe('solid');
- await page.keyboard.press('Space');await expect(page.locator('.section-dropdown')).toBeVisible();expect(await playback(page)).toBe(before+2);await page.keyboard.press('Escape');await closed(page);
+ await page.keyboard.press('Space');await expect.poll(()=>playback(page)).toBe(before+3);await closed(page);
+ await page.keyboard.press('Enter');await expect(page.locator('.section-dropdown')).toBeVisible();expect(await playback(page)).toBe(before+3);await page.keyboard.press('Escape');await closed(page);
 });
 test('collapse reverses the same timeline and outside scroll cannot truncate its exit',async({page})=>{
  await page.addInitScript(()=>{const play=Animation.prototype.play;Animation.prototype.play=function(){if(this.id.startsWith('menu-')){this.pause();return;}play.call(this);};});

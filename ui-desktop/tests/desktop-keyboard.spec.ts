@@ -1,0 +1,94 @@
+import {expect,test,type Page} from '@playwright/test';
+import {settleAnimations} from './support/ui';
+
+async function playAlbum(page:Page){
+ await page.goto('/?fixture=1');
+ await page.getByRole('button',{name:'Open Bubblewrap Lagoon',exact:true}).click();
+ await page.getByRole('button',{name:'Play collection',exact:true}).click();
+ await settleAnimations(page);
+}
+
+function playbackActions(page:Page){
+ return page.evaluate(()=>(window as unknown as {__musicosCalls:{command:string;args:{action:{type:string}}}[]})
+  .__musicosCalls.filter(call=>call.command==='playback').map(call=>call.args.action.type));
+}
+
+test('Space pauses once from a range or mini-player button and does not consume search text',async({page})=>{
+ await playAlbum(page);
+ await page.getByRole('slider',{name:'Playback position',exact:true}).focus();
+ await page.keyboard.down('Space');
+ await page.keyboard.down('Space');
+ await page.keyboard.up('Space');
+ const bar=page.getByRole('region',{name:'Now playing'});
+ await expect(bar.getByRole('button',{name:'Play',exact:true})).toBeVisible();
+ await expect.poll(()=>playbackActions(page)).toEqual(['play','toggle']);
+
+ await page.keyboard.press('ControlOrMeta+k');
+ const search=page.getByRole('combobox',{name:'SuperCommand search'});
+ await expect(search).toBeFocused();
+ await search.fill('Bubblewrap');
+ await page.keyboard.press('Space');
+ await expect(search).toHaveValue('Bubblewrap ');
+ expect(await playbackActions(page)).toEqual(['play','toggle']);
+ await page.keyboard.press('Escape');
+ await expect(search).toHaveCount(0);
+
+ await page.getByRole('button',{name:'musicOS actions',exact:true}).click();
+ await page.getByRole('menuitem',{name:'Mini Player',exact:true}).click();
+ const mini=page.getByRole('region',{name:'Mini Player',exact:true});
+ await expect(mini).toBeVisible();
+ const next=mini.getByRole('button',{name:'Next track',exact:true});
+ await page.keyboard.press('Tab');
+ await next.focus();
+ await page.keyboard.press('Space');
+ await expect(mini.getByRole('button',{name:'Pause',exact:true})).toBeVisible();
+ expect(await playbackActions(page)).toEqual(['play','toggle','toggle']);
+});
+
+test('Tab stays in the app, wraps in the search dialog and restores focus on Escape',async({page})=>{
+ await page.goto('/?fixture=1');
+ await settleAnimations(page);
+ const skip=page.locator('.skip-link');
+ await page.keyboard.press('Tab');
+ await expect(skip).toBeFocused();
+ await page.keyboard.press('Shift+Tab');
+ expect(await page.evaluate(()=>document.hasFocus()&&document.activeElement!==document.body)).toBe(true);
+ await page.keyboard.press('Tab');
+ await expect(skip).toBeFocused();
+
+ const opener=page.getByRole('button',{name:'Search music and commands',exact:true});
+ await opener.click();
+ const dialog=page.getByRole('dialog',{name:'SuperCommand',exact:true});
+ const field=dialog.getByRole('combobox');
+ await expect(field).toBeFocused();
+ await field.fill('zzzz-no-songs-found');
+ const close=dialog.getByRole('button',{name:'Close SuperCommand',exact:true});
+ await expect(dialog.getByText('No matches.',{exact:false})).toBeVisible();
+ await page.keyboard.press('Shift+Tab');
+ await expect(close).toBeFocused();
+ await page.keyboard.press('Tab');
+ await expect(field).toBeFocused();
+ await page.keyboard.press('Escape');
+ await expect(dialog).toHaveCount(0);
+ await expect(opener).toBeFocused();
+});
+
+test('Tab enters Quick Audio and wraps to the close button instead of leaving the popover',async({page})=>{
+ await page.goto('/?fixture=1');
+ await settleAnimations(page);
+ const quality=page.locator('.now-playing').getByRole('button',{name:/Audio quality/});
+ await quality.click();
+ const audio=page.getByRole('dialog',{name:'Audio controls',exact:true});
+ const close=audio.getByRole('button',{name:'Close audio controls',exact:true});
+ const details=audio.getByText('Playback details',{exact:true});
+ await expect(audio).toBeVisible();
+ await page.keyboard.press('Tab');
+ await expect(close).toBeFocused();
+ await page.keyboard.press('Shift+Tab');
+ await expect(details).toBeFocused();
+ await page.keyboard.press('Tab');
+ await expect(close).toBeFocused();
+ await page.keyboard.press('Escape');
+ await expect(audio).not.toBeVisible();
+ await expect(quality).toBeFocused();
+});

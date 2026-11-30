@@ -64,7 +64,7 @@ test('windowed visualizer controls fit and work at the Compact Mini Player minim
  await expect(player).toHaveCount(0);
 });
 
-test('Space pauses after a pointer click on Next but activates keyboard-focused Next',async({page})=>{
+test('Space toggles playback on pointer- or keyboard-focused Next',async({page})=>{
  await page.goto('/visualizer-proof.html?lyrics=timed');
  await page.getByRole('button',{name:'Open visualizer'}).click();
  await page.mouse.move(400,100);
@@ -85,8 +85,11 @@ test('Space pauses after a pointer click on Next but activates keyboard-focused 
  await page.keyboard.press('Tab');
  await expect(next).toBeFocused();
  await page.keyboard.press('Space');
+ await expect(action).toHaveText('toggle');
+ await expect(pause).toBeVisible();
+ await page.keyboard.press('Enter');
  await expect(action).toHaveText('next');
- await expect(play).toBeVisible();
+ await expect(pause).toBeVisible();
 });
 
 test('Space closes pointer-opened visualizer options without toggling playback',async({page})=>{

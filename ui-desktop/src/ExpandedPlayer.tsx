@@ -6,6 +6,7 @@ import {useDepthArtwork} from './depthArtwork';
 import {watchHeart} from './heartVisibility';
 import LyricsView,{LiquidScene} from './LyricsView';
 import {usePlayerChrome} from './usePlayerChrome';
+import {playbackSpace} from './desktopKeyboard';
 import './lyrics.css';
 import './playerPolish.css';
 import {useEffect,useLayoutEffect,useRef,useState,type CSSProperties,type KeyboardEvent as ReactKeyboardEvent} from 'react';
@@ -71,16 +72,14 @@ export default function ExpandedPlayer({background="flowing",layout="compact",on
 
  const sceneTheme={...theme,'--player-scene-surface':(theme as Record<string,string>)['--surface-color']??'#17222a'} as CSSProperties;
  const playbackKeyDown=(event:ReactKeyboardEvent<HTMLDialogElement>)=>{
-  if(event.code!=='Space'||event.defaultPrevented||event.metaKey||event.ctrlKey||event.altKey)return;
+  if(!track||!playbackSpace(event.nativeEvent))return;
   const target=event.target as Element;
   const surface=target.closest('dialog,[role=dialog],[role=alertdialog],[popover]');
   if(surface&&surface!==event.currentTarget)return;
-  if(target.closest('input,textarea,select,[role=menu],[data-native-space]'))return;
-  if(target.closest('button')&&document.documentElement.dataset.inputModality!=='pointer')return;
-  event.preventDefault();event.stopPropagation();
-  if(!event.repeat&&track)void onAction({type:'toggle'});
+  event.preventDefault();
+  if(!event.repeat)void onAction({type:'toggle'});
  };
- return <dialog ref={dialog} style={sceneTheme} className="expanded-player" data-background={background} data-visualizer={visualizerMode||undefined} data-visualizer-cover={visualizerMode&&!visualizerCover?'hidden':undefined} data-fullscreen={full||undefined} data-layout={layout} data-view={view} data-composition={view==='playing'?'single':'split'} data-chrome={chrome} data-native-titlebar={native&&!full&&/Mac/.test(navigator.platform)||undefined} aria-label="Music player" inert={!open} aria-hidden={!open||undefined} onCancel={event=>{if(event.target!==event.currentTarget||event.defaultPrevented)return;event.preventDefault();if(!menuEscape.current&&!document.querySelector('[role=menu]:not([inert])'))dismiss.current();}} onKeyDown={playbackKeyDown}>
+ return <dialog ref={dialog} style={sceneTheme} className="expanded-player" data-background={background} data-visualizer={visualizerMode||undefined} data-visualizer-cover={visualizerMode&&!visualizerCover?'hidden':undefined} data-fullscreen={full||undefined} data-layout={layout} data-view={view} data-composition={view==='playing'?'single':'split'} data-chrome={chrome} data-native-titlebar={native&&!full&&/Mac/.test(navigator.platform)||undefined} aria-label="Music player" inert={!open} aria-hidden={!open||undefined} onCancel={event=>{if(event.target!==event.currentTarget||event.defaultPrevented)return;event.preventDefault();if(!menuEscape.current&&!document.querySelector('[role=menu]:not([inert])'))dismiss.current();}} onKeyDownCapture={playbackKeyDown}>
   <div className="expanded-player-windowbar" aria-hidden="true" onMouseDown={event=>dragWindow(event,onWindowError)}/>
   {!visualizerMode&&background==='flowing'&&<LiquidScene active={open} moving playing={player.is_playing} cover={view==='lyrics'&&previewTrack?previewTrack.cover_art_path:cover}/>}<header className="expanded-player-header" inert={chrome==='hidden'} aria-hidden={chrome==='hidden'||undefined}><PlayerViewCycle value={view} onChange={changeView}/>{visualizerControls}<div className="expanded-header-actions"><button className="lyrics-fullscreen" aria-label={full?'Exit full screen':'Full screen'} title={full?'Exit full screen':'Full screen'} onClick={()=>void toggleFull()}><Icon name={full?'exitFullscreen':'fullscreen'}/></button><Overflow items={artworkActions}/><button className="expanded-player-close" aria-label="Close player" onClick={onClose} autoFocus><Icon name="controlClose"/></button></div></header>
   {visualizerStatus}{actionError&&<p className="inline-error" role="alert">{actionError}</p>}<div className="expanded-player-content"><div className="expanded-song-column">
