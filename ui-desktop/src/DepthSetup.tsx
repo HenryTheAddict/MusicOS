@@ -14,7 +14,7 @@ const available=native||(import.meta.env.DEV&&new URLSearchParams(location.searc
 export function DepthToggle({enabled,onChange}:{enabled:boolean;onChange:(enabled:boolean)=>void}){
  const active=useViewActive();
  const [supported,setSupported]=useState(false);
- useEffect(()=>{if(!active||!available)return;let alive=true;void displayData('depth_setup',{action:'status'}).then(value=>{if(alive)setSupported(value.supported);}).catch(()=>{});return()=>{alive=false;};},[active]);
+ useEffect(()=>{if(!active||!native)return;let alive=true;void displayData('depth_setup',{action:'status'}).then(value=>{if(alive)setSupported(value.supported);}).catch(()=>{});return()=>{alive=false;};},[active]);
  return <div className="depth-setup"><div className="depth-setup-heading"><Icon name="depth"/><ThemedSwitch label="Depth artwork" checked={enabled} disabled={!supported} onChange={onChange}/></div><p>Uses a local depth model. Covers stay visible without one.</p><button className="soft-action" onClick={()=>openModels()}>Manage models</button></div>;
 }
 
