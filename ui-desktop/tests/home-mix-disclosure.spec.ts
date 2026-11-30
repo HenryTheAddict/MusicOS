@@ -19,6 +19,25 @@ test('an unchanged Home mix suggestion previews automatically after setup',async
  await idea.click();
  await expect(dialog.getByRole('region',{name:'Sparklist preview',exact:true})).toBeVisible();
 });
+test('clearing a resumed Home mix seed prevents preview when analysis finishes',async({page})=>{
+ await page.goto('/?fixture=1');
+ const idea=page.locator('.home-new-mixes').getByRole('button').first();
+ const dialog=page.getByRole('dialog',{name:'Create Sparklist',exact:true});
+ await idea.click();
+ await dialog.getByRole('button',{name:'Manage models',exact:true}).click();
+ await expect(page.getByRole('tab',{name:'Models',exact:true})).toHaveAttribute('aria-selected','true');
+ await chooseSection(page,'Library');
+ await idea.click();
+ await expect(dialog.getByRole('button',{name:'Manage models',exact:true})).toBeVisible();
+ await dialog.getByRole('button',{name:'Clear starting song',exact:true}).click();
+ await page.evaluate(()=>{
+  history.replaceState(null,'','?fixture=1&sparkReady=1');
+  window.dispatchEvent(new Event('musicos-audio-rescanned'));
+ });
+ await expect(dialog.getByRole('button',{name:'Choose for me',exact:true})).toBeEnabled();
+ await expect(dialog.getByRole('button',{name:'Preview Sparklist',exact:true})).toBeDisabled();
+ expect(await page.evaluate(()=>(window as any).__musicosCalls.filter((c:any)=>c.command==='sparklist'&&c.args?.request?.action==='preview').length)).toBe(0);
+});
 test('the same mix suggestion resumes its draft and Escape discards it',async({page})=>{
  await page.goto('/?fixture=1');
  const idea=page.locator('.home-new-mixes').getByRole('button').first();
