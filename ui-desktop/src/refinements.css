@@ -873,3 +873,6 @@ button:focus-visible,a:focus-visible,summary:focus-visible { outline:2px solid v
 /* Missing portraits use their full theme-owned silhouette. The supplied SVG
    is transparent; never put a white export tile inside another portrait. */
 .app-shell .card-artwork>.cover.portrait.placeholder{box-sizing:border-box;background-image:linear-gradient(135deg,color-mix(in srgb,var(--accent) 16%,var(--control-surface)),var(--control-surface))!important;background-color:var(--control-surface)!important;border:1px solid var(--control-border);padding:24%;object-fit:contain;border-radius:32%;}
+.wordmark { font-weight:inherit; letter-spacing:-.035em; }
+.wordmark-light { font-weight:300; letter-spacing:-.01em; }
+.wordmark-bold { font-weight:900; }

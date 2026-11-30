@@ -5,6 +5,7 @@ import {Icon} from './components';
 import {appearance,themePalette,readableInk,secondaryInk} from './appearance';
 import {animateOwned} from './presentationMotion';
 import {product} from './product';
+import {Wordmark} from './Wordmark';
 import type {Preferences,Task,Palette} from './types';
 const steps=['Appearance','Music folders'];
 export default function Onboarding({preferences,artPalette,task,songs,onImport,onFinish,onDismiss}:{preferences:Preferences;artPalette?:Palette|null;task:Task;songs:number;onImport:()=>Promise<string[]>;onFinish:(preferences:Preferences,devices:boolean)=>Promise<boolean>;onDismiss:()=>void}){
@@ -21,7 +22,7 @@ export default function Onboarding({preferences,artPalette,task,songs,onImport,o
  async function add(){setPicking(true);setError('');try{const selected=await onImport();if(selected.length)setFolders(old=>[...new Set([...old,...selected])]);}catch(e){setError(errorText(e));}finally{setPicking(false);}}
  return <dialog ref={dialog} className="onboarding" data-step={step} data-native-titlebar={native&&/Mac/.test(navigator.platform)} style={style} aria-labelledby="onboarding-title" onCancel={event=>{event.preventDefault();if(!pending&&!picking)onDismiss();}}>
   {native&&/Mac/.test(navigator.platform)&&<div className="onboarding-drag-region" onMouseDown={event=>dragWindow(event,()=>{})}/>}
-  <header className="onboarding-top"><span><Icon name="Album"/>{product.name}<small>Setup</small></span><button aria-label="Close setup" disabled={pending||picking} onClick={onDismiss}><Icon name="controlClose"/></button></header>
+  <header className="onboarding-top"><span><Icon name="Album"/><Wordmark/><small>Setup</small></span><button aria-label="Close setup" disabled={pending||picking} onClick={onDismiss}><Icon name="controlClose"/></button></header>
   <div className="onboarding-layout">
    <aside className="onboarding-aside">
     <div className="onboarding-preview" aria-hidden="true" inert>
