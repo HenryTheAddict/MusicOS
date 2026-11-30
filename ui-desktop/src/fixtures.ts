@@ -162,6 +162,7 @@ let integrationStatus = {
 };
 let fixtureModelStarted=0,fixtureModelInstalled=false;
 const fixtureDepthModels={f32:{ready:true,started:0,total:99188950},f16:{ready:false,started:0,total:49819122}};
+const fixtureStemModel={ready:false,started:0,total:180534758};
 let player: Playback = { ...emptyPlayback };
 if(new URLSearchParams(location.search).has('lyrics'))player={...player,track:tracks[0],queue:tracks.slice(0,2),queue_index:0,position:5,is_playing:false};
 let preferences:Preferences={...defaultPreferences,display_name:"Henry",onboarding_version:1,...(JSON.parse(localStorage.getItem("musicos-fixture-preferences")??"null")??{})};
@@ -209,6 +210,14 @@ export async function fixtureCall(
       return {supported:true,ready:model.ready,running:!!model.started,downloaded:model.ready?model.total:0,total:model.total,error:null,revision:'fixture',variant};
     }
     case 'depth_artwork': return {fresh:new URLSearchParams(location.search).has('freshDepth'),photo:a.path,map:'data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256"><defs><radialGradient id="g"><stop stop-color="white"/><stop offset="1" stop-color="black"/></radialGradient></defs><rect width="256" height="256" fill="url(#g)"/></svg>')};
+    case 'stem_setup': {
+      const model=fixtureStemModel;
+      if(a.action==='install')model.started=Date.now();
+      if(a.action==='cancel'||a.action==='remove')model.started=0;
+      if(a.action==='remove')model.ready=false;
+      if(model.started&&Date.now()-model.started>100){model.started=0;model.ready=true;}
+      return {supported:true,ready:model.ready,running:!!model.started,downloaded:model.ready?model.total:0,total:model.total,error:null};
+    }
     case 'artwork_performance': return;
     case 'audio_tempos': return {running:false,tempos:JSON.parse(localStorage.getItem('musicos-fixture-analysis')??'[]')};
     case 'audio_analysis': return {running:false,paused:false,processed:0,total:0,features:JSON.parse(localStorage.getItem('musicos-fixture-analysis')??'[]'),errors:[]};

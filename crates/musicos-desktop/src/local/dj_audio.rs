@@ -37,6 +37,7 @@ pub enum Command {
         deck: usize,
         generation: u64,
         source_frame: f64,
+        separated: bool,
     },
     Activate(usize),
     Plan(Schedule),
@@ -123,6 +124,7 @@ pub struct Mixer {
     decks: [Consumer<Frame>; 2],
     commands: Consumer<Command>,
     generations: [u64; 2],
+    separated: [bool; 2],
     positions: [f64; 2],
     active: usize,
     plan: Option<Schedule>,
@@ -143,6 +145,7 @@ pub struct Mixer {
     clock: Arc<Clock>,
     eq: super::listening::EqProcessor,
     stems: super::stems::StemSeparator,
+    requested_stems: super::stems::Stems,
     room: super::listening::Reverb,
     meter: Producer<[f32; 2]>,
 }
@@ -239,6 +242,7 @@ pub fn create(buffer_frames: usize) -> (Control, Mixer) {
             decks: [ar, br],
             commands: cr,
             generations: [0; 2],
+            separated: [false; 2],
             positions: [0.; 2],
             active: 0,
             plan: None,
@@ -260,6 +264,7 @@ pub fn create(buffer_frames: usize) -> (Control, Mixer) {
             meter,
             eq: Default::default(),
             stems: Default::default(),
+            requested_stems: Default::default(),
             room: Default::default(),
         },
     )
@@ -289,6 +294,7 @@ impl Mixer {
                     deck,
                     generation,
                     source_frame,
+                    separated,
                 } => {
                     if deck < 2 {
                         if deck == self.active {
@@ -296,8 +302,10 @@ impl Mixer {
                             self.fade_left = 960;
                         }
                         self.pending[deck] = None;
+                        self.separated[deck] = separated;
                         if deck == self.active {
                             self.room.clear();
+                            self.update_stem_mode();
                             self.stems.reset();
                             self.flushing = 0;
                         }
@@ -314,6 +322,7 @@ impl Mixer {
                 Command::Activate(deck) => {
                     if deck < 2 {
                         self.active = deck;
+                        self.update_stem_mode();
                         self.clock.active.store(deck as u64, Ordering::Relaxed);
                         self.cancel();
                     }
@@ -333,7 +342,8 @@ impl Mixer {
                 Command::Pause(paused) => self.paused = paused,
                 Command::Equalizer(coeff, revision) => {
                     self.eq.set(coeff);
-                    self.stems.set(coeff.stems);
+                    self.requested_stems = coeff.stems;
+                    self.update_stem_mode();
                     self.room.set(coeff.reverb);
                     self.room.set_depth(coeff.reverb_depth);
                     self.clock
@@ -411,6 +421,7 @@ impl Mixer {
                     if let Some(plan) = self.plan {
                         if self.pending[plan.incoming].is_some() {
                             self.active = plan.incoming;
+                            self.update_stem_mode();
                             self.clock
                                 .active
                                 .store(self.active as u64, Ordering::Release);
@@ -446,6 +457,7 @@ impl Mixer {
             }
         }
         self.clock.audible_frames[self.active].fetch_add(1, Ordering::Relaxed);
+        let separate = self.separated[self.active];
         let mut output = outgoing.samples;
         if let (Some(plan), Some(elapsed)) = (self.plan, self.elapsed) {
             if let Some(incoming) = self.read(plan.incoming) {
@@ -486,7 +498,18 @@ impl Mixer {
             }
         }
         self.clock.rendered_frames.fetch_add(1, Ordering::Relaxed);
-        self.process_output(output)
+        let samples = self.process_output(output);
+        if self.separated[self.active] != separate {
+            self.update_stem_mode();
+        }
+        samples
+    }
+    fn update_stem_mode(&mut self) {
+        self.stems.set(if self.separated[self.active] {
+            super::stems::Stems::Mix
+        } else {
+            self.requested_stems
+        });
     }
     fn process_output(&mut self, output: [f32; 2]) -> [f32; 2] {
         let equalized = self.eq.process(self.stems.process(output));
@@ -645,6 +668,7 @@ mod tests {
                     deck,
                     generation: 1,
                     source_frame: start,
+                    separated: false,
                 })
                 .unwrap();
             let count = if deck == 0 { 1200 } else { 16 };
@@ -684,6 +708,52 @@ mod tests {
         assert_eq!(c.clock.underruns.load(Ordering::Acquire), 0);
     }
     #[test]
+    fn ai_stem_audio_bypasses_the_fft_separator() {
+        use super::super::stems::Stems;
+        let (mut control, mut mixer) = create(8);
+        control
+            .commands
+            .push(Command::Reset {
+                deck: 0,
+                generation: 1,
+                source_frame: 0.,
+                separated: true,
+            })
+            .unwrap();
+        control
+            .commands
+            .push(Command::Equalizer(
+                super::super::listening::Listening {
+                    stems: Stems::Vocals,
+                    ..Default::default()
+                }
+                .coefficients(),
+                1,
+            ))
+            .unwrap();
+        control.commands.push(Command::Pause(false)).unwrap();
+        control.decks[0]
+            .push(Frame {
+                samples: [0.25, 0.],
+                generation: 1,
+                ..Default::default()
+            })
+            .unwrap();
+        mixer.frame();
+        assert!(!mixer.stems.active());
+        control
+            .commands
+            .push(Command::Reset {
+                deck: 0,
+                generation: 2,
+                source_frame: 1.,
+                separated: false,
+            })
+            .unwrap();
+        mixer.frame();
+        assert!(mixer.stems.active());
+    }
+    #[test]
     fn eof_plays_out_frames_held_by_the_stem_separator() {
         use super::super::stems::Stems;
         let (mut c, mut mixer) = create(16384);
@@ -692,6 +762,7 @@ mod tests {
                 deck: 0,
                 generation: 1,
                 source_frame: 0.,
+                separated: false,
             })
             .unwrap();
         let listening = |stems| super::super::listening::Listening {

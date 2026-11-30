@@ -589,6 +589,7 @@ struct PlaybackEvent<'a> {
     dj_transition: &'a Option<TransitionStatus>,
     listening: &'a Listening,
     listening_applied: bool,
+    ai_stems_active: bool,
     applied_listening_revision: u64,
     requested_listening_revision: u64,
     applied_reverb: f32,
@@ -623,6 +624,7 @@ impl<'a> PlaybackEvent<'a> {
             dj_transition: &snapshot.dj_transition,
             listening: &snapshot.listening,
             listening_applied: snapshot.listening_applied,
+            ai_stems_active: snapshot.ai_stems_active,
             applied_listening_revision: snapshot.applied_listening_revision,
             requested_listening_revision: snapshot.requested_listening_revision,
             applied_reverb: snapshot.applied_reverb,
@@ -1865,6 +1867,18 @@ async fn depth_setup(app:tauri::AppHandle,action:String,variant:Option<crate::de
  blocking(move||{let variant=variant.unwrap_or_else(||app.state::<AppState>().preferences.lock().unwrap_or_else(|e|e.into_inner()).artwork_depth_model);crate::depth::action(&action,variant)}).await
 }
 #[tauri::command]
+async fn stem_setup(app: tauri::AppHandle, action: String) -> ApiResult<crate::stem_models::Status> {
+    blocking(move || {
+        let runtime = app.path().resource_dir()?.join(crate::platform::onnx_resource());
+        let status = crate::stem_models::setup(&action, &runtime)?;
+        if action == "remove" {
+            app.state::<AppState>().playback.lock().unwrap_or_else(|e| e.into_inner())
+                .send(LocalPlaybackCommand::SetStemRender(None))?;
+        }
+        Ok(status)
+    }).await
+}
+#[tauri::command]
 async fn depth_artwork(app:tauri::AppHandle,path:String,variant:Option<crate::depth::Variant>)->ApiResult<Option<crate::depth::Artwork>>{
  blocking(move||{let state=app.state::<AppState>();let selected={let prefs=state.preferences.lock().unwrap_or_else(|e|e.into_inner());anyhow::ensure!(prefs.artwork_depth,"Enable Depth artwork in Appearance first");prefs.artwork_depth_model};
  anyhow::ensure!(variant.is_none_or(|variant|variant==selected),"The selected depth model changed");
@@ -2061,6 +2075,7 @@ fn open_provider(url: String) -> ApiResult<()> {
             || host == "musicbrainz.org"
             || (host == "lrclib.net" && u.path().starts_with("/api/get/"))
             || (host == "huggingface.co" && u.path().starts_with("/apple/coreml-depth-anything-v2-small"))
+            || (host == "huggingface.co" && u.path() == "/timcsy/demucs-web-onnx")
             || host == "www.last.fm"
             || host == "last.fm"
             || (host == "github.com" && u.path().starts_with("/HenryTheAddict/MusicOS/releases/tag/v"))
@@ -2142,7 +2157,7 @@ pub fn run() {
             audio_analysis, audio_tempos, playlist_file, sparklist,
             present_shell, save_launch_palette, bootstrap, bootstrap_state, library_ready, refresh_library, save_preferences, playback, library_task, activity_jobs, track_waveform,
             cancel_task, inspect_import, metadata_review, metadata_workspace, metadata_edit, metadata_files, lyrics, apple_enrichment, album_metadata, collections, home_activity, spark_recommendations, playlist_suggestions, toggle_favorite, album_info, artist_info, metadata_status, library_source, relocate_source, forget_source, organize_files, audio_specs, discover, cancel_search,
-            visualizer, artwork_palette, cache_artwork, artwork_rendition, portrait_artwork, depth_setup, depth_artwork, dj_diagnostics, artwork_performance, library_artwork, device, wifi_sync, open_provider, integration_status, integration_action, sync_window_chrome, mini_player, mini_resize, window_pin, reveal_track
+            visualizer, artwork_palette, cache_artwork, artwork_rendition, portrait_artwork, depth_setup, depth_artwork, stem_setup, dj_diagnostics, artwork_performance, library_artwork, device, wifi_sync, open_provider, integration_status, integration_action, sync_window_chrome, mini_player, mini_resize, window_pin, reveal_track
         ])
         .setup(move |app| {
             if let Err(error) = crate::desktop_updates::initialize(app.handle()) {
@@ -2197,7 +2212,9 @@ pub fn run() {
             // renderer still exposes its window for diagnosis after a bounded wait.
             let fallback=window.clone();std::thread::spawn(move||{std::thread::sleep(Duration::from_secs(2));if fallback.is_visible().ok()==Some(false){let _=fallback.show();}});
             let handle = app.handle().clone();
+            let stem_runtime = app.path().resource_dir()?.join(crate::platform::onnx_resource());
             std::thread::spawn(move || {
+                let mut stem_renderer = crate::stem_models::PlaybackRenderer::new(stem_runtime);
                 let mut last_sent: Option<LocalPlaybackSnapshot> = None;
                 let mut planned=None;
                 let mut dj_queue_stamp=None;
@@ -2219,6 +2236,7 @@ pub fn run() {
                     if track!=listening_track {listening_track=track;listening_sent=None;}
                     if listening_send_settled(&s,listening_sent.as_ref()) {listening_sent=None;}
                     let wanted=state.preferences.lock().unwrap_or_else(|e|e.into_inner()).listening_for(track);
+                    stem_renderer.update(&s, wanted.stems, &client);
                     if let Some(listening)=listening_to_send(&s,wanted,listening_sent.as_ref()) {listening_sent=Some(listening.clone());let _=client.send(LocalPlaybackCommand::SetListening(listening));}
                     #[cfg(target_os="macos")]
                     {
