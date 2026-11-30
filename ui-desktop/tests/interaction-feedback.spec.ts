@@ -62,9 +62,11 @@ test('card artwork stays free of corner Play buttons and retains keyboard action
  await page.screenshot({animations:'disabled',path:'out/rebuild-qa/transparent-card-play.png'});
  await card.locator('.card-open').focus();await page.keyboard.press('Shift+F10');await expect(page.getByRole('menuitem',{name:'View Artist',exact:true})).toBeVisible();await page.keyboard.press('Escape');await expect(card.locator('.card-open')).toBeFocused();
  await page.getByRole('button',{name:'Open Clockwork Confetti',exact:true}).click();
- const detailPlay=page.getByRole('button',{name:'Play collection',exact:true});await detailPlay.hover();
- await expect(detailPlay).toHaveCSS('background-color','rgba(0, 0, 0, 0)');await expect(detailPlay).toHaveCSS('box-shadow','none');await expect(detailPlay).toHaveCSS('border-radius','0px');
- await page.screenshot({animations:'disabled',path:'out/rebuild-qa/transparent-play-correction.png'});
+ const detailPlay=page.getByRole('button',{name:'Play collection',exact:true});
+ const fill=await detailPlay.evaluate(button=>getComputedStyle(button).backgroundColor);
+ await detailPlay.hover();
+ await expect(detailPlay).not.toHaveCSS('background-color',fill);await expect(detailPlay).toHaveCSS('box-shadow','none');await expect(detailPlay).toHaveCSS('border-radius','50%');
+ await page.screenshot({animations:'disabled',path:'out/rebuild-qa/album-play-hover.png'});
 });
 
 test('pending artist lookup keeps missing portraits sharp and never blurs an album fallback',async({page})=>{

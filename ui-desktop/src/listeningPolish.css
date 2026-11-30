@@ -24,6 +24,14 @@ body:has(.app-shell[data-adaptive=true]) .section-dropdown{background:var(--cont
 .app-shell .collection-actions>button{transition:background-color 140ms ease-out,opacity 140ms ease-out,transform 140ms ease-out;}
 .app-shell .collection-actions>button:active:not(:disabled),.app-shell .transport>.icon-button:active:not(:disabled){transform:scale(.96);}
 .app-shell .album-artist-credits,.app-shell .artist-credit-name{color:var(--ink);}@media(prefers-reduced-motion:reduce){.album-cover-transfer{display:none;}.app-shell .collection-actions>button{transition:none;}.app-shell .collection-actions>button:active:not(:disabled),.app-shell .transport>.icon-button:active:not(:disabled){transform:none;}}
+.app-shell .collection-actions.collection-actions-compact>button{--collection-action-size:2rem;display:grid;place-items:center;width:var(--collection-action-size);height:var(--collection-action-size);min-height:var(--collection-action-size);padding:0;border-radius:50%;background:var(--control-surface);color:var(--ink);transition:background-color 140ms ease-out,scale 140ms ease-out;}
+.app-shell .collection-actions.collection-actions-compact>button:is(:hover,:focus-visible,:active,[data-state=open]):not(:disabled){background:color-mix(in srgb,var(--ink) 12%,var(--control-surface));opacity:1;}
+.app-shell .collection-actions.collection-actions-compact>button:focus-visible{outline:2px solid var(--accent);outline-offset:2px;}
+.app-shell .collection-actions.collection-actions-compact>button:active:not(:disabled){transform:none;scale:.98;}
+.app-shell .collection-actions.collection-actions-compact>button>.icon{width:1.2rem;height:1.2rem;--icon-fill:var(--ink);--icon-stroke:var(--ink);pointer-events:none;}
+.collection-actions-compact>.collection-play>.icon{--transport-top:var(--collection-transport-top,var(--ink));--transport-bottom:var(--collection-transport-bottom,color-mix(in srgb,var(--ink) 80%,var(--accent)));}
+@media(any-pointer:coarse){.app-shell .collection-actions.collection-actions-compact>button{--collection-action-size:max(2rem,44px);}}
+@media(prefers-reduced-motion:reduce){.app-shell .collection-actions.collection-actions-compact>button{transition:none;}.app-shell .collection-actions.collection-actions-compact>button:active:not(:disabled){scale:1;}}
 /* Column labels and navigation are reading controls, including in Dark mode. */
 .app-shell :is(.track-head,.track-heading){color:var(--secondary-ink,var(--ink));opacity:1;}
 .app-shell[data-theme-mode=dark] .sidebar-back{background:var(--control-surface);color:var(--ink);}

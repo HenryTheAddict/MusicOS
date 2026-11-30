@@ -1,4 +1,55 @@
 import {test,expect} from '@playwright/test';
+
+test('album playback actions share the More button footprint and work from the keyboard',async({page})=>{
+ await page.emulateMedia({reducedMotion:'reduce'});
+ await page.goto('/?fixture=1');
+ await page.getByRole('button',{name:'Open Bubblewrap Lagoon',exact:true}).click();
+ const actions=page.locator('.album-footer .collection-actions');
+ const play=actions.getByRole('button',{name:'Play collection',exact:true});
+ const shuffle=actions.getByRole('button',{name:'Shuffle collection',exact:true});
+ const more=actions.getByRole('button',{name:'More actions',exact:true});
+ const measure=(el:Element)=>{
+  const {width,height}=el.getBoundingClientRect();
+  const icon=el.querySelector('svg')!.getBoundingClientRect();
+  const bounds=el.getBoundingClientRect(),style=getComputedStyle(el);
+  return {width,height,radius:style.borderRadius,background:style.backgroundColor,duration:style.transitionDuration,iconX:icon.x+icon.width/2-bounds.x,iconY:icon.y+icon.height/2-bounds.y};
+ };
+ const reference=await more.evaluate(measure);
+ expect(reference.radius).toBe('50%');
+ expect(reference.background).not.toBe('rgba(0, 0, 0, 0)');
+ expect(reference.duration).toBe('0s');
+ expect(reference.iconX).toBeCloseTo(reference.width/2);
+ expect(reference.iconY).toBeCloseTo(reference.height/2);
+ expect(await play.evaluate(measure)).toEqual(reference);
+ expect(await shuffle.evaluate(measure)).toEqual(reference);
+ await expect(shuffle.locator('svg path[stroke-width]')).toHaveCount(2);
+ await play.focus();
+ await page.keyboard.press('Tab');
+ await expect(shuffle).toBeFocused();
+ await expect(shuffle).toHaveCSS('outline-style','solid');
+ await expect(shuffle).not.toHaveCSS('background-color',reference.background);
+ await page.keyboard.press('Space');
+ await expect.poll(()=>page.evaluate(()=>(window as any).__musicosCalls.filter((c:any)=>c.command==='playback').at(-1)?.args.action)).toMatchObject({type:'play',shuffle:true});
+ await page.keyboard.press('Shift+Tab');
+ await expect(play).toBeFocused();
+ await page.keyboard.press('Enter');
+ await expect.poll(()=>page.evaluate(()=>(window as any).__musicosCalls.filter((c:any)=>c.command==='playback').at(-1)?.args.action)).toMatchObject({type:'play',shuffle:false});
+});
+
+test.describe('album playback touch targets',()=>{
+ test.use({hasTouch:true});
+ test('Play, Shuffle and More remain at least 44px square',async({page})=>{
+  await page.goto('/?fixture=1');
+  await page.getByRole('button',{name:'Open Bubblewrap Lagoon',exact:true}).click();
+  const actions=page.locator('.album-footer .collection-actions');
+  for(const name of ['Play collection','Shuffle collection','More actions']){
+   const {width,height}=(await actions.getByRole('button',{name,exact:true}).boundingBox())!;
+   expect(width).toBeGreaterThanOrEqual(44);
+   expect(height).toBeGreaterThanOrEqual(44);
+  }
+ });
+});
+
 test('guest-heavy album headers remain compact and reveal clickable artist names',async({page})=>{
  test.setTimeout(60000);
  for(const width of [720,1280])for(const scale of [80,100,125,150]){
