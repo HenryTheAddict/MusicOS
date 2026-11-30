@@ -35,6 +35,7 @@ pub struct Preferences {
     pub audio_presentation: String,
     pub artwork_parallax:bool,
     pub artwork_depth:bool,
+    pub artwork_depth_model:crate::depth::Variant,
     pub show_song_durations: bool,
     pub show_now_playing_time: bool,
     pub sparklist_beta: bool,
@@ -64,6 +65,7 @@ impl Default for Preferences {
             audio_presentation: "sidebar".into(),
             artwork_parallax:true,
             artwork_depth:false,
+            artwork_depth_model:Default::default(),
             show_song_durations: true,
             show_now_playing_time: true,
             sparklist_beta: false,
@@ -152,6 +154,7 @@ pub fn load_from(path: &Path, legacy: Option<&Path>) -> Preferences {
             }
             if let Some(value)=v["artwork_parallax"].as_bool(){p.artwork_parallax=value;}
             if let Some(value)=v["artwork_depth"].as_bool(){p.artwork_depth=value;}
+            if let Some(value)=v.get("artwork_depth_model"){p.artwork_depth_model=serde_json::from_value(value.clone()).unwrap_or_default();}
             if let Some(value) = v["show_song_durations"].as_bool() { p.show_song_durations=value; }
             if let Some(value) = v["show_now_playing_time"].as_bool() { p.show_now_playing_time=value; }
             if let Some(value) = v["copy_only_non_library_drops"].as_bool() {
@@ -226,6 +229,16 @@ pub fn save(p: &Preferences) -> anyhow::Result<Preferences> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn artwork_depth_model_preserves_legacy_default_and_round_trips(){
+        use crate::depth::Variant;
+        let dir=tempfile::tempdir().unwrap();let path=dir.path().join("prefs.json");
+        std::fs::write(&path,r#"{"artwork_depth":true}"#).unwrap();
+        let mut prefs=load_from(&path,None);assert_eq!(prefs.artwork_depth_model,Variant::F32);assert!(prefs.artwork_depth);
+        prefs.artwork_depth_model=Variant::F16;atomic_write_json(&path,&prefs).unwrap();
+        assert_eq!(load_from(&path,None).artwork_depth_model,Variant::F16);
+        std::fs::write(&path,r#"{"artwork_depth_model":"unknown"}"#).unwrap();
+        assert_eq!(load_from(&path,None).artwork_depth_model,Variant::F32);
+    }
     #[test] fn song_listening_overrides_one_song_and_follows_global_bands(){
         let tmp=tempfile::tempdir().unwrap();let path=tmp.path().join("prefs.json");
         let mut prefs=Preferences::default();prefs.listening.bands=8;prefs.song_listening.insert(7,musicos_desktop::local::listening::Listening{reverb:0.45,..Default::default()});

@@ -4,6 +4,7 @@ import {useLayoutEffect,useSyncExternalStore,useState,useRef,type RefObject} fro
 import {call,native} from './bridge';
 import {ByteCache,reserveTexture,registerTexture,textureBytes} from './depthCache';
 import {springScale} from './motion';
+import type {DepthVariant} from './types';
 type Images={photo:HTMLCanvasElement;depth:HTMLCanvasElement};
 const prepared=new ByteCache<Images>(240*1024*1024,v=>(v.photo.width*v.photo.height+v.depth.width*v.depth.height)*4);
 const masks=new ByteCache<HTMLCanvasElement>(16*1024*1024,v=>v.width*v.height*4);
@@ -31,6 +32,7 @@ export function useDepthArtwork(root:RefObject<HTMLElement|null>,scroll:RefObjec
  const node=root.current,viewport=scroll.current,reduced=matchMedia('(prefers-reduced-motion: reduce)');if(!node||!viewport||!enabled||!active||(!native&&!(import.meta.env.DEV&&new URLSearchParams(location.search).has('depthFixture')))||reduced.matches)return;
  let flingTimer:ReturnType<typeof setTimeout>|undefined,flinging=false;
  let viewLeft=0,viewTop=0,scrolling=false,pointerClientX=-1,pointerClientY=-1;
+ let variant:DepthVariant='f32';
  let modelRevision="",disposed=false,lost=false,suspended=false,resizeTimer:ReturnType<typeof setTimeout>|undefined,ready=false,frame=0,last=0,dirty=true,pending=false,waitingLayout=false,loadFrame=0,velocity=0,previousScroll=viewport.scrollTop,previousScrollTime=performance.now(),readinessTimer:ReturnType<typeof setTimeout>|undefined,baseScroll=0,viewWidth=0,viewHeight=0,clock=0;
  const hero=node.matches('.artist-portrait-stage,.album-artwork-stage,.viewer-depth-stage,.expanded-player-art'),area=hero?node:viewport;const tilting=node.matches('[data-tilt]');
  const interfacePercent=Math.round((parseFloat(getComputedStyle(document.documentElement).fontSize)||16)/16*100);
@@ -77,7 +79,7 @@ export function useDepthArtwork(root:RefObject<HTMLElement|null>,scroll:RefObjec
   const art=[...new Set([...visible,...near])].find(art=>{const img=art.querySelector<HTMLImageElement>('img[data-artwork-path]');return img?.complete&&img.naturalWidth>0&&img.dataset.artworkPath&&!entries.has(art)&&art.dataset.depthUnavailable!==`${img.dataset.artworkPath}:${img.dataset.artworkVersion??'0'}`;});if(!art)return;
   const image=art.querySelector<HTMLImageElement>('img[data-artwork-path]')!,path=image.dataset.artworkPath!,version=image.dataset.artworkVersion??'0',photoSource=image.currentSrc||image.src,key=`${modelRevision}:${path}:${version}`;pending=true;
   let photo:WebGLTexture|null=null,depth:WebGLTexture|null=null,mask:WebGLTexture|null=null;
-  try{let request=requests.get(key);if(!request){request=call('depth_artwork',{path});requests.set(key,request);}const map=await request;
+  try{let request=requests.get(key);if(!request){request=call('depth_artwork',{path,variant});requests.set(key,request);}const map=await request;
    if(disposed||lost||flinging||suspended||!art.isConnected||image.dataset.artworkPath!==path||(image.dataset.artworkVersion??'0')!==version||(image.currentSrc||image.src)!==photoSource)return;
    if(!map){requests.delete(key);art.dataset.depthUnavailable=`${path}:${version}`;setTimeout(()=>{if(!disposed){delete art.dataset.depthUnavailable;scheduleLoad();}},2000);return;}
    const full=art.classList.contains("viewer-artwork"),preparedKey=`${map.identity??key}:${full}:${photoSource}`;
@@ -143,14 +145,14 @@ export function useDepthArtwork(root:RefObject<HTMLElement|null>,scroll:RefObjec
  };
  const fallback=()=>{if(disposed||lost)return;wrapper.style.visibility='hidden';lost=true;cancelAnimationFrame(frame);for(const art of observed)delete art.dataset.depthReady;canvas.style.visibility='hidden';if(!reduced.matches&&recoveries.current<2){recoveries.current++;resizeTimer=setTimeout(()=>{if(!disposed)setViewportEpoch(epoch=>epoch+1);},250);}};
  const contextLost=(e:Event)=>{e.preventDefault();fallback();};canvas.addEventListener('webglcontextlost',contextLost);
- const readiness=(e:Event)=>{const next=!!(e as CustomEvent).detail;if(next===ready)return;ready=next;if(!ready){for(const art of observed)remove(art);}else{for(const art of observed)delete art.dataset.depthUnavailable;checkReady();}schedule();};
+ const readiness=()=>setViewportEpoch(epoch=>epoch+1);
  const invalidated=()=>{for(const art of observed)delete art.dataset.depthUnavailable;scan();};
  window.addEventListener('musicos-artwork-invalidated',invalidated);
  const imageLoaded=()=>{scan();};node.addEventListener('load',imageLoaded,true);
  const motionChanged=()=>{if(reduced.matches)fallback();};
  viewport.addEventListener('scroll',scrolled,{passive:true});node.addEventListener('pointermove',pointer);node.addEventListener('musicos-grid-layout',resize);window.addEventListener('resize',rebuild);window.visualViewport?.addEventListener('resize',rebuild);window.addEventListener('musicos-depth-ready',readiness);reduced.addEventListener('change',motionChanged);
  for(const event of ['pointerover','pointerout','focusin','focusout'])node.addEventListener(event,hover);
- const checkReady=()=>void call('depth_setup',{action:'status'}).then(s=>{if(disposed)return;ready=s.ready;modelRevision=s.revision??"current";scan();if(s.running&&!suspended)readinessTimer=setTimeout(checkReady,1500);}).catch(()=>{});checkReady();scan();
+ const checkReady=()=>void call('depth_setup',{action:'status'}).then(s=>{if(disposed)return;ready=s.ready;variant=s.variant??'f32';modelRevision=`${s.revision??'current'}:${variant}`;scan();if(s.running&&!suspended)readinessTimer=setTimeout(checkReady,1500);}).catch(()=>{});checkReady();scan();
  visibility.current=isVisible=>{
   suspended=!isVisible;clearTimeout(readinessTimer);
   if(suspended){cancelAnimationFrame(frame);cancelAnimationFrame(loadFrame);frame=loadFrame=0;last=0;wrapper.style.visibility='hidden';

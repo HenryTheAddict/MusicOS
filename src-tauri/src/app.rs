@@ -1853,12 +1853,15 @@ fn dj_diagnostics()->Vec<musicos_desktop::local::dj_diagnostics::Record>{musicos
 #[tauri::command]
 async fn artwork_performance(sample:crate::depth::FrameMetrics)->ApiResult<()>{blocking(move||crate::depth::record_metrics(sample)).await}
 #[tauri::command]
-async fn depth_setup(action:String)->ApiResult<crate::depth::Status>{blocking(move||crate::depth::action(&action)).await}
+async fn depth_setup(app:tauri::AppHandle,action:String,variant:Option<crate::depth::Variant>)->ApiResult<crate::depth::Status>{
+ blocking(move||{let variant=variant.unwrap_or_else(||app.state::<AppState>().preferences.lock().unwrap_or_else(|e|e.into_inner()).artwork_depth_model);crate::depth::action(&action,variant)}).await
+}
 #[tauri::command]
-async fn depth_artwork(app:tauri::AppHandle,path:String)->ApiResult<Option<crate::depth::Artwork>>{
- blocking(move||{let state=app.state::<AppState>();anyhow::ensure!(state.preferences.lock().unwrap_or_else(|e|e.into_inner()).artwork_depth,"Enable Depth artwork in Appearance first");
+async fn depth_artwork(app:tauri::AppHandle,path:String,variant:Option<crate::depth::Variant>)->ApiResult<Option<crate::depth::Artwork>>{
+ blocking(move||{let state=app.state::<AppState>();let selected={let prefs=state.preferences.lock().unwrap_or_else(|e|e.into_inner());anyhow::ensure!(prefs.artwork_depth,"Enable Depth artwork in Appearance first");prefs.artwork_depth_model};
+ anyhow::ensure!(variant.is_none_or(|variant|variant==selected),"The selected depth model changed");
  let source=Path::new(&path).canonicalize()?;anyhow::ensure!(state.artwork.lock().unwrap_or_else(|e|e.into_inner()).contains(&source),"Depth source is not registered artwork");
- let (map,fresh)=crate::depth::reported(&source)?;map.map(|map|{let mut result=crate::depth::textures(&source,&map)?;result.fresh=fresh;Ok(result)}).transpose()}).await
+ let (map,fresh)=crate::depth::generate_report(&crate::depth::root(),&source,selected)?;map.map(|map|{let mut result=crate::depth::textures(&source,&map)?;result.fresh=fresh;Ok(result)}).transpose()}).await
 }
 #[tauri::command]
 async fn portrait_artwork(app:tauri::AppHandle,path:String)->ApiResult<String>{

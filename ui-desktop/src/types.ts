@@ -90,6 +90,7 @@ export interface Preferences {
   coverflow_colors: boolean;
   artwork_parallax?:boolean;
   artwork_depth?:boolean;
+  artwork_depth_model?:DepthVariant;
   show_song_durations?:boolean;
   show_now_playing_time?:boolean;
   sparklist_beta?:boolean;
@@ -278,7 +279,8 @@ export interface StructuralAnalysis {version:string;duration:number;energy:numbe
 
 export type MetadataStatus = {cached:number;checking:number;unavailable:number;retryable:number};
 
-export type DepthStatus={supported:boolean;ready:boolean;running:boolean;downloaded:number;total:number;error:string|null;revision:string;attribution:string};
+export type DepthVariant='f32'|'f16';
+export type DepthStatus={supported:boolean;ready:boolean;running:boolean;downloaded:number;total:number;error:string|null;revision:string;variant:DepthVariant};
 
 export type DepthArtwork={photo:string;map:string;full_map?:string;identity?:string;fresh?:boolean};
 

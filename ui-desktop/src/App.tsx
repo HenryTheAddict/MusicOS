@@ -206,6 +206,7 @@ export default function App() {
   useEffect(()=>setFeedbackSettings(preferences.trackpad_feedback),[preferences.trackpad_feedback]);
   useEffect(installInteractionFeedback,[]);
   const savedSparkBeta=useRef(defaultPreferences.sparklist_beta);
+  const savedDepthModel=useRef(defaultPreferences.artwork_depth_model??'f32');
   useSmoothCorners();
   useWindowContour(native&&/Mac/.test(navigator.platform));
   const [miniMode,setMiniMode]=useState<'normal'|'tall'|'queue'>('normal');
@@ -373,7 +374,7 @@ export default function App() {
     let cleanups: (() => void)[] = [];
     let gone = false;
     const lightweight=call("bootstrap_state").then(data=>{
-      if(gone)return;bootstrapSucceeded.current=!data.preference_error;savedSparkBeta.current=data.preferences.sparklist_beta;setPreferences(data.preferences);setPlayer(data.playback);setTask(data.task);
+      if(gone)return;bootstrapSucceeded.current=!data.preference_error;savedSparkBeta.current=data.preferences.sparklist_beta;savedDepthModel.current=data.preferences.artwork_depth_model??'f32';setPreferences(data.preferences);setPlayer(data.playback);setTask(data.task);
       if(data.preference_error)setSaveError(data.preference_error);
     });
     const libraryLoad=call("refresh_library").then(data=>{if(!gone){librarySucceeded.current=true;setLibrary(data);}});
@@ -687,7 +688,7 @@ export default function App() {
     savingPreferences.current=true;
     savePromise.current=(async()=>{
       let success=true;
-      try {while(savePending.current){const latest=savePending.current;savePending.current=null;try {await call("save_preferences",{preferences:latest});if(savedSparkBeta.current!==latest.sparklist_beta){savedSparkBeta.current=latest.sparklist_beta;invalidateDisplay('sparklist');}if(mounted.current)setSaveError("");}catch(e){success=false;if(mounted.current)setSaveError(`Could not save settings. ${errorText(e)}`);}}}
+      try {while(savePending.current){const latest=savePending.current;savePending.current=null;try {await call("save_preferences",{preferences:latest});if(savedSparkBeta.current!==latest.sparklist_beta){savedSparkBeta.current=latest.sparklist_beta;invalidateDisplay('sparklist');}const depthModel=latest.artwork_depth_model??'f32';if(savedDepthModel.current!==depthModel){savedDepthModel.current=depthModel;window.dispatchEvent(new Event('musicos-depth-ready'));}if(mounted.current)setSaveError("");}catch(e){success=false;if(mounted.current)setSaveError(`Could not save settings. ${errorText(e)}`);}}}
       finally {savingPreferences.current=false;}
       return success;
     })();
