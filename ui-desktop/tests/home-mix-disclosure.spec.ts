@@ -1,10 +1,23 @@
 import {test,expect} from '@playwright/test';
-import {openSparklistCreator} from './support/ui';
+import {chooseSection,openSparklistCreator} from './support/ui';
 test('new mix ideas remain visible without saved mixes and preview through the real generation workflow',async({page})=>{
  await page.addInitScript(()=>{localStorage.setItem('musicos-fixture-home-activity',JSON.stringify({frequent:[{id:1,plays:14},{id:13,plays:8}],recent:[1,13]}));});await page.goto('/?fixture=1&sparkReady=1');const ideas=page.locator('.home-new-mixes');await expect(ideas.getByRole('button')).toHaveCount(3);const before=await page.evaluate(()=>localStorage.getItem('musicos-fixture-collections'));await ideas.getByRole('button').first().click();await expect(page.getByRole('region',{name:'Sparklist preview',exact:true})).toBeVisible();expect(await page.evaluate(()=>localStorage.getItem('musicos-fixture-collections'))).toBe(before);expect(await page.evaluate(()=>(window as any).__musicosCalls.filter((c:any)=>c.command==='sparklist'&&c.args?.request?.action==='save').length)).toBe(0);await page.keyboard.press('Escape');await expect(ideas.getByRole('button').first()).toBeFocused();
 });
 test('missing setup has a visible path and no hidden generation',async({page})=>{
  await page.goto('/?fixture=1');await expect(page.getByRole('heading',{name:'Mix suggestions',exact:true})).toBeVisible();expect(await page.evaluate(()=>(window as any).__musicosCalls.filter((c:any)=>c.command==='sparklist'&&c.args?.request?.action==='preview').length)).toBe(0);await page.locator('.home-new-mixes button').first().click();await expect(page.getByRole('dialog',{name:'Create Sparklist',exact:true})).toBeVisible();await expect(page.getByRole('switch',{name:'Experimental audio Sparklist beta',exact:true})).toBeVisible();
+});
+test('an unchanged Home mix suggestion previews automatically after setup',async({page})=>{
+ await page.goto('/?fixture=1');
+ const idea=page.locator('.home-new-mixes').getByRole('button').first();
+ const dialog=page.getByRole('dialog',{name:'Create Sparklist',exact:true});
+ await idea.click();
+ await expect(dialog.getByRole('button',{name:'Clear starting song',exact:true})).toBeVisible();
+ await dialog.getByRole('button',{name:'Manage models',exact:true}).click();
+ await expect(page.getByRole('tab',{name:'Models',exact:true})).toHaveAttribute('aria-selected','true');
+ await page.evaluate(()=>history.replaceState(null,'','?fixture=1&sparkReady=1'));
+ await chooseSection(page,'Library');
+ await idea.click();
+ await expect(dialog.getByRole('region',{name:'Sparklist preview',exact:true})).toBeVisible();
 });
 test('the same mix suggestion resumes its draft and Escape discards it',async({page})=>{
  await page.goto('/?fixture=1');
@@ -16,11 +29,14 @@ test('the same mix suggestion resumes its draft and Escape discards it',async({p
  await mood.click();
  await dialog.getByRole('button',{name:'Manage models',exact:true}).click();
  await expect(page.getByRole('tab',{name:'Models',exact:true})).toHaveAttribute('aria-selected','true');
+ await page.evaluate(()=>history.replaceState(null,'','?fixture=1&sparkReady=1'));
  await page.getByRole('button',{name:'Choose section',exact:true}).click();
  await page.getByRole('menuitem',{name:'Library',exact:true}).click();
  await idea.click();
  await expect(dialog.getByRole('button',{name:'Select song',exact:true})).toBeVisible();
  await expect(mood).toHaveAttribute('aria-pressed','true');
+ await expect(dialog.getByRole('button',{name:'Preview Sparklist',exact:true})).toBeEnabled();
+ await expect(dialog.getByRole('region',{name:'Sparklist preview',exact:true})).toBeHidden();
  await page.keyboard.press('Escape');
  await expect(dialog).toHaveCount(0);
  await openSparklistCreator(page);

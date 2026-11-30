@@ -15,13 +15,14 @@ import {Cover,Icon,Menu,duration,collectionDuration} from './components';
 import {CoverChoice} from './CollectionDesign';
 import type {Library,SavedCollection,SparkGeneration,SparkState,Preferences,Track,SparkRefinement,SparkPreview} from './types';
 const moods=['Chilled','Energetic','Melancholic','Bright','Focused','Dreamy'];
+const defaultTargetCount=25,defaultVariety=50,defaultDiscovery=50;
 function SparkGlitter(){return <span className="spark-glitter" aria-hidden="true">{Array.from({length:48},(_,i)=>{const angle=i*Math.PI*(3-Math.sqrt(5));return <span key={i} style={{'--star-x':`${Math.cos(angle)*75}cqw`,'--star-y':`${Math.sin(angle)*75}cqh`,'--star-angle':`${angle}rad`,'--star-beats':16+(i%4)*2,'--star-offset':-i*1.5} as import('react').CSSProperties}><Icon name="Sparklist"/></span>;})}</span>;}
 export type SparkDraft=Pick<SparkGeneration,'seed'|'mood'|'target_count'>&{refinement:Pick<SparkRefinement,'seed_ids'|'moods'|'variety'|'discovery'>};
 export default function SparkCreate({library,items,onChange,onOpen,onClose,onPlay,onToggle,playingId,isPlaying,tempos,onSetup,onManageModels,preferences,onPreferences,initialSeed,initialDraft}:{initialSeed?:number;initialDraft?:SparkDraft;preferences?:Preferences;onPreferences?:(p:Preferences)=>void;library:Library;items:SavedCollection[];onChange:(items:SavedCollection[])=>void;onOpen:(item:SavedCollection)=>void;onClose:()=>void;onPlay:(ids:number[])=>void|Promise<void>;onToggle?:()=>Promise<void>;playingId?:number;isPlaying?:boolean;tempos?:ReadonlyMap<number,number>;onSetup:(draft:SparkDraft)=>void;onManageModels:(draft:SparkDraft)=>void}){
- const [refinement,setRefinement]=useState<SparkRefinement>({seed_ids:initialSeed===undefined?[]:[initialSeed],moods:[],variety:50,discovery:50,...initialDraft?.refinement,kept:[],excluded_ids:[],more_like:[]});
+ const [refinement,setRefinement]=useState<SparkRefinement>({seed_ids:initialSeed===undefined?[]:[initialSeed],moods:[],variety:defaultVariety,discovery:defaultDiscovery,...initialDraft?.refinement,kept:[],excluded_ids:[],more_like:[]});
  const [undo,setUndo]=useState<SparkPreview[]>([]);
  const dragging=useRef<number|null>(null);
- const [targetCount,setTargetCount]=useState(initialDraft?.target_count??25),[artworkEdited,setArtworkEdited]=useState(false);
+ const [targetCount,setTargetCount]=useState(initialDraft?.target_count??defaultTargetCount),[artworkEdited,setArtworkEdited]=useState(false);
  const [workLabel,setWorkLabel]=useState('Working…');
  const [previewStarted,setPreviewStarted]=useState(false);
  const [stage,setStage]=useState<1|2|3>(1);const [choosingSeed,setChoosingSeed]=useState(false);
@@ -30,7 +31,13 @@ export default function SparkCreate({library,items,onChange,onOpen,onClose,onPla
  useEffect(()=>{if(!active)return;let alive=true,pending=false,timer=0;const checkingUntil=performance.now()+60000;async function refresh(){if(pending)return;pending=true;try{const s=await call('sparklist',{request:{action:'status'}});if(alive){setState(old=>({...s,preview:s.ready?old?.preview??null:null,generated_artwork:old?.generated_artwork??null}));if(s.installation?.running||s.analysis?.running&&!s.analysis.paused||!s.ready&&s.beta&&performance.now()<checkingUntil)timer=window.setTimeout(refresh,1500);}}catch(e){if(alive)setError(errorText(e));}finally{pending=false;}}void refresh();const changed=()=>{if(!pending)void refresh();};window.addEventListener('musicos-audio-rescanned',changed);window.addEventListener('musicos-spark-ready',changed);return()=>{alive=false;clearTimeout(timer);window.removeEventListener('musicos-audio-rescanned',changed);window.removeEventListener('musicos-spark-ready',changed);};},[active,statusEpoch]);
  useLayoutEffect(()=>{const node=root.current?.querySelector<HTMLElement>(stage===1?'.spark-start-body':'.spark-preview:not([hidden])');const dialog=root.current?.closest('dialog');if(dialog)dialog.scrollTop=0;if(stage>1)root.current?.querySelector<HTMLElement>(stage===3?'.spark-name-field input':'.spark-stage-title')?.focus({preventScroll:true});if(node)return animateOwned(node,'spark-step',[{opacity:.45,transform:'translateY(6px)'},{opacity:1,transform:'none'}],180);},[stage]);
  const autoPreviewed=useRef(false);
- useEffect(()=>{if(initialSeed===undefined||autoPreviewed.current||busy||!state?.ready||state.analyzed<2||!state.analyzed_ids.includes(initialSeed))return;autoPreviewed.current=true;void preview();},[initialSeed,state?.ready,state?.analyzed,busy]);
+ const draftMatchesSuggestion=!initialDraft||(
+  initialDraft.seed===initialSeed&&initialDraft.refinement.seed_ids.length===1&&initialDraft.refinement.seed_ids[0]===initialSeed&&
+  initialDraft.mood===null&&initialDraft.refinement.moods.length===0&&initialDraft.target_count===defaultTargetCount&&
+  initialDraft.refinement.variety===defaultVariety&&initialDraft.refinement.discovery===defaultDiscovery
+ );
+ const autoPreviewSeed=draftMatchesSuggestion?initialSeed:undefined;
+ useEffect(()=>{if(autoPreviewSeed===undefined||autoPreviewed.current||busy||!state?.ready||state.analyzed<2||!state.analyzed_ids.includes(autoPreviewSeed))return;autoPreviewed.current=true;void preview();},[autoPreviewSeed,state?.ready,state?.analyzed,busy]);
  const generation:SparkGeneration={seed,mood,less_like:feedback,variant,target_count:targetCount,refinement};
  function setupDraft():SparkDraft{const {seed_ids,moods,variety,discovery}=refinement;return {seed,mood,target_count:targetCount,refinement:{seed_ids,moods,variety,discovery}};}
  const lookup=useMemo(()=>new Map(library.tracks.map(t=>[t.id,t])),[library.tracks]);
