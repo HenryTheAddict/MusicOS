@@ -202,7 +202,8 @@ test('Moving Icons grows and shrinks the closing segment of mixed SVG contours',
      const d=host.querySelector('path')!.getAttribute('d')!;
      const points=Array.from(d.matchAll(/[ML]([\d.-]+),([\d.-]+)/g),match=>match.slice(1).map(Number));
      const [a,b]=points.slice(-2);
-     return {closedCommand:d.endsWith('Z'),length:Math.hypot(a[0]-b[0],a[1]-b[1])};
+     const [first]=points;
+     return {closedCommand:d.endsWith('Z'),length:Math.hypot(a[0]-b[0],a[1]-b[1]),endGap:Math.hypot(first[0]-b[0],first[1]-b[1])};
     });
    });
   }finally{host.remove();}
@@ -212,7 +213,9 @@ test('Moving Icons grows and shrinks the closing segment of mixed SVG contours',
  expect(open.length).toBe(0);
  expect(closing.length).toBeGreaterThan(0);
  expect(closed.length).toBeGreaterThan(closing.length);
+ expect(closed.endGap).toBe(0);
  expect(reverseClosed.length).toBeCloseTo(closed.length);
+ expect(reverseClosed.endGap).toBe(0);
  expect(opening.length).toBeCloseTo(closing.length);
  expect(reverseOpen.length).toBe(0);
 });
