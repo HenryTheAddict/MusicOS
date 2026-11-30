@@ -180,6 +180,7 @@ mod tests {
     fn mix(id: &str, ids: Vec<i64>) -> Collection {
         Collection {
             updated_at: 0,
+            last_added_order: None,
             id: id.into(),
             name: id.into(),
             track_ids: ids,
