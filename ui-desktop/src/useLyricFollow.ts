@@ -12,11 +12,12 @@ export function useLyricFollow(host:RefObject<HTMLDivElement|null>,{
   if(!active||!following||!node||!first||document.hidden)return;
   const media=matchMedia('(prefers-reduced-motion: reduce)'),from=node.scrollTop;
   const box=node.getBoundingClientRect(),a=first.getBoundingClientRect(),b=node.querySelector<HTMLElement>(`[data-line="${last}"]`)?.getBoundingClientRect()??a;
-  const to=Math.max(0,Math.min(node.scrollHeight-node.clientHeight,from+a.top-box.top-node.clientHeight*.46+Math.min(node.clientHeight*.7,b.bottom-a.top)/2));
+  const anchor=variant==='full'&&!first.classList.contains('lyric-pause')?.36:.46;
+  const to=Math.max(0,Math.min(node.scrollHeight-node.clientHeight,from+a.top-box.top-node.clientHeight*anchor+Math.min(node.clientHeight*.7,b.bottom-a.top)/2));
   const firstLayout=!previous.current.initialized||previous.current.doc!==doc||previous.current.trackId!==trackId||previous.current.variant!==variant;
   previous.current={doc,trackId,variant,initialized:true};
   if(firstLayout||media.matches||Math.abs(to-from)<.5){node.scrollTop=to;sync.current?.();return;}
-  let frame=0;const began=performance.now(),duration=variant==='full'?125:variant==='visualizer'?160:240;
+  let frame=0;const began=performance.now(),duration=variant==='full'?180:variant==='visualizer'?160:240;
   const stop=()=>{cancelAnimationFrame(frame);frame=0;};
   const reduced=()=>{if(media.matches){stop();node.scrollTop=to;sync.current?.();}};
   const visibility=()=>{if(document.hidden)stop();};

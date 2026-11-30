@@ -1,4 +1,5 @@
 import {expect,test} from '@playwright/test';
+import {settleAnimations} from './support/ui';
 
 for(const width of [480,1280])test(`lyrics keep their reading space when follow is paused at ${width}px`,async({page})=>{
  await page.setViewportSize({width,height:width===480?480:800});
@@ -19,15 +20,16 @@ for(const width of [480,1280])test(`lyrics keep their reading space when follow 
  if(width===480)expect(art.y+art.height).toBeLessThan(reading.y);
  else expect(art.x+art.width).toBeLessThan(reading.x);
  const cues=lines.locator('.lyric-line');
- const last=(await cues.filter({visible:true}).last().boundingBox())!;
- expect(last.y+last.height).toBeLessThanOrEqual(reading.y+reading.height);
+ await expect(cues.nth(2)).toBeInViewport();
  for(const reducedMotion of ['no-preference','reduce'] as const){
   await page.emulateMedia({reducedMotion});
   await expect(cues.nth(0)).toHaveCSS('filter','none');
   await expect(cues.nth(1)).toHaveCSS('filter','none');
   await expect(cues.nth(2)).toBeVisible();
-  await expect(cues.nth(3)).toBeHidden();
-  await expect(lyrics.getByRole('button',{name:/Carry the sound with you/})).toHaveCount(0);
+  await expect(cues.nth(3)).toBeVisible();
+  await expect(lyrics.getByRole('button',{name:/Carry the sound with you/})).toHaveCount(1);
+  await expect(cues.nth(2)).toHaveCSS('filter',reducedMotion==='reduce'?'none':'blur(0.55px)');
+  await expect(cues.nth(3)).toHaveCSS('filter',reducedMotion==='reduce'?'none':'blur(1.1px)');
   await expect(cues.nth(0)).toHaveCSS('opacity','0.63');
   await expect(cues.nth(2)).toHaveCSS('opacity','0.63');
  }
@@ -48,7 +50,97 @@ for(const width of [480,1280])test(`lyrics keep their reading space when follow 
  await expect(lyrics).toHaveAttribute('data-following','true');
  await expect(follow).toHaveCount(0);
  await expect(lines).toBeFocused();
- await expect(cues.nth(3)).toBeHidden();
+ await expect(cues.nth(3)).toBeVisible();
+ await expect(cues.nth(3)).toHaveCSS('filter','none');
+});
+
+test('arrow keys reach upcoming lyric cues and Enter and Space seek with one cue tab stop',async({page})=>{
+ await page.setViewportSize({width:480,height:480});
+ await page.goto('/?fixture=1&lyrics=1&lyricsCase=duplicateCue');
+ await page.getByRole('button',{name:'Open lyrics',exact:true}).click();
+ const lyrics=page.getByRole('region',{name:'Lyrics',exact:true});
+ const scroller=lyrics.getByLabel('Song lyrics',{exact:true});
+ const current=lyrics.getByRole('button',{name:/A little closer to home/});
+ const next=lyrics.getByRole('button',{name:/Let the evening unfold/});
+ const later=lyrics.getByRole('button',{name:/Carry the sound with you/});
+ const tabStop=lyrics.locator('.lyric-line[tabindex="0"]');
+ await expect(current).toHaveAttribute('aria-current','true');
+ await expect(lyrics).toHaveAttribute('data-following','true');
+ await page.mouse.move(10,10);
+ await expect(lyrics.locator('.lyric-line')).toHaveCount(4);
+ await expect(next).toHaveCSS('filter','blur(0.55px)');
+ await expect(later).toHaveCSS('filter','blur(1.1px)');
+ await scroller.focus();
+ await page.keyboard.press('Tab');
+ await expect(current).toBeFocused();
+ await expect(tabStop).toHaveCount(1);
+
+ await page.keyboard.press('ArrowDown');
+ await expect(next).toBeFocused();
+ await scroller.evaluate(el=>{el.scrollTop=0;});
+ await expect(later).not.toBeInViewport();
+ await page.keyboard.press('ArrowDown');
+ await expect(later).toBeFocused();
+ await expect(later).toBeInViewport({ratio:.8});
+ await expect(later).toHaveAttribute('tabindex','0');
+ await expect(tabStop).toHaveCount(1);
+ await page.keyboard.press('Enter');
+ await expect(later).toHaveAttribute('aria-current','true');
+ await expect(lyrics).toHaveAttribute('data-following','true');
+
+ await page.keyboard.press('ArrowUp');
+ await expect(next).toBeFocused();
+ await page.keyboard.press('Space');
+ await expect(next).toHaveAttribute('aria-current','true');
+ await expect(lyrics).toHaveAttribute('data-following','true');
+});
+
+test('Space toggles playback without seeking after clicking a timed lyric cue',async({page})=>{
+ await page.goto('/?fixture=1&lyrics=1');
+ await page.getByRole('button',{name:'Open lyrics',exact:true}).click();
+ const player=page.getByRole('dialog',{name:'Music player'});
+ const lyrics=player.getByRole('region',{name:'Lyrics',exact:true});
+ const cue=lyrics.getByRole('button',{name:/Let the evening unfold/});
+ const playPause=player.locator('.expanded-primary-play button');
+ const playbackActions=()=>page.evaluate(()=>(window as any).__musicosCalls.filter((call:any)=>call.command==='playback').map((call:any)=>call.args.action.type));
+ await expect(playPause).toHaveAttribute('aria-label','Play');
+ await cue.click();
+ await expect(cue).toBeFocused();
+ await expect(cue).toHaveAttribute('aria-current','true');
+ const before=await playbackActions();
+ expect(before.at(-1)).toBe('seek');
+
+ await page.keyboard.press('Space');
+ await expect(playPause).toHaveAttribute('aria-label','Pause');
+ expect((await playbackActions()).slice(before.length)).toEqual(['toggle']);
+});
+
+test('outward arrow keys keep the first and last cues in place while following',async({page})=>{
+ await page.setViewportSize({width:480,height:480});
+ await page.emulateMedia({reducedMotion:'reduce'});
+ await page.goto('/?fixture=1&lyrics=1');
+ await page.getByRole('button',{name:'Open lyrics',exact:true}).click();
+ const lyrics=page.getByRole('region',{name:'Lyrics',exact:true});
+ const scroller=lyrics.getByLabel('Song lyrics',{exact:true});
+ const cues=scroller.locator('.lyric-line');
+
+ for(const [cue,key] of [[cues.first(),'ArrowUp'],[cues.last(),'ArrowDown']] as const){
+  await cue.press('Enter');
+  await expect(cue).toHaveAttribute('aria-current','true');
+  await settleAnimations(page);
+  const before=await scroller.evaluate(el=>({top:el.scrollTop,max:el.scrollHeight-el.clientHeight}));
+  expect(key==='ArrowUp'?before.top:before.max-before.top).toBeGreaterThan(0);
+  await scroller.evaluate(el=>window.addEventListener('keydown',event=>{
+   el.dataset.edgeKeyPrevented=String(event.defaultPrevented);
+  },{once:true}));
+  await page.keyboard.press(key);
+  await settleAnimations(page);
+  await expect(scroller).toHaveAttribute('data-edge-key-prevented','true');
+  expect(await scroller.evaluate(el=>el.scrollTop)).toBe(before.top);
+  await expect(cue).toBeFocused();
+  await expect(lyrics).toHaveAttribute('data-following','true');
+  await expect(lyrics.getByRole('button',{name:'Follow lyrics',exact:true})).toHaveCount(0);
+ }
 });
 
 test('timed lyrics show sung, in-progress and upcoming words without changing their layout',async({page})=>{

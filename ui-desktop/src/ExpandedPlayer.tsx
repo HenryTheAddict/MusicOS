@@ -74,6 +74,7 @@ export default function ExpandedPlayer({background="flowing",layout="compact",on
  const playbackKeyDown=(event:ReactKeyboardEvent<HTMLDialogElement>)=>{
   if(!track||!playbackSpace(event.nativeEvent))return;
   const target=event.target as Element;
+  if(target.closest('.lyrics-pane[data-variant=full] .lyric-line')&&document.documentElement.dataset.inputModality!=='pointer')return;
   const surface=target.closest('dialog,[role=dialog],[role=alertdialog],[popover]');
   if(surface&&surface!==event.currentTarget)return;
   event.preventDefault();
