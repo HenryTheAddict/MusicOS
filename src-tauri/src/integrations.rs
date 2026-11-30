@@ -185,7 +185,7 @@ fn session_expired(error: &anyhow::Error) -> bool {
 struct Listen {
     id: Option<i64>,
     entry: Option<u64>,
-    position: f32,
+    repeat_iteration: u64,
     playing: bool,
     listened: f32,
     started: u64,
@@ -199,18 +199,12 @@ impl Listen {
             .queue_index
             .and_then(|i| s.queue_entry_ids.get(i))
             .copied();
-        // A natural repeat is a new listen; a seek does not inflate listened time.
-        let repeated = id == self.id
-            && self.playing
-            && self.position > 2.0
-            && s.position < 1.0
-            && s.track
-                .as_ref()
-                .is_some_and(|t| self.position >= t.duration as f32 - 2.0);
+        let repeated = s.repeat_iteration != self.repeat_iteration;
         if id != self.id || entry != self.entry || repeated {
             *self = Self {
                 id,
                 entry,
+                repeat_iteration: s.repeat_iteration,
                 started: now,
                 ..Default::default()
             };
@@ -220,7 +214,6 @@ impl Listen {
         if let Some(listened) = s.listened {
             self.listened = listened.max(0.);
         }
-        self.position = s.position;
         self.playing = s.is_playing;
         s.track.as_ref().is_some_and(|t| {
             t.duration > 30 && self.listened >= threshold(t.duration) && !self.sent
@@ -1142,6 +1135,32 @@ mod tests {
         snapshot.is_playing = false;
         listen.update(&snapshot, 100., 201);
         assert_eq!(listen.listened, 8.);
+    }
+    #[test]
+    fn repeat_scrobbles_start_a_new_listen_even_when_the_intro_was_skipped() {
+        let mut s = LocalPlaybackSnapshot {
+            track: Some(musicos_desktop::models::Track {
+                id: 1,
+                duration: 60,
+                ..Default::default()
+            }),
+            position: 55.,
+            is_playing: true,
+            listened: Some(40.),
+            ..Default::default()
+        };
+        let mut l = Listen::default();
+        assert!(l.update(&s, 1., 100));
+        l.sent = true;
+        s.position = 8.;
+        assert!(!l.update(&s, 1., 101), "a seek does not start a new listen");
+        s.repeat_iteration += 1;
+        s.listened = Some(1.);
+        assert!(!l.update(&s, 1., 102));
+        assert!(!l.sent);
+        assert_eq!(l.started, 102);
+        s.listened = Some(30.);
+        assert!(l.update(&s, 1., 132));
     }
     #[test]
     fn paused_time_is_not_listening() {

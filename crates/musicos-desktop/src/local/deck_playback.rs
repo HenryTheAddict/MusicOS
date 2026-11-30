@@ -52,6 +52,8 @@ struct Deck {
     generation: Arc<AtomicU64>,
     worker: Option<thread::JoinHandle<()>>,
     skip_silence: bool,
+    decode_progress: Arc<AtomicU64>,
+    source_origin: Arc<Mutex<(u64, f32)>>,
 }
 
 const SILENCE_PEAK: f32 = 0.001;
@@ -133,6 +135,7 @@ pub struct DesktopPlayer {
     gapless_retry: Option<(u64, u64)>,
     retry_after:std::time::Instant,
     preparing_since:std::time::Instant,
+    preparing_progress: u64,
     pub transition_outcome:Option<TransitionOutcome>,
     pub failed_entries:std::collections::BTreeSet<u64>,
     prepare_attempts:std::collections::BTreeMap<u64,u8>,
@@ -146,6 +149,7 @@ pub struct DesktopPlayer {
     skip_silence: bool,
     shuffle: bool,
     repeat: LoopMode,
+    pub repeat_iteration: u64,
     pub pins: std::collections::BTreeSet<u64>,
     pub arranged: std::collections::BTreeSet<u64>,
     pub plan_revision: u64,
@@ -169,6 +173,10 @@ impl DesktopPlayer {
             let errors = errors.clone();
             let clock = control.clock.clone();
             let decoding_for_output=decoder_active.clone();
+            let decode_progress = Arc::new(AtomicU64::new(0));
+            let worker_progress = decode_progress.clone();
+            let source_origin = Arc::new(Mutex::new((0, 0.)));
+            let worker_origin = source_origin.clone();
             let worker = thread::Builder::new()
                 .name(format!("musicos-deck-{index}"))
                 .spawn(move || {
@@ -199,7 +207,13 @@ impl DesktopPlayer {
                             let mut wet=if processing {1_f32}else{0_f32};
                             let mut latency=delay;
                             let mut silence = load.skip_silence.then(SilenceFilter::default);
-                            let mut emit = |mut frame| -> bool {
+                            let mut capture_origin = load.skip_silence && load.start == 0.;
+                            let mut emit = |mut frame: Frame| -> bool {
+                                if capture_origin {
+                                    *worker_origin.lock().unwrap_or_else(|e| e.into_inner()) =
+                                        (load.generation, (frame.source_frame / RATE as f64) as f32);
+                                    capture_origin = false;
+                                }
                                 loop {
                                     if token.load(Ordering::Acquire) != load.generation {
                                         return false;
@@ -283,11 +297,14 @@ impl DesktopPlayer {
                                     for c in 0..2 {output[i*2+c]=if wet==0. {delayed[d+c]}else{output[i*2+c]*wet+delayed[d+c]*(1.-wet)};}
                                 }
                                 if !push(&output,tempo,revision){return Ok(());}
-
+                                if load.skip_silence {
+                                    worker_progress.fetch_add(1, Ordering::Relaxed);
+                                }
                             }
                             let mut output=vec![0.;delay*2];
                             if processing {stretch.flush(&mut output);}else{for i in 0..delay {output[i*2..i*2+2].copy_from_slice(&dry[(dry_at+i)%dry.len()]);}}
-                            if !push(&output,tempo,worker_parameters.lock().unwrap_or_else(|e|e.into_inner()).2){return Ok(());}
+                            let revision = worker_parameters.lock().unwrap_or_else(|e| e.into_inner()).2;
+                            if !push(&output, tempo, revision) { return Ok(()); }
                             if let Some(filter) = silence {
                                 if !filter.finish(&mut emit) { return Ok(()); }
                             }
@@ -310,6 +327,8 @@ impl DesktopPlayer {
                 generation,
                 worker: Some(worker),
                 skip_silence: false,
+                decode_progress,
+                source_origin,
             });
         }
         let output = super::audio_output::AudioOutput::new(mixer);
@@ -335,6 +354,7 @@ impl DesktopPlayer {
             gapless_retry: None,
             retry_after:std::time::Instant::now(),
             preparing_since:std::time::Instant::now(),
+            preparing_progress: 0,
             transition_outcome:None,failed_entries:Default::default(),prepare_attempts:Default::default(),rate_revision:0,
             paused: true,
             was_mixing: false,
@@ -345,6 +365,7 @@ impl DesktopPlayer {
             skip_silence: false,
             shuffle: false,
             repeat: LoopMode::None,
+            repeat_iteration: 0,
             pins: Default::default(),
             arranged: Default::default(),
             plan_revision: 0,
@@ -564,6 +585,7 @@ impl DesktopPlayer {
         self.prepared = Some((plan.incoming, deck));
         self.transition = Some(plan);
         self.preparing_since=std::time::Instant::now();
+        self.preparing_progress = self.decks[deck].decode_progress.load(Ordering::Relaxed);
         self.outcome("preparing","decoder requested; awaiting mixer acknowledgement and ready audio");
         Ok(())
     }
@@ -628,7 +650,7 @@ impl DesktopPlayer {
         if let Some((key,deck))=self.prepared {
             let generation=self.decks[deck].generation.load(Ordering::Acquire);
             let failed=self.control.clock.failed[deck].load(Ordering::Acquire)==generation;
-            let expired=!self.paused&&!self.control.clock.ready[deck].load(Ordering::Acquire)&&self.preparing_since.elapsed()>Duration::from_secs(5);
+            let expired = self.preparation_expired(deck, std::time::Instant::now());
             if failed||expired {
                 self.outcome("failed",if failed {"incoming decoder failed"}else{"incoming readiness deadline expired"});
                 let terminal=self.transition_outcome.clone();
@@ -704,9 +726,11 @@ impl DesktopPlayer {
                     });
                 } else if self.control.clock.drained[self.active].load(Ordering::Acquire) {
                     if self.repeat == LoopMode::One {
-                        self.start(index, 0., false);
+                        self.restart_repeated_track(index);
                     } else if self.repeat == LoopMode::All && !self.queue.is_empty() {
-                        if let Some(first)=(0..self.queue.len()).find(|&i|!self.failed_entries.contains(&self.queue[i].key)){self.start(first,0.,false);}else{self.pause();}
+                        if let Some(first)=(0..self.queue.len()).find(|&i|!self.failed_entries.contains(&self.queue[i].key)){
+                            if first == index { self.restart_repeated_track(index); } else { self.start(first, 0., false); }
+                        } else { self.pause(); }
                     } else if !self.control.clock.room_active.load(Ordering::Relaxed) {
                         self.pause();
                     }
@@ -714,6 +738,25 @@ impl DesktopPlayer {
             }
         }
     }
+    fn preparation_expired(&mut self, deck: usize, now: std::time::Instant) -> bool {
+        let progress = self.decks[deck].decode_progress.load(Ordering::Relaxed);
+        if progress != self.preparing_progress {
+            self.preparing_progress = progress;
+            self.preparing_since = now;
+        }
+        !self.paused && !self.control.clock.ready[deck].load(Ordering::Acquire)
+            && now.duration_since(self.preparing_since) > Duration::from_secs(5)
+    }
+
+    fn restart_repeated_track(&mut self, index: usize) {
+        let generation = self.decks[0].generation.load(Ordering::Acquire);
+        self.start(index, 0., false);
+        if self.decks[0].generation.load(Ordering::Acquire) != generation {
+            self.repeat_iteration = self.repeat_iteration.wrapping_add(1);
+            self.listens.remove(&self.queue[index].key);
+        }
+    }
+
     pub fn set_queue(&mut self, tracks: Vec<Track>, index: usize) {
         self.queue = tracks.into_iter().map(|t| self.entry(t)).collect();
         self.failed_entries.clear();self.prepare_attempts.clear();
@@ -809,9 +852,15 @@ impl DesktopPlayer {
         }
     }
     pub fn prev(&mut self) {
-        if self.presentation_position() > 3. {
+        let (index, deck) = self.presentation();
+        let position = self.control.clock.source_frames[deck].load(Ordering::Acquire) as f32 / RATE as f32;
+        let origin = if self.decks[deck].skip_silence {
+            let (generation, origin) = *self.decks[deck].source_origin.lock().unwrap_or_else(|e| e.into_inner());
+            if generation == self.control.clock.generations[deck].load(Ordering::Acquire) { origin } else { 0. }
+        } else { 0. };
+        if position - origin > 3. {
             self.seek(0.);
-        } else if let Some(i) = self.presentation().0 {
+        } else if let Some(i) = index {
             self.start(i.saturating_sub(1), 0., false);
         }
     }
@@ -1133,6 +1182,44 @@ mod deck_decode_tests {
 pub fn next_request_id()->u64{static IDS:AtomicU64=AtomicU64::new(1_000_000);IDS.fetch_add(1,Ordering::Relaxed)}
 #[cfg(test)]mod transition_repair_tests {
  use super::*;
+ #[test]
+ fn previous_uses_the_start_of_audio_after_a_skipped_intro() {
+     let mut p = pending();
+     p.current = Some(1);
+     p.decks[0].skip_silence = true;
+     *p.decks[0].source_origin.lock().unwrap() = (7, 10.);
+     p.control.clock.generations[0].store(7, Ordering::Release);
+     p.control.clock.source_frames[0].store(14 * RATE as u64, Ordering::Release);
+     p.prev();
+     assert_eq!(p.current, Some(1), "restart after three seconds of audio");
+     p.decks[0].skip_silence = true;
+     *p.decks[0].source_origin.lock().unwrap() = (8, 10.);
+     p.control.clock.generations[0].store(8, Ordering::Release);
+     p.control.clock.source_frames[0].store(11 * RATE as u64, Ordering::Release);
+     p.prev();
+     assert_eq!(p.current, Some(0), "go back near the start of audio");
+ }
+ #[test]
+ fn an_incoming_silence_scan_only_times_out_when_progress_stalls() {
+     let mut p = pending();
+     let started = p.preparing_since;
+     let now = started + Duration::from_secs(6);
+     p.decks[1].decode_progress.fetch_add(1, Ordering::Relaxed);
+     assert!(!p.preparation_expired(1, now));
+     assert!(p.preparation_expired(1, now + Duration::from_secs(6)));
+ }
+ #[test]
+ fn natural_repeats_reset_listening_without_changing_the_entry() {
+     let mut p = pending();
+     p.listens.insert(1, 32.);
+     p.seek(12.);
+     assert_eq!(p.repeat_iteration, 0);
+     assert_eq!(p.listened(), 32.);
+     p.restart_repeated_track(0);
+     assert_eq!(p.repeat_iteration, 1);
+     assert_eq!(p.listened(), 0.);
+     assert_eq!(p.entry_ids(), [1, 2]);
+ }
  #[test]fn dominant_presentation_and_explicit_controls_keep_incoming_identity(){let mut p=pending();p.queue[1].track.id=2;p.control.clock.mixing.store(true,Ordering::Release);p.control.clock.dominant.store(1,Ordering::Release);p.control.clock.source_frames[1].store(3*RATE as u64,Ordering::Release);p.listens.insert(2,3.);let shown=p.get_status();assert_eq!(shown.queue_index,Some(1));assert_eq!(shown.track.unwrap().id,2);assert_eq!(shown.position,3.);assert_eq!(p.listened(),3.);assert_eq!(p.current,Some(0));p.settle_audible().unwrap();assert_eq!(p.current,Some(1));assert_eq!(p.active,1);assert!(p.transition.is_none());assert_eq!(p.entry_ids(),vec![1,2]);}
  fn pending()->DesktopPlayer {
   let track=Track{id:1,path:String::new(),title:String::new(),artist:String::new(),album:String::new(),track_number:1,duration:100,file_size:0,modified_at:0,indexed_at:0,cover_art_path:None,cover_art_updated_at:None,cover_art_source_modified_at:None,favorited:false,play_count:0,last_played:None,rating:0};let mut p=DesktopPlayer::new();p.queue=vec![Entry{key:1,track:track.clone()},Entry{key:2,track}];p.current=Some(0);p.paused=false;p.prepared=Some((2,1));p.transition=Some(Transition{request_id:42,outgoing:1,incoming:2,outgoing_cue:98.,incoming_cue:0.,duration:2.,tempo:1.,effect:String::new()});p.schedule_id=42;p.decks[1].generation.store(1,Ordering::Release);p
