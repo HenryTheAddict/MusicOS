@@ -8,6 +8,18 @@ pub struct Evidence {
     pub beats: Vec<f32>,
 }
 pub fn track(flux: &[f32], step: f32, hint: Option<f32>) -> Evidence {
+    track_with_min_beats(flux, step, hint, 16)
+}
+
+pub(crate) fn excerpt_tempo(flux: &[f32], step: f32) -> Option<(f32, f32)> {
+    let evidence = track_with_min_beats(flux, step, None, 8);
+    evidence
+        .bpm
+        .filter(|_| evidence.confidence >= 0.5)
+        .map(|bpm| (bpm, evidence.confidence))
+}
+
+fn track_with_min_beats(flux: &[f32], step: f32, hint: Option<f32>, min_beats: usize) -> Evidence {
     if flux.len() < 32 || !step.is_finite() || step <= 0. {
         return Evidence::default();
     }
@@ -122,7 +134,7 @@ pub fn track(flux: &[f32], step: f32, hint: Option<f32>) -> Evidence {
     while indices.last().is_some_and(|i| onsets[*i] < 0.5) {
         indices.pop();
     }
-    if indices.len() < 16 {
+    if indices.len() < min_beats {
         return Evidence::default();
     }
     let support =
