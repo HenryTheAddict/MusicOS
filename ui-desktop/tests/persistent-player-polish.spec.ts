@@ -39,12 +39,15 @@ test('wide secondary controls form a 2×2 grid across window and interface sizes
     const scale = Number(new URLSearchParams(location.search).get('scale'));
     localStorage.setItem('musicos-fixture-preferences', JSON.stringify({ interface_percent: scale }));
   });
-  for (const [width, scale] of [[1280, 100], [1000, 80], [1280, 150]]) {
+  for (const [width, scale] of [[1280, 100], [1000, 80], [540, 80], [520, 80], [1280, 150]]) {
     await page.setViewportSize({ width, height: 800 });
     await page.goto(`/?fixture=1&scale=${scale}`);
     await expect(page.locator('.adaptive-shell')).toHaveAttribute('data-layout', 'wide');
     await expect(page.locator('.adaptive-shell')).toHaveAttribute('data-size', String(scale));
     const bar = page.getByRole('region', { name: 'Now playing', exact: true });
+    const lyrics = bar.getByRole('button', { name: 'Open lyrics', exact: true });
+    await expect(lyrics).toBeEnabled();
+    expect((await lyrics.boundingBox())?.width, `song title at ${width}px and ${scale}%`).toBeGreaterThanOrEqual(24);
     const controls = bar.locator('.mini-controls button');
     await expect(controls).toHaveCount(4);
     const [view, audio, shuffle, repeat] = await controls.evaluateAll(buttons => buttons.map(button => {
@@ -64,6 +67,10 @@ test('wide secondary controls form a 2×2 grid across window and interface sizes
       expect(x + width).toBeLessThan(bounds.x + bounds.width);
       expect(y).toBeGreaterThan(bounds.y);
       expect(y + height).toBeLessThan(bounds.y + bounds.height);
+    }
+    if (width === 540) {
+      await lyrics.click();
+      await expect(page.getByRole('dialog', { name: 'Music player' })).toHaveAttribute('data-view', 'lyrics');
     }
   }
 });
