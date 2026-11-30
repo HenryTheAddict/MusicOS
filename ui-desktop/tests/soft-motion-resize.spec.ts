@@ -6,7 +6,8 @@ test('filter option menus show selection, support keyboard and stay inside the v
   await page.setViewportSize(size);await page.goto('/?fixture=1&consistency=1');await openAlbums(page);
   await page.getByRole('button',{name:'Filter',exact:true}).click();
   const panel=page.getByRole('region',{name:'Library filters'}),sort=panel.getByRole('button',{name:'Sort',exact:true});
-  await panel.getByRole('button',{name:'Reset filters',exact:true}).click();
+  const reset=panel.getByRole('button',{name:'Reset filters',exact:true});
+  await expect(reset).toBeDisabled();
   await sort.click();await expect(page.getByRole('menuitemradio',{name:'Recently Added',exact:true})).toHaveAttribute('aria-checked','true');
   await page.getByRole('menuitemradio',{name:'Album Name',exact:true}).click();await expect(sort).toHaveText('Album Name');await expect(panel).toBeVisible();
   await sort.focus();await page.keyboard.press('ArrowDown');await expect(page.getByRole('menu',{name:'Sort',exact:true})).toBeVisible();
@@ -16,7 +17,9 @@ test('filter option menus show selection, support keyboard and stay inside the v
   expect(bounds.x).toBeGreaterThanOrEqual(7);expect(bounds.y).toBeGreaterThanOrEqual(7);expect(bounds.x+bounds.width).toBeLessThanOrEqual(size.width-7);expect(bounds.y+bounds.height).toBeLessThanOrEqual(size.height-7);
   expect(await menu.evaluate(el=>{const box=el.getBoundingClientRect();return [0.25,0.5,0.75].every(y=>el.contains(document.elementFromPoint(box.right-12,box.top+box.height*y)));})).toBe(true);
   await page.screenshot({path:`out/rebuild-qa/filter-options-${size.width}.png`,animations:'disabled'});
-  await page.keyboard.press('Escape');await page.keyboard.press('Escape');await expect(panel).not.toBeVisible();
+  await page.keyboard.press('Escape');
+  await reset.click();await expect(sort).toHaveText('Recently Added');await expect(reset).toBeDisabled();
+  await page.keyboard.press('Escape');await expect(panel).not.toBeVisible();
  }
 });
 
