@@ -2077,6 +2077,14 @@ fn open_provider(url: String) -> ApiResult<()> {
     }
     Ok(())
 }
+#[cfg(any(target_os = "linux", test))]
+fn is_gamescope_session(display: Option<&std::ffi::OsStr>, desktop: Option<&str>) -> bool {
+    display.is_some_and(|display| !display.is_empty())
+        || desktop.is_some_and(|desktop| {
+            desktop.split(':').any(|name| name.eq_ignore_ascii_case("gamescope"))
+        })
+}
+
 pub fn run() {
     let context = tauri::generate_context!();
     let builder = tauri::Builder::default().plugin(tauri_plugin_dialog::init());
@@ -2113,6 +2121,15 @@ pub fn run() {
             let init=format!("window.__MUSICOS_LAUNCH_APPEARANCE__={};window.__MUSICOS_LAUNCH_PALETTE__={};",serde_json::to_string(&launch_appearance)?,serde_json::to_string(&launch)?);
             let builder=tauri::WebviewWindowBuilder::from_config(app.handle(),&app.config().app.windows[0])?
                 .initialization_script(init).visible(false);
+            #[cfg(target_os = "linux")]
+            let builder = if is_gamescope_session(
+                std::env::var_os("GAMESCOPE_WAYLAND_DISPLAY").as_deref(),
+                std::env::var("XDG_CURRENT_DESKTOP").ok().as_deref(),
+            ) {
+                builder.fullscreen(true)
+            } else {
+                builder
+            };
             #[cfg(target_os="macos")]
             let builder=builder.transparent(true).background_color(tauri::window::Color(0,0,0,0));
             let window=builder.build()?;
@@ -2322,6 +2339,20 @@ fn listening_to_send(snapshot:&LocalPlaybackSnapshot,wanted:musicos_desktop::loc
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gamescope_startup_requires_a_compositor_signal() {
+        use std::ffi::OsStr;
+
+        assert!(is_gamescope_session(Some(OsStr::new("gamescope-0")), Some("KDE")));
+        assert!(is_gamescope_session(None, Some("gamescope")));
+        assert!(is_gamescope_session(None, Some("KDE:Gamescope")));
+        assert!(!is_gamescope_session(None, Some("KDE")));
+        assert!(!is_gamescope_session(Some(OsStr::new("")), Some("KDE")));
+        assert!(!is_gamescope_session(None, Some("not-gamescope")));
+        assert!(!is_gamescope_session(None, None));
+    }
+
     #[test]
     fn release_totals_preserve_disc_maxima_and_incomplete_album_inference() {
         use crate::desktop_metadata::Metadata;
