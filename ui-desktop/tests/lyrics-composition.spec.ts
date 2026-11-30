@@ -53,6 +53,43 @@ for(const width of [480,1280])test(`lyrics keep their reading space when follow 
  await expect(cues.nth(3)).toHaveCSS('filter','none');
 });
 
+test('arrow keys reach upcoming lyric cues and Enter and Space seek with one cue tab stop',async({page})=>{
+ await page.goto('/?fixture=1&lyrics=1&lyricsCase=duplicateCue');
+ await page.getByRole('button',{name:'Open lyrics',exact:true}).click();
+ const lyrics=page.getByRole('region',{name:'Lyrics',exact:true});
+ const scroller=lyrics.getByLabel('Song lyrics',{exact:true});
+ const current=lyrics.getByRole('button',{name:/A little closer to home/});
+ const next=lyrics.getByRole('button',{name:/Let the evening unfold/});
+ const later=lyrics.getByRole('button',{name:/Carry the sound with you/});
+ const tabStop=lyrics.locator('.lyric-line[tabindex="0"]');
+ await expect(current).toHaveAttribute('aria-current','true');
+ await expect(lyrics).toHaveAttribute('data-following','true');
+ await page.mouse.move(10,10);
+ await expect(lyrics.locator('.lyric-line')).toHaveCount(4);
+ await expect(next).toHaveCSS('filter','blur(0.55px)');
+ await expect(later).toHaveCSS('filter','blur(1.1px)');
+ await scroller.focus();
+ await page.keyboard.press('Tab');
+ await expect(current).toBeFocused();
+ await expect(tabStop).toHaveCount(1);
+
+ await page.keyboard.press('ArrowDown');
+ await expect(next).toBeFocused();
+ await page.keyboard.press('ArrowDown');
+ await expect(later).toBeFocused();
+ await expect(later).toHaveAttribute('tabindex','0');
+ await expect(tabStop).toHaveCount(1);
+ await page.keyboard.press('Enter');
+ await expect(later).toHaveAttribute('aria-current','true');
+ await expect(lyrics).toHaveAttribute('data-following','true');
+
+ await page.keyboard.press('ArrowUp');
+ await expect(next).toBeFocused();
+ await page.keyboard.press('Space');
+ await expect(next).toHaveAttribute('aria-current','true');
+ await expect(lyrics).toHaveAttribute('data-following','true');
+});
+
 test('timed lyrics show sung, in-progress and upcoming words without changing their layout',async({page})=>{
  await page.route('**/src/fixtures.ts*',async route=>{
   const response=await route.fetch();
