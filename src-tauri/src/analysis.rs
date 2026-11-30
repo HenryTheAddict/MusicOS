@@ -11,14 +11,14 @@ use std::{
     },
     time::{Duration, SystemTime},
 };
-const VERSION: &str = "dsp-8-independent-excerpt-tempo-11025-4096-512";
+const VERSION: &str = "dsp-8-bounded-excerpt-tempo-11025-4096-512";
 const RATE: usize = 11025;
 const EXCERPT_SECONDS: usize = 18;
 const EXCERPT_SAMPLES: usize = RATE * EXCERPT_SECONDS;
 
 struct Excerpt<'a> {
     mono: &'a [f32],
-    measure_key: bool,
+    key_samples: usize,
     hint_span: Option<std::ops::Range<usize>>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -214,6 +214,8 @@ impl Analysis {
      } else {
          (&[0], 1)
      };
+     // Whole-second metadata can hide a partial second just over the cap.
+     let decode_limit = if starts.len() == 1 { EXCERPT_SAMPLES + RATE } else { EXCERPT_SAMPLES };
      for &start in starts {
          ensure!(worker.checkpoint(), "Analysis cancelled");
          let mut decoder = musicos_desktop::local::decoded_audio::open(Path::new(&path))?;
@@ -222,8 +224,8 @@ impl Analysis {
          }
          ensure!(decoder.sample_rate() > 0 && decoder.channels() > 0, "Invalid audio format");
          let uniform = crate::structure::MonoResampler::new(decoder, RATE as u32);
-         let mut mono = Vec::with_capacity(EXCERPT_SAMPLES);
-         for (i, sample) in uniform.take(EXCERPT_SAMPLES).enumerate() {
+         let mut mono = Vec::with_capacity(decode_limit);
+         for (i, sample) in uniform.take(decode_limit).enumerate() {
              if i % RATE == 0 { ensure!(worker.checkpoint(), "Analysis cancelled"); }
              mono.push(sample);
          }
@@ -234,8 +236,8 @@ impl Analysis {
          id,
          excerpts.iter().enumerate().map(|(index, mono)| Excerpt {
              mono,
-             measure_key: index < key_count,
-             hint_span: hint_span(starts, excerpts.len(), index, mono.len()),
+             key_samples: if index < key_count { EXCERPT_SAMPLES } else { 0 },
+             hint_span: hint_span(starts, excerpts.len(), index, mono.len(), decode_limit),
          }),
          false,
      );
@@ -260,8 +262,14 @@ impl Analysis {
 }
 // Keep full excerpts for key and fallback BPM. Only clip their overlap when
 // asking two sections to independently corroborate a hint for the full scan.
-fn hint_span(starts: &[usize], decoded: usize, i: usize, len: usize) -> Option<std::ops::Range<usize>> {
-    if decoded == 1 && len < EXCERPT_SAMPLES {
+fn hint_span(
+    starts: &[usize],
+    decoded: usize,
+    i: usize,
+    len: usize,
+    decode_limit: usize,
+) -> Option<std::ops::Range<usize>> {
+    if decoded == 1 && len < decode_limit {
         return Some(0..len);
     }
     if decoded != starts.len() || decoded < 2 {
@@ -292,7 +300,7 @@ pub fn extract_multiband(id: i64, excerpts: &[Vec<f32>]) -> Features {
 fn full_excerpt(mono: &[f32]) -> Excerpt<'_> {
     Excerpt {
         mono,
-        measure_key: true,
+        key_samples: mono.len(),
         hint_span: None,
     }
 }
@@ -311,7 +319,7 @@ fn extract_mode<'a>(
     let count = excerpts.len();
     for Excerpt {
         mono,
-        measure_key,
+        key_samples,
         hint_span,
     } in excerpts
     {
@@ -319,7 +327,8 @@ fn extract_mode<'a>(
         let mut whitening=crate::onsets::Multiband::default();
         let mut previous = vec![0_f32; n / 2];
         let mut buf = vec![Complex::new(0., 0.); n];
-        for frame in mono.windows(n).step_by(hop) {
+        for (i, frame) in mono.windows(n).step_by(hop).enumerate() {
+            let measure_key = i * hop + n <= key_samples;
             for (i, &s) in frame.iter().enumerate() {
                 buf[i] = Complex::new(
                     s * (0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / n as f32).cos()),
@@ -595,6 +604,21 @@ mod tests {
         let structure = measured.structure.unwrap();
         assert_eq!(measured.bpm, structure.tempo);
         assert!(structure.beat_confidence >= 0.5);
+    }
+
+    #[test]
+    fn exact_and_fractional_eighteen_second_clips_keep_the_slow_pulse() {
+        for samples in [18 * RATE, 18 * RATE + 3 * RATE / 5] {
+            let mut wave = drum_pulse(180., 19, |_| 0.45);
+            wave.truncate(samples);
+            let measured = analyze_wave(wave, 18);
+            assert!(
+                measured.bpm.is_some_and(|v| (v - 90.).abs() < 1.),
+                "expected 90 BPM from {samples} samples, got {:?}",
+                measured.bpm
+            );
+            assert_eq!(measured.bpm, measured.structure.unwrap().tempo);
+        }
     }
 
     #[test]
