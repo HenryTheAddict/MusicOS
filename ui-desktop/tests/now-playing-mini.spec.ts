@@ -15,15 +15,26 @@ test('warm artwork and custom accents keep dark surfaces and artist credits read
   const contrast=await stroke.evaluate(el=>{
    const canvas=document.createElement('canvas');canvas.width=canvas.height=1;
    const context=canvas.getContext('2d')!;
-   const luminance=(color:string)=>{
-    context.clearRect(0,0,1,1);context.fillStyle=color;context.fillRect(0,0,1,1);
+   const luminance=()=>{
     const [r,g,b]=[...context.getImageData(0,0,1,1).data].slice(0,3).map(value=>{
      const v=value/255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4;
     });
     return r*.2126+g*.7152+b*.0722;
    };
-   const ink=luminance(getComputedStyle(el).stroke);
-   const surface=luminance(getComputedStyle(el.closest('button')!).backgroundColor);
+   const button=el.closest('button')!;
+   context.fillStyle=getComputedStyle(button).backgroundColor;
+   context.fillRect(0,0,1,1);
+   const surface=luminance();
+   const style=getComputedStyle(el);
+   if(style.stroke==='none')return 1;
+   let opacity=Number(style.strokeOpacity);
+   for(let node:Element|null=el;node&&node!==button;node=node.parentElement){
+    opacity*=Number(getComputedStyle(node).opacity);
+   }
+   context.globalAlpha=opacity;
+   context.fillStyle=style.stroke;
+   context.fillRect(0,0,1,1);
+   const ink=luminance();
    return (Math.max(ink,surface)+.05)/(Math.min(ink,surface)+.05);
   });
   expect(contrast).toBeGreaterThanOrEqual(3);
