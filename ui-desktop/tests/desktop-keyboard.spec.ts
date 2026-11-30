@@ -1,5 +1,5 @@
 import {expect,test,type Page} from '@playwright/test';
-import {settleAnimations} from './support/ui';
+import {chooseSection,settleAnimations} from './support/ui';
 
 async function playAlbum(page:Page){
  await page.goto('/?fixture=1');
@@ -55,6 +55,11 @@ test('Tab stays in the app, wraps in the search dialog and restores focus on Esc
  expect(await page.evaluate(()=>document.hasFocus()&&document.activeElement!==document.body)).toBe(true);
  await page.keyboard.press('Tab');
  await expect(skip).toBeFocused();
+ await page.keyboard.press('Enter');
+ const content=page.locator('#library-content');
+ await expect(content).toBeFocused();
+ await page.keyboard.press('Tab');
+ expect(await content.evaluate(el=>el.contains(document.activeElement)&&el!==document.activeElement)).toBe(true);
 
  const opener=page.getByRole('button',{name:'Search music and commands',exact:true});
  await opener.click();
@@ -91,4 +96,25 @@ test('Tab enters Quick Audio and wraps to the close button instead of leaving th
  await page.keyboard.press('Escape');
  await expect(audio).not.toBeVisible();
  await expect(quality).toBeFocused();
+});
+
+test('Space still activates modal buttons and native disclosures with a track loaded',async({page})=>{
+ await page.addInitScript(()=>localStorage.setItem('musicos-fixture-collections',JSON.stringify([
+  {id:'playlist/1',name:'Listening mix',track_ids:[1,2,3],kind:'manual',artwork_choice:'collage'},
+ ])));
+ await playAlbum(page);
+ await page.getByRole('button',{name:'Back to Home',exact:true}).click();
+ await settleAnimations(page);
+ await page.locator('.home-collection-grid .home-collection-open').first().click({button:'right'});
+ await page.getByRole('menuitem',{name:'Delete collection…',exact:true}).click();
+ const dialog=page.getByRole('dialog',{name:'Delete Listening mix?',exact:true});
+ await dialog.getByRole('button',{name:'Cancel',exact:true}).press('Space');
+ await expect(dialog).toHaveCount(0);
+
+ await chooseSection(page,'Settings');
+ await page.getByRole('tab',{name:'General',exact:true}).click();
+ const disclosure=page.locator('summary').filter({hasText:'Controller buttons'});
+ await disclosure.press('Space');
+ await expect(disclosure.locator('..')).toHaveAttribute('open','');
+ expect(await playbackActions(page)).toEqual(['play']);
 });

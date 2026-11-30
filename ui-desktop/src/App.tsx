@@ -627,7 +627,7 @@ export default function App() {
   useNativePlayerShortcuts(shortcut=>shortcutDispatch.current(shortcut));
   useEffect(() => {
     const transportSpace=(e:KeyboardEvent)=>{
-      if(!player.track||!playbackSpace(e)||(e.target as Element).closest('.expanded-player'))return;
+      if(!player.track||!playbackSpace(e)||(e.target as Element).closest('dialog,[role=dialog],[role=alertdialog]'))return;
       e.preventDefault();e.stopPropagation();if(!e.repeat)void run({type:"toggle"});
     };
     window.addEventListener("keydown",transportSpace,true);
@@ -1399,6 +1399,7 @@ export default function App() {
             <div className="theme-layer current-theme" aria-hidden="true"/>
             <main
               id="library-content"
+              tabIndex={-1}
               className={`page-scroll ${section.toLowerCase()}-page`}
               ref={scrollRef}
             >

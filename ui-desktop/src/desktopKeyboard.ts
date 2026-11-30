@@ -12,7 +12,7 @@ export function playbackSpace(event:KeyboardEvent){
  return event.code==='Space'&&!event.defaultPrevented&&!event.isComposing&&!event.metaKey&&!event.ctrlKey&&!event.altKey
   &&target instanceof Element&&!isEditing(target)
   &&!target.matches('[role=row][aria-selected]')
-  &&!target.closest('input[type=checkbox],input[type=radio],input[type=color],input[type=file],[role=listbox],[role=spinbutton],[data-native-space],'+menu)
+  &&!target.closest('summary,input[type=checkbox],input[type=radio],input[type=color],input[type=file],[role=listbox],[role=spinbutton],[data-native-space],'+menu)
   &&![...document.querySelectorAll<HTMLElement>(menu)].some(visible);
 }
 
