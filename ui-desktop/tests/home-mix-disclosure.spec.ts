@@ -38,6 +38,30 @@ test('clearing a resumed Home mix seed prevents preview when analysis finishes',
  await expect(dialog.getByRole('button',{name:'Preview Sparklist',exact:true})).toBeDisabled();
  expect(await page.evaluate(()=>(window as any).__musicosCalls.filter((c:any)=>c.command==='sparklist'&&c.args?.request?.action==='preview').length)).toBe(0);
 });
+test('restoring defaults does not start a preview while editing a resumed Home mix',async({page})=>{
+ await page.goto('/?fixture=1');
+ const idea=page.locator('.home-new-mixes').getByRole('button').first();
+ const dialog=page.getByRole('dialog',{name:'Create Sparklist',exact:true});
+ await idea.click();
+ await dialog.getByRole('button',{name:'Manage models',exact:true}).click();
+ await expect(page.getByRole('tab',{name:'Models',exact:true})).toHaveAttribute('aria-selected','true');
+ await chooseSection(page,'Library');
+ await idea.click();
+ await expect(dialog.getByRole('button',{name:'Manage models',exact:true})).toBeVisible();
+ const variety=dialog.getByRole('slider',{name:'Variety',exact:true});
+ await variety.fill('65');
+ await expect(variety).toHaveValue('65');
+ await variety.fill('50');
+ await page.evaluate(()=>{
+  history.replaceState(null,'','?fixture=1&sparkReady=1');
+  window.dispatchEvent(new Event('musicos-audio-rescanned'));
+ });
+ const preview=dialog.getByRole('button',{name:'Preview Sparklist',exact:true});
+ await expect(preview).toBeEnabled();
+ expect(await page.evaluate(()=>(window as any).__musicosCalls.some((c:any)=>c.command==='sparklist'&&c.args?.request?.action==='preview'))).toBe(false);
+ await preview.click();
+ await expect(dialog.getByRole('region',{name:'Sparklist preview',exact:true})).toBeVisible();
+});
 test('the same mix suggestion resumes its draft and Escape discards it',async({page})=>{
  await page.goto('/?fixture=1');
  const idea=page.locator('.home-new-mixes').getByRole('button').first();
