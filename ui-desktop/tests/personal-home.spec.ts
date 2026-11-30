@@ -70,6 +70,17 @@ test('Favorites reveals Play in the index and keeps the title still',async({page
  expect((await title.boundingBox())!.x).toBeCloseTo(x);
  await play.click();
  await expect(play).toHaveAccessibleName(/^Pause /);
+ const glyph=play.locator('svg');
+ const index=row.locator('.track-index');
+ for(const name of ['pause','play']){
+  await expect(play.locator('.asset-icon')).toHaveAttribute('data-icon',name);
+  const icon=(await glyph.boundingBox())!,cell=(await index.boundingBox())!;
+  expect(icon.width).toBe(14);
+  expect(icon.x+icon.width/2).toBeCloseTo(cell.x+cell.width/2);
+  expect(icon.y+icon.height/2).toBeCloseTo(cell.y+cell.height/2);
+  if(name==='pause')await play.click();
+ }
+ await expect(play).toHaveAccessibleName(/^Play /);
 });
 
 test('unavailable Favorites reveal the same centered Play icon without enabling playback',async({page})=>{

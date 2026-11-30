@@ -910,25 +910,26 @@ export default function App() {
       onSelect={selected}
     />
   );
+  const compactCollectionActions = route.view === "album" || route.view === "playlist" || route.view === "favorites";
   const collectionActions = (ids: number[], artistAction?: () => void, editAction?: () => void) => (
-    <div className="collection-actions">
+    <div className={compactCollectionActions ? "collection-actions collection-actions-compact" : "collection-actions"}>
       <button
-        className="play-button"
+        className={compactCollectionActions ? "collection-play" : "play-button"}
         aria-label="Play collection"
         onClick={() => playIds(ids)}
         disabled={!ids.some((id) => availableIds.has(id))}
       >
         <Icon name="play" />
-        <span>Play</span>
+        {!compactCollectionActions && <span>Play</span>}
       </button>
       <button
-        className="shuffle-button"
+        className={compactCollectionActions ? "collection-shuffle-play" : "shuffle-button"}
         aria-label="Shuffle collection"
         onClick={() => playIds(ids, true)}
         disabled={!ids.some((id) => availableIds.has(id))}
       >
-        <Icon name="CollectionShuffle" />
-        <span>Shuffle</span>
+        <Icon name={compactCollectionActions ? "ShuffleON" : "CollectionShuffle"} />
+        {!compactCollectionActions && <span>Shuffle</span>}
       </button>
       <Overflow
         items={[
