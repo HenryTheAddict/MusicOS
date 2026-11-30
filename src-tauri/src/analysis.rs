@@ -11,8 +11,10 @@ use std::{
     },
     time::{Duration, SystemTime},
 };
-const VERSION: &str = "dsp-8-independent-beat-tempo-11025-4096-512";
+const VERSION: &str = "dsp-8-corroborated-beat-tempo-11025-4096-512";
 const RATE: usize = 11025;
+const EXCERPT_SECONDS: usize = 18;
+const EXCERPT_SAMPLES: usize = RATE * EXCERPT_SECONDS;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Features {
     pub track_id: i64,
@@ -195,12 +197,42 @@ impl Analysis {
       let metadata=crate::desktop_metadata::refresh(&db,&musicos_desktop::local::library::track_from_init(track))?;if let Some(seconds)=metadata.duration{duration=seconds as i64;}Ok(())})();
      if let Err(error)=probe {let mut status=worker.status.lock().unwrap_or_else(|e|e.into_inner());if status.errors.len()<20{status.errors.push(format!("Specifications {}: {error:#}",Path::new(&path).file_name().unwrap_or_default().to_string_lossy()));}}
     }
-    let mut refreshed=false;let result=(||->Result<Features>{if !force {if let Some(f)=cached_current(&db,id,&path){return Ok(f)}}refreshed=true;let signature=identity(Path::new(&path))?;let mut excerpts=Vec::new();let length=duration.max(0) as f32;let window=18_f32.min(length.max(1.));let starts=if length>window*2. {vec![0.,(length-window)*0.5,(length-window)*0.85]}else{vec![0.]};
-     for start in starts {ensure!(worker.checkpoint(),"Analysis cancelled");let mut decoder=musicos_desktop::local::decoded_audio::open(Path::new(&path))?;if start>0. {decoder.try_seek(Duration::from_secs_f32(start)).map_err(|e|anyhow::anyhow!("This decoder cannot seek to representative excerpts: {e}"))?;}let source_rate=decoder.sample_rate() as usize;let channels=decoder.channels() as usize;ensure!(source_rate>0&&channels>0,"Invalid audio format");let uniform=crate::structure::MonoResampler::new(decoder,RATE as u32);let mut mono=Vec::with_capacity(RATE*18);for (i,sample) in uniform.take((window*RATE as f32) as usize).enumerate(){if i%RATE==0 {ensure!(worker.checkpoint(),"Analysis cancelled");}mono.push(sample);}excerpts.push(mono);}
-     ensure!(identity(Path::new(&path))?==signature,"File changed during analysis; run analysis again");let mut f=extract(id,&excerpts);
-     // An excerpt can favor the accent pattern over the beat. It is a fallback,
-     // not a hint that can lock the full-track scan to the wrong octave.
-     let structure=crate::structure::scan(Path::new(&path),None,0.,||worker.checkpoint())?;
+    let mut refreshed=false;let result=(||->Result<Features>{if !force {if let Some(f)=cached_current(&db,id,&path){return Ok(f)}}refreshed=true;let signature=identity(Path::new(&path))?;
+     let mut excerpts = Vec::new();
+     let window = EXCERPT_SECONDS as f32;
+     let remaining = (duration as f32 - window).max(0.);
+     let (starts, key_excerpt_count): (&[f32], usize) = if remaining > window {
+         (&[0., remaining * 0.5, remaining * 0.85], 3)
+     } else if remaining > 0. {
+         (&[0., remaining], 1)
+     } else {
+         (&[0.], 1)
+     };
+     for &start in starts {
+         ensure!(worker.checkpoint(), "Analysis cancelled");
+         let mut decoder = musicos_desktop::local::decoded_audio::open(Path::new(&path))?;
+         if start > 0. {
+             if let Err(error) = decoder.try_seek(Duration::from_secs_f32(start)) {
+                 // The extra comparison on medium-length tracks is optional.
+                 if key_excerpt_count == 1 { break; }
+                 anyhow::bail!("This decoder cannot seek to representative excerpts: {error}");
+             }
+         }
+         ensure!(decoder.sample_rate() > 0 && decoder.channels() > 0, "Invalid audio format");
+         let uniform = crate::structure::MonoResampler::new(decoder, RATE as u32);
+         let mut mono = Vec::with_capacity(EXCERPT_SAMPLES);
+         for (i, sample) in uniform.take(EXCERPT_SAMPLES).enumerate() {
+             if i % RATE == 0 { ensure!(worker.checkpoint(), "Analysis cancelled"); }
+             mono.push(sample);
+         }
+         excerpts.push(mono);
+     }
+     ensure!(identity(Path::new(&path))?==signature,"File changed during analysis; run analysis again");
+     let (mut f, consensus) = extract_mode(id, &excerpts, false, key_excerpt_count);
+     // An intro may favor the accent pattern. Only trust a hint when it covers
+     // the whole clip or its tempo is corroborated by the later sections.
+     let hint = consensus.filter(|_| excerpts.len() > 1 || excerpts[0].len() < EXCERPT_SAMPLES);
+     let structure=crate::structure::scan(Path::new(&path),hint,f.bpm_confidence,||worker.checkpoint())?;
      if structure.beat_confidence>=0.5 {f.bpm=structure.tempo;f.bpm_confidence=structure.beat_confidence;}f.structure=Some(structure);ensure!(identity(Path::new(&path))?==signature,"File changed during analysis; run analysis again");cache(&db)?.execute("INSERT INTO desktop_dsp_v1 VALUES(?,?,?,?) ON CONFLICT(track_id) DO UPDATE SET identity=excluded.identity,version=excluded.version,result=excluded.result",rusqlite::params![id,signature,VERSION,serde_json::to_string(&f)?])?;Ok(f)})();
     if worker.cancel.load(Ordering::Relaxed){break;}
     if result.is_ok() {if let Some(model)=model.as_mut(){if let Err(error)=crate::embeddings::analyze(&db,id,Path::new(&path),duration as f32,model,||worker.checkpoint()){if !worker.cancel.load(Ordering::Relaxed){let mut status=worker.status.lock().unwrap_or_else(|e|e.into_inner());if status.errors.len()<20 {status.errors.push(format!("Audio embedding {}: {error:#}",Path::new(&path).file_name().unwrap_or_default().to_string_lossy()));}}}}}
@@ -219,15 +251,20 @@ impl Analysis {
         !self.cancel.load(Ordering::Relaxed)
     }
 }
-pub fn extract(id:i64,excerpts:&[Vec<f32>])->Features{extract_mode(id,excerpts,false)}
-pub fn extract_multiband(id:i64,excerpts:&[Vec<f32>])->Features{extract_mode(id,excerpts,true)}
-fn extract_mode(id: i64, excerpts: &[Vec<f32>],multiband:bool) -> Features {
+pub fn extract(id:i64,excerpts:&[Vec<f32>])->Features{extract_mode(id,excerpts,false,excerpts.len()).0}
+pub fn extract_multiband(id:i64,excerpts:&[Vec<f32>])->Features{extract_mode(id,excerpts,true,excerpts.len()).0}
+fn extract_mode(
+    id: i64,
+    excerpts: &[Vec<f32>],
+    multiband: bool,
+    key_excerpt_count: usize,
+) -> (Features, Option<f32>) {
     let n = 4096;
     let hop = 512;
     let fft = FftPlanner::<f32>::new().plan_fft_forward(n);
     let mut chroma = [0_f32; 12];
     let mut tempos = Vec::new();
-    for mono in excerpts {
+    for (index, mono) in excerpts.iter().enumerate() {
         let mut onset = Vec::new();
         let mut whitening=crate::onsets::Multiband::default();
         let mut previous = vec![0_f32; n / 2];
@@ -248,7 +285,8 @@ fn extract_mode(id: i64, excerpts: &[Vec<f32>],multiband:bool) -> Features {
                     flux[if frequency<200.{0}else if frequency<2000.{1}else{2}] += if multiband{((1.+magnitude).ln() - (1.+previous[k]).ln()).max(0.)}else{(magnitude-previous[k]).max(0.)};
                 }
                 previous[k] = magnitude;
-                if (65.0..2000.0).contains(&frequency)
+                if index < key_excerpt_count
+                    && (65.0..2000.0).contains(&frequency)
                     && magnitude > buf[k - 1].norm()
                     && magnitude >= buf[k + 1].norm()
                 {
@@ -267,6 +305,10 @@ fn extract_mode(id: i64, excerpts: &[Vec<f32>],multiband:bool) -> Features {
     }
     tempos.sort_by(|a, b| a.0.total_cmp(&b.0));
     let tempo = tempos.get(tempos.len() / 2).copied();
+    let consensus = tempo.map(|(bpm, _)| bpm).filter(|bpm| {
+        tempos.len() == excerpts.len()
+            && tempos.iter().all(|(measured, _)| (measured / bpm - 1.).abs() <= 0.03)
+    });
     let major = [
         6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88,
     ];
@@ -291,7 +333,7 @@ fn extract_mode(id: i64, excerpts: &[Vec<f32>],multiband:bool) -> Features {
     let names = [
         "C", "C♯", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B",
     ];
-    Features {
+    let features = Features {
         track_id: id,
         bpm: tempo.map(|t| (t.0 * 10.).round() / 10.),
         bpm_confidence: tempo.map(|t| t.1.clamp(0., 1.)).unwrap_or(0.),
@@ -305,7 +347,8 @@ fn extract_mode(id: i64, excerpts: &[Vec<f32>],multiband:bool) -> Features {
         key_index: key,
         key_confidence: confidence,
         structure: None,
-    }
+    };
+    (features, consensus)
 }
 fn correlation(a: &[f32; 12], b: &[f32; 12]) -> f32 {
     let ma = a.iter().sum::<f32>() / 12.;
@@ -406,13 +449,53 @@ mod tests {
 
     #[test]
     fn full_scan_corrects_an_excerpt_at_half_time() {
-        let dir = tempfile::tempdir().unwrap();
-        let audio = dir.path().join("accented.wav");
-        let db = dir.path().join("cache.db");
         let wave = drum_pulse(144., 32, |time| if time < 18. { 0.3 } else { 1. });
         let excerpt = extract(1, &[wave[..RATE * 18].to_vec()]);
         assert!(excerpt.bpm.is_some_and(|v| (v - 72.).abs() < 1.), "{excerpt:?}");
 
+        let measured = analyze_wave(wave, 32);
+        assert!(
+            measured.bpm.is_some_and(|v| (v - 144.).abs() < 1.),
+            "{:?}",
+            measured.bpm
+        );
+        let structure = measured.structure.unwrap();
+        assert_eq!(measured.bpm, structure.tempo);
+        assert!(structure.beat_confidence >= 0.5);
+    }
+
+    #[test]
+    fn corroborated_slow_beat_beats_quieter_subdivisions() {
+        let measured = analyze_wave(drum_pulse(180., 24, |_| 0.45), 24);
+        assert!(
+            measured.bpm.is_some_and(|v| (v - 90.).abs() < 1.),
+            "{:?}",
+            measured.bpm
+        );
+        let structure = measured.structure.unwrap();
+        assert_eq!(measured.bpm, structure.tempo);
+        assert!(structure.beat_confidence >= 0.5);
+    }
+
+    #[test]
+    fn short_excerpt_reads_the_fractional_last_second() {
+        let mut wave = drum_pulse(60., 8, |_| 1.);
+        wave.truncate(RATE * 39 / 5);
+        assert!(extract(1, &[wave[..RATE * 7].to_vec()]).bpm.is_none());
+
+        let measured = analyze_wave(wave, 7);
+        assert!(
+            measured.bpm.is_some_and(|v| (v - 60.).abs() < 1.),
+            "{:?}",
+            measured.bpm
+        );
+        assert!(measured.structure.unwrap().tempo.is_none());
+    }
+
+    fn analyze_wave(wave: Vec<f32>, library_duration: i64) -> Features {
+        let dir = tempfile::tempdir().unwrap();
+        let audio = dir.path().join("pulse.wav");
+        let db = dir.path().join("cache.db");
         let data_size = (wave.len() * 2) as u32;
         let mut wav = b"RIFF".to_vec();
         wav.extend((36 + data_size).to_le_bytes());
@@ -428,7 +511,9 @@ mod tests {
         let path = audio.to_str().unwrap();
 
         let worker = Analysis::default();
-        worker.start(db.clone(), vec![(1, path.into(), 32)]).unwrap();
+        worker
+            .start(db.clone(), vec![(1, path.into(), library_duration)])
+            .unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(15);
         while worker.progress().running {
             assert!(std::time::Instant::now() < deadline, "analysis timed out");
@@ -436,15 +521,7 @@ mod tests {
         }
         let status = worker.snapshot();
         assert!(status.errors.is_empty(), "{:?}", status.errors);
-        let measured = cached_current(&db, 1, path).unwrap();
-        assert!(
-            measured.bpm.is_some_and(|v| (v - 144.).abs() < 1.),
-            "{:?}",
-            measured.bpm
-        );
-        let structure = measured.structure.unwrap();
-        assert_eq!(measured.bpm, structure.tempo);
-        assert!(structure.beat_confidence >= 0.5);
+        cached_current(&db, 1, path).unwrap()
     }
 
     #[test]
