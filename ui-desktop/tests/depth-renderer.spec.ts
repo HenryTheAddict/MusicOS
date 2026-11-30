@@ -4,6 +4,25 @@ import {openAlbums} from './support/ui';
 test.setTimeout(60000);
 test.use({launchOptions:{args:['--enable-webgl','--use-angle=swiftshader','--enable-unsafe-swiftshader']}});
 async function start(page:import('@playwright/test').Page){await page.goto('/?fixture=1&depthFixture=1');await page.evaluate(()=>localStorage.setItem('musicos-fixture-preferences',JSON.stringify({version:1,display_name:"QA",interface_percent:100,coverflow_colors:false,artwork_depth:true,artwork_parallax:true})));await page.reload();await page.getByRole('button',{name:'Albums',exact:true}).click();await expect.poll(()=>page.locator('.depth-compositor canvas').getAttribute('data-resident')).not.toBe('0');await page.locator('.card-artwork').first().hover({position:{x:100,y:50}});await expect(page.locator('.card-artwork[data-depth-ready=true]').first()).toBeVisible({timeout:15000});}
+test('a depth fixture model can be installed and enabled through Settings',async({page})=>{
+ await page.goto('/?fixture=1&depthFixture=1');
+ await page.getByRole('button',{name:'Choose section',exact:true}).click();
+ await page.getByRole('menuitem',{name:'Settings',exact:true}).click();
+ await page.getByRole('tab',{name:'Models',exact:true}).click();
+ await page.getByRole('button',{name:'F16 · 49.8 MB',exact:true}).click();
+ await page.getByRole('button',{name:'Download depth model',exact:true}).click();
+ await page.getByRole('button',{name:'Use F16 for artwork',exact:true}).click();
+ await page.getByRole('tab',{name:'Appearance',exact:true}).click();
+ const depth=page.getByRole('switch',{name:'Depth artwork',exact:true});
+ await expect(depth).not.toBeChecked();
+ await depth.check();
+ await page.getByRole('button',{name:'Choose section',exact:true}).click();
+ await page.getByRole('menuitem',{name:'Library',exact:true}).click();
+ await openAlbums(page);
+ await page.locator('.card-artwork').first().hover();
+ await expect(page.locator('.card-artwork[data-depth-ready=true]').first()).toBeVisible({timeout:15000});
+ await expect.poll(()=>page.evaluate(()=>(window as any).__musicosCalls.some((c:any)=>c.command==='depth_artwork'&&c.args.variant==='f16'))).toBe(true);
+});
 test('depth quads stay aligned through scrolling without synthetic overscroll',async({page})=>{
  await start(page);await page.mouse.move(4,4);await page.waitForTimeout(350);
  const check=()=>page.locator('.depth-compositor canvas').evaluate(canvas=>{

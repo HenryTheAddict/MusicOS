@@ -17,7 +17,7 @@ test('Sparklist creation opens a dedicated song selector and retains its model g
  await page.goto('/?fixture=1');await openSparklistCreator(page);
  const dialog=page.getByRole('dialog',{name:'Create Sparklist',exact:true});await expect(dialog).toBeVisible();
  await expect(dialog.getByRole('searchbox')).toHaveCount(0);await dialog.getByRole('button',{name:'Select song',exact:true}).click();const picker=page.getByRole('dialog',{name:'Select starting song',exact:true});await expect(picker).toBeVisible();await expect(picker.getByRole('searchbox',{name:'Filter songs'})).toBeVisible();await page.keyboard.press('Escape');await expect(picker).not.toBeVisible();await expect(dialog).toBeVisible();await expect(dialog.getByRole('button',{name:'Select song',exact:true})).toBeFocused();await expect(dialog.locator('.spark-moods button')).toHaveCount(6);
- await expect(dialog.locator('.spark-setup').getByRole('status')).toContainText('Beta off');await dialog.getByText('Model, storage & details',{exact:true}).click();await expect(dialog.locator('.spark-setup details')).toContainText('Experimental model');await expect(dialog.getByRole('button',{name:'Preview Sparklist'})).toBeDisabled();
+ await expect(dialog.locator('.spark-setup').getByRole('status')).toContainText('Beta off');await expect(dialog.getByRole('button',{name:'Manage models',exact:true})).toBeVisible();await expect(dialog.getByRole('button',{name:'Preview Sparklist'})).toBeDisabled();
  await page.keyboard.press('Escape');await expect(dialog).not.toBeVisible();await expect(page.getByRole('button',{name:'Create collection',exact:true})).toBeFocused();
 });
 test('designed creation stays inside compact windows at all interface sizes',async({page})=>{

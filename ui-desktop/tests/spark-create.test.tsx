@@ -8,7 +8,7 @@ vi.mock('../src/CollectionDesign',()=>({CoverPicker:()=>null,CoverChoice:()=>nul
 import SparkCreate from '../src/SparkCreate';
 const library={tracks:[{id:1,title:'Seed song',artist:'Artist A',available:true,duration:120},{id:2,title:'Second song',artist:'Artist B',available:true,duration:180},{id:3,title:'Not yet analyzed',artist:'Artist C',available:true,duration:150}]} as Library;
 const base:SparkState={ready:true,reason:null,download_bytes:277183168,analyzed:2,available:3,analyzed_ids:[1,2],preview:null,items:[],chosen_id:null};
-const props=()=>({library,items:[],onChange:vi.fn(),onOpen:vi.fn(),onClose:vi.fn(),onPlay:vi.fn(),onSetup:vi.fn()});
+const props=()=>({library,items:[],onChange:vi.fn(),onOpen:vi.fn(),onClose:vi.fn(),onPlay:vi.fn(),onSetup:vi.fn(),onManageModels:vi.fn()});
 beforeEach(()=>{HTMLElement.prototype.scrollTo=vi.fn();HTMLDialogElement.prototype.showModal=function(){this.setAttribute("open","");};HTMLDialogElement.prototype.close=function(){this.removeAttribute("open");};});
 afterEach(()=>{cleanup();bridge.call.mockReset();});
 test('unapproved model stays unavailable and never sends a generation request',async()=>{
@@ -16,6 +16,21 @@ test('unapproved model stays unavailable and never sends a generation request',a
  render(<SparkCreate {...props()}/>);await screen.findByText('Prepare your music to make Sparklists.');
  expect(screen.getByRole('button',{name:'Preview Sparklist'})).toBeDisabled();expect(screen.getByRole('button',{name:'Choose for me'})).toBeDisabled();
  expect(bridge.call).toHaveBeenCalledTimes(1);
+});
+test('the legacy setup button hands off the first-step draft',async()=>{
+ bridge.call.mockResolvedValue({...base,ready:false});
+ const handlers=props();
+ render(<SparkCreate {...handlers}/>);
+ const setup=await screen.findByRole('button',{name:'Open model setup'});
+ fireEvent.click(screen.getByRole('button',{name:'Select song'}));
+ fireEvent.click(screen.getByRole('button',{name:/Seed song/}));
+ fireEvent.click(screen.getByRole('button',{name:'Dreamy'}));
+ fireEvent.change(screen.getByRole('slider',{name:'Sparklist length'}),{target:{value:'40'}});
+ fireEvent.change(screen.getByRole('slider',{name:'Variety'}),{target:{value:'70'}});
+ fireEvent.change(screen.getByRole('slider',{name:'Familiar to Discovery'}),{target:{value:'35'}});
+ fireEvent.click(setup);
+ expect(handlers.onSetup).toHaveBeenCalledWith({seed:1,mood:'Dreamy',target_count:40,refinement:{seed_ids:[1],moods:['Dreamy'],variety:70,discovery:35}});
+ expect(handlers.onClose).not.toHaveBeenCalled();
 });
 test('motion timing follows the audible song BPM, then the seed, and never invents missing tempo',async()=>{
  bridge.call.mockResolvedValue({...base,ready:false});

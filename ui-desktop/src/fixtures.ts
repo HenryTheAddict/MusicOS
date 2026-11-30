@@ -161,6 +161,7 @@ let integrationStatus = {
   discord: "Off", lastfm: "Off", queued: 0,
 };
 let fixtureModelStarted=0,fixtureModelInstalled=false;
+const fixtureDepthModels={f32:{ready:true,started:0,total:99188950},f16:{ready:false,started:0,total:49819122}};
 let player: Playback = { ...emptyPlayback };
 if(new URLSearchParams(location.search).has('lyrics'))player={...player,track:tracks[0],queue:tracks.slice(0,2),queue_index:0,position:5,is_playing:false};
 let preferences:Preferences={...defaultPreferences,display_name:"Henry",onboarding_version:1,...(JSON.parse(localStorage.getItem("musicos-fixture-preferences")??"null")??{})};
@@ -182,6 +183,7 @@ export async function fixtureCall(
        const request=a.request,base={beta:!!preferences.sparklist_beta,installed:fixtureModelInstalled,ready:fixtureModelInstalled,staged_available:true,reason:null,download_bytes:281234043,analyzed:0,available:tracks.length,analyzed_ids:[],preview:null,items:savedCollections,chosen_id:null};
        if(request.action==='install_staged'){if(!preferences.sparklist_beta)throw Error('Enable audio Sparklists first.');fixtureModelStarted=Date.now();}
        if(request.action==='cancel_install'){fixtureModelStarted=0;return {...base,installation:{running:false,error:'Model installation cancelled',copied:0,total:281234043}};}
+       if(request.action==='remove_model'){fixtureModelInstalled=false;fixtureModelStarted=0;}
        if(fixtureModelStarted&&Date.now()-fixtureModelStarted>100){fixtureModelInstalled=true;fixtureModelStarted=0;}
        return {...base,installed:fixtureModelInstalled,ready:fixtureModelInstalled,installation:{running:!!fixtureModelStarted,error:null,copied:fixtureModelInstalled?281234043:0,total:281234043}};
       }
@@ -197,7 +199,15 @@ export async function fixtureCall(
       if(r.action==='save'){savedCollections.push({id:`audio/${Date.now()}`,name:r.name,kind:'audio',spark:null,track_ids:r.preview.track_ids,artwork_choice:r.artwork_choice,target_count:r.generation.target_count??25});localStorage.setItem('musicos-fixture-collections',JSON.stringify(savedCollections));return {...base,items:savedCollections};}
       return base;
     }
-    case 'depth_setup': return {supported:true,ready:true,running:false,downloaded:99188950,total:99188950,error:null,revision:'fixture',attribution:'Depth renderer fixture'};
+    case 'depth_setup': {
+      const variant=(a.variant??preferences.artwork_depth_model)==='f16'?'f16':'f32';
+      const model=fixtureDepthModels[variant];
+      if(a.action==='install')model.started=Date.now();
+      if(a.action==='cancel'||a.action==='remove')model.started=0;
+      if(a.action==='remove')model.ready=false;
+      if(model.started&&Date.now()-model.started>100){model.started=0;model.ready=true;}
+      return {supported:true,ready:model.ready,running:!!model.started,downloaded:model.ready?model.total:0,total:model.total,error:null,revision:'fixture',variant};
+    }
     case 'depth_artwork': return {fresh:new URLSearchParams(location.search).has('freshDepth'),photo:a.path,map:'data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256"><defs><radialGradient id="g"><stop stop-color="white"/><stop offset="1" stop-color="black"/></radialGradient></defs><rect width="256" height="256" fill="url(#g)"/></svg>')};
     case 'artwork_performance': return;
     case 'audio_tempos': return {running:false,tempos:JSON.parse(localStorage.getItem('musicos-fixture-analysis')??'[]')};

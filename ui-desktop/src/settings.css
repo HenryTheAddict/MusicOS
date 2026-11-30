@@ -308,9 +308,26 @@
 .settings .library-tools>.page-heading{display:none;}
 .folder-toolbar-count{display:none;}
 .settings .folder-toolbar-count{display:block;align-self:center;margin-left:auto;color:var(--secondary-ink);font-size:.75rem;}
-.settings .depth-model-details{margin:.75rem 0 0;font-size:.75rem;color:var(--secondary-ink);}
-.depth-model-details summary{cursor:pointer;padding:.25rem 0;}
-.settings .depth-model-details p{margin:.5rem 0;}
+.settings .model-bento{max-width:38rem;}
+.settings .model-card{display:grid;gap:.75rem;}
+.model-card-header{display:flex;align-items:flex-start;gap:.625rem;}
+.model-card-header>.icon{width:1.5rem;height:1.5rem;flex:none;}
+.settings .model-card :is(p,small){margin:0;}
+.settings .model-card .segmented-control{width:fit-content;max-width:100%;}
+.model-row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:.5rem;}
+.model-row strong{display:block;font-size:.8125rem;overflow-wrap:anywhere;}
+.model-row small{display:block;}
+.model-card .setup-status{flex:none;font-size:.6875rem;}
+.model-actions{display:flex;flex-wrap:wrap;gap:.5rem;}
+.model-actions:empty{display:none;}
+.settings .model-actions>.sketch-button{width:auto;min-height:2rem;padding:.375rem .75rem;border:0;background:var(--accent);color:var(--accent-ink);}
+.settings :is(.model-actions,.depth-setup,.spark-setup-stages li)>.soft-action{background:var(--surface-color);}
+.settings :is(.model-actions,.depth-setup,.spark-setup-stages li)>.soft-action:is(:hover,:focus-visible):not(:disabled){background:var(--blob-color);}
+.model-card :is(button,summary,a):focus-visible{outline:2px solid var(--accent);outline-offset:2px;}
+.model-card progress{width:100%;height:.5rem;accent-color:var(--accent);}
+.model-details{border-top:1px solid var(--control-border);color:var(--secondary-ink);font-size:.75rem;}
+.model-details summary{cursor:pointer;padding:.625rem 0 0;}
+.settings .model-details :is(p,a){display:block;margin-top:.375rem;}
 
 .settings-subpage-placeholder{min-height:9rem;border-radius:1rem;background:var(--control-surface);}
 

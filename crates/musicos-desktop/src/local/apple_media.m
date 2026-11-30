@@ -98,14 +98,30 @@ int mos_artwork_png(const char *source, const char *destination, unsigned int ma
         BOOL ok=write_png(image,destination);CGImageRelease(image);return ok?0:-1; }
 }
 // Called on the serialized depth worker only. Core ML never runs on an audio or UI thread.
-int mos_depth(const char *package, const char *source, const char *destination, char *error, size_t size) {
+int mos_depth(const char *package, const char *compiled_path, const char *source, const char *destination, char *error, size_t size) {
     @autoreleasepool {
         static MLModel *model=nil; static NSString *loaded=nil;
-        NSError *failure=nil; NSString *path=@(package);
-        if (!model || ![loaded isEqualToString:path]) {
-            NSURL *compiled=[MLModel compileModelAtURL:[NSURL fileURLWithPath:path] error:&failure];
+        NSError *failure=nil; NSString *path=@(compiled_path);
+        NSFileManager *files=[NSFileManager defaultManager];
+        if (!model || ![loaded isEqualToString:path] || ![files fileExistsAtPath:path]) {
+            NSURL *compiled=[NSURL fileURLWithPath:path isDirectory:YES];
             MLModelConfiguration *config=[MLModelConfiguration new];config.computeUnits=MLComputeUnitsCPUAndNeuralEngine;
-            model=compiled ? [MLModel modelWithContentsOfURL:compiled configuration:config error:&failure] : nil;
+            model=nil;
+            if ([files fileExistsAtPath:path]) {
+                model=[MLModel modelWithContentsOfURL:compiled configuration:config error:&failure];
+                if (!model && ![files removeItemAtURL:compiled error:&failure]) {
+                    message(error,size,failure.localizedDescription);return -1;
+                }
+            }
+            if (!model) {
+                NSURL *temporary=[MLModel compileModelAtURL:[NSURL fileURLWithPath:@(package)] error:&failure];
+                if (temporary && [files moveItemAtURL:temporary toURL:compiled error:&failure]) {
+                    model=[MLModel modelWithContentsOfURL:compiled configuration:config error:&failure];
+                    if (!model) [files removeItemAtURL:compiled error:NULL];
+                } else if (temporary) {
+                    [files removeItemAtURL:temporary error:NULL];
+                }
+            }
             loaded=path;
         }
         if (!model) { message(error,size,failure.localizedDescription);return -1; }
