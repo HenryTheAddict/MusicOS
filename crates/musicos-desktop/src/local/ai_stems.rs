@@ -1,6 +1,9 @@
 //! On-device waveform and spectrogram models for playback stem rendering.
 use anyhow::{ensure, Result};
-use ort::{session::Session, value::Tensor};
+use ort::{
+    session::{builder::GraphOptimizationLevel, Session},
+    value::Tensor,
+};
 use rodio::Source;
 use rustfft::{num_complex::Complex32, Fft, FftPlanner};
 use serde::{Deserialize, Serialize};
@@ -237,9 +240,25 @@ impl Model {
         ort::init_from(runtime)?
             .with_name("MusicOS local audio")
             .commit();
-        let session = Session::builder()?
-            .with_intra_threads(2)
-            .map_err(|e| anyhow::anyhow!(e.to_string()))?
+        let roformer = variant == Variant::MelBandRoformer;
+        let threads = if roformer {
+            std::thread::available_parallelism()
+                .map(|count| count.get().min(4))
+                .unwrap_or(2)
+        } else {
+            2
+        };
+        let mut builder = Session::builder()?
+            .with_intra_threads(threads)
+            .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+        if roformer {
+            builder = builder
+                .with_intra_op_spinning(false)
+                .map_err(|e| anyhow::anyhow!(e.to_string()))?
+                .with_optimization_level(GraphOptimizationLevel::All)
+                .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+        }
+        let session = builder
             .commit_from_file(model)
             .map_err(|e| anyhow::anyhow!(e.to_string()))?;
         Ok(Self {
