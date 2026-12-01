@@ -1,4 +1,4 @@
-//! The pinned HTDemucs export has separate waveform and complex STFT branches.
+//! On-device waveform and spectrogram models for playback stem rendering.
 use anyhow::{ensure, Result};
 use ort::{session::Session, value::Tensor};
 use rodio::Source;
@@ -12,7 +12,7 @@ use std::{
 
 use super::{decoded_audio, resample::ResampledFrames, stems::Stems};
 
-mod mdx;
+mod roformer;
 
 pub const SAMPLE_RATE: u32 = 44_100;
 pub const MAX_DURATION: Duration = Duration::from_secs(30 * 60);
@@ -22,9 +22,10 @@ pub const SEGMENT: usize = 343_980;
 #[serde(rename_all = "snake_case")]
 pub enum Variant {
     #[default]
+    #[serde(alias = "kim_vocal2")]
+    MelBandRoformer,
     Htdemucs,
     Htdemucs6s,
-    KimVocal2,
 }
 
 pub struct Artifact {
@@ -52,12 +53,12 @@ impl Variant {
                 bytes: 258_159_781,
                 sha256: "48f8e84945579f8ab340e083339e9221e03785dbe733a52c388200b6d3ca779a",
             },
-            Self::KimVocal2 => Artifact {
-                repository: "diarizeapp/uvr-kim-vocal-2",
-                revision: "e24eb91da6035652bf05d6d721bf83da24fe782c",
-                filename: "Kim_Vocal_2.onnx",
-                bytes: 66_759_214,
-                sha256: "ce74ef3b6a6024ce44211a07be9cf8bc6d87728cc852a68ab34eb8e58cde9c8b",
+            Self::MelBandRoformer => Artifact {
+                repository: "phuongnse/mel-roformer-kim-onnx",
+                revision: "9151f81ee8e4f7dd96598dbeeb1b186b939911be",
+                filename: "mel-roformer.fp16.onnx",
+                bytes: 464_050_097,
+                sha256: "adcbbb826f12453fbb86652b503242d565a9c81cdef1bca2fe0e54752eba91ef",
             },
         }
     }
@@ -66,12 +67,12 @@ impl Variant {
         match self {
             Self::Htdemucs => &["drums", "bass", "other", "vocals"],
             Self::Htdemucs6s => &["drums", "bass", "other", "vocals", "guitar", "piano"],
-            Self::KimVocal2 => &["vocals", "instrumental"],
+            Self::MelBandRoformer => &["vocals", "instrumental"],
         }
     }
 
     fn vocals(self) -> usize {
-        if self == Self::KimVocal2 {
+        if self == Self::MelBandRoformer {
             0
         } else {
             3
@@ -79,8 +80,8 @@ impl Variant {
     }
 
     fn segment(self) -> usize {
-        if self == Self::KimVocal2 {
-            mdx::SEGMENT
+        if self == Self::MelBandRoformer {
+            roformer::SEGMENT
         } else {
             SEGMENT
         }
@@ -228,10 +229,7 @@ pub struct Model {
 enum Processor {
     Hybrid(Spectrogram),
     Waveform,
-    Mdx {
-        spec: mdx::Spectrogram,
-        compensation: f32,
-    },
+    Roformer(roformer::Spectrogram),
 }
 
 impl Model {
@@ -250,10 +248,7 @@ impl Model {
             processor: match variant {
                 Variant::Htdemucs => Processor::Hybrid(Spectrogram::new()),
                 Variant::Htdemucs6s => Processor::Waveform,
-                Variant::KimVocal2 => Processor::Mdx {
-                    spec: mdx::Spectrogram::new(),
-                    compensation: mdx::KIM_VOCAL_2_COMPENSATION,
-                },
+                Variant::MelBandRoformer => Processor::Roformer(roformer::Spectrogram::new()),
             },
         })
     }
@@ -285,9 +280,7 @@ impl Model {
                     })
                     .collect()
             }
-            Processor::Mdx { spec, compensation } => {
-                spec.separate(&mut self.session, audio, *compensation)?
-            }
+            Processor::Roformer(spec) => spec.separate(&mut self.session, audio)?,
         };
         ensure!(
             stems
@@ -354,7 +347,11 @@ impl Model {
     ) -> Result<()> {
         let mut input = input.peekable();
         let segment = self.variant.segment();
-        let overlap = segment / 4;
+        let overlap = if self.variant == Variant::MelBandRoformer {
+            segment / 2
+        } else {
+            segment / 4
+        };
         let stride = segment - overlap;
         let mut chunk: Vec<_> = input.by_ref().take(segment).collect();
         ensure!(!chunk.is_empty(), "This file has no audio to separate");
@@ -400,13 +397,12 @@ struct Spectrogram {
 }
 
 fn reflect(index: isize, len: usize) -> usize {
-    if index < 0 {
-        index.unsigned_abs()
-    } else if index >= len as isize {
-        2 * len - 2 - index as usize
-    } else {
-        index as usize
+    if len <= 1 {
+        return 0;
     }
+    let repeat = 2 * (len - 1);
+    let index = index.rem_euclid(repeat as isize) as usize;
+    index.min(repeat - index)
 }
 
 impl Spectrogram {

@@ -2070,7 +2070,7 @@ fn open_provider(url: String) -> ApiResult<()> {
             || host == "musicbrainz.org"
             || (host == "lrclib.net" && u.path().starts_with("/api/get/"))
             || (host == "huggingface.co" && u.path().starts_with("/apple/coreml-depth-anything-v2-small"))
-            || (host == "huggingface.co" && matches!(u.path(), "/timcsy/demucs-web-onnx" | "/Acapellas/htdemucs-6s-onnx" | "/diarizeapp/uvr-kim-vocal-2"))
+            || (host == "huggingface.co" && matches!(u.path(), "/timcsy/demucs-web-onnx" | "/Acapellas/htdemucs-6s-onnx" | "/phuongnse/mel-roformer-kim-onnx"))
             || host == "www.last.fm"
             || host == "last.fm"
             || (host == "github.com" && u.path().starts_with("/HenryTheAddict/MusicOS/releases/tag/v"))

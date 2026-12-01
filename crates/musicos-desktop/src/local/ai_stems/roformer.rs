@@ -4,20 +4,12 @@ use ort::{session::Session, value::Tensor};
 use rustfft::{num_complex::Complex32, Fft, FftPlanner};
 use std::sync::Arc;
 
-const FFT: usize = 7680;
-const HOP: usize = 1024;
-const BINS: usize = 3072;
-const FRAMES: usize = 256;
+const FFT: usize = 2048;
+const HOP: usize = 441;
+const BINS: usize = FFT / 2 + 1;
+const FRAMES: usize = 801;
 const SPECTRUM: usize = BINS * FRAMES;
 pub(super) const SEGMENT: usize = (FRAMES - 1) * HOP;
-pub(super) const KIM_VOCAL_2_COMPENSATION: f32 = 1.009;
-
-fn subtract_vocals(mix: Stereo, vocal: Stereo, compensation: f32) -> Stereo {
-    [
-        mix[0] - vocal[0] * compensation,
-        mix[1] - vocal[1] * compensation,
-    ]
-}
 
 pub(super) struct Spectrogram {
     forward: Arc<dyn Fft<f32>>,
@@ -54,7 +46,7 @@ impl Spectrogram {
             for f in 0..FRAMES {
                 for (i, (bin, w)) in frame.iter_mut().zip(&self.window).enumerate() {
                     let j = reflect((f * HOP + i) as isize - (FFT / 2) as isize, SEGMENT);
-                    let sample = audio.get(j).map_or(0., |sample| sample[channel]);
+                    let sample = audio[reflect(j as isize, audio.len())][channel];
                     *bin = Complex32::new(sample * w, 0.);
                 }
                 self.forward.process_with_scratch(&mut frame, &mut scratch);
@@ -79,7 +71,7 @@ impl Spectrogram {
                 for b in 0..BINS {
                     let i = b * FRAMES + f;
                     frame[b] = Complex32::new(spectrum[i], spectrum[SPECTRUM + i]);
-                    if b > 0 {
+                    if b > 0 && b < FFT / 2 {
                         frame[FFT - b] = frame[b].conj();
                     }
                 }
@@ -103,12 +95,8 @@ impl Spectrogram {
         &self,
         session: &mut Session,
         mix: &[Stereo],
-        compensation: f32,
     ) -> Result<Vec<Vec<Stereo>>> {
-        let mut input = self.analyze(mix);
-        for channel in input.chunks_exact_mut(SPECTRUM) {
-            channel[..3 * FRAMES].fill(0.);
-        }
+        let input = self.analyze(mix);
         let output = session.run(ort::inputs![Tensor::from_array((
             [1, 4, BINS, FRAMES],
             input.into_boxed_slice()
@@ -116,13 +104,13 @@ impl Spectrogram {
         let (shape, spectrum) = output[0].try_extract_tensor::<f32>()?;
         ensure!(
             &shape[..] == [1, 4, BINS as i64, FRAMES as i64],
-            "Unexpected MDX-Net output shape: {shape:?}"
+            "Unexpected Mel-Band RoFormer output shape: {shape:?}"
         );
         let vocals = self.synthesize(spectrum, mix.len());
         let instrumental = mix
             .iter()
             .zip(&vocals)
-            .map(|(&mix, &vocal)| subtract_vocals(mix, vocal, compensation))
+            .map(|(mix, vocal)| [mix[0] - vocal[0], mix[1] - vocal[1]])
             .collect();
         Ok(vec![vocals, instrumental])
     }
@@ -133,22 +121,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn kim_vocal_2_compensates_both_channels_in_the_residual() {
-        let [left, right] = subtract_vocals([0.75, -0.75], [0.5, -0.25], KIM_VOCAL_2_COMPENSATION);
-        assert!((left - 0.2455).abs() < 1e-6);
-        assert!((right + 0.49775).abs() < 1e-6);
-    }
-
-    #[test]
-    fn stereo_transform_preserves_in_band_tones() {
+    fn stereo_transform_preserves_partial_segments_including_nyquist_and_edges() {
         let spec = Spectrogram::new();
-        let audio: Vec<_> = (0..SEGMENT)
-            .map(|i| [(i as f32 * 0.04).sin(), (i as f32 * 0.13).cos()])
+        let audio: Vec<_> = (0..7_211)
+            .map(|i| [if i % 2 == 0 { 0.5 } else { -0.5 }, (i as f32 * 0.13).cos()])
             .collect();
         let reconstructed = spec.synthesize(&spec.analyze(&audio), audio.len());
-        assert!(audio[FFT..SEGMENT - FFT]
+        assert!(audio
             .iter()
-            .zip(&reconstructed[FFT..])
-            .all(|(a, b)| { (a[0] - b[0]).abs() < 0.001 && (a[1] - b[1]).abs() < 0.001 }));
+            .zip(&reconstructed)
+            .all(|(a, b)| { (a[0] - b[0]).abs() < 0.0001 && (a[1] - b[1]).abs() < 0.0001 }));
     }
 }

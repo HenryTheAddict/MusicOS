@@ -163,9 +163,9 @@ let integrationStatus = {
 let fixtureModelStarted=0,fixtureModelInstalled=false;
 const fixtureDepthModels={f32:{ready:true,started:0,total:99188950},f16:{ready:false,started:0,total:49819122}};
 const fixtureStemModels={
+  mel_band_roformer:{ready:false,started:0,total:464050097},
   htdemucs:{ready:false,started:0,total:180534758},
   htdemucs6s:{ready:false,started:0,total:258159781},
-  kim_vocal2:{ready:false,started:0,total:66759214},
 };
 let player: Playback = { ...emptyPlayback };
 if(new URLSearchParams(location.search).has('lyrics'))player={...player,track:tracks[0],queue:tracks.slice(0,2),queue_index:0,position:5,is_playing:false};

@@ -309,10 +309,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("prefs.json");
         let mut prefs = load_from(&path, None);
-        assert_eq!(prefs.stem_model, Variant::Htdemucs);
+        assert_eq!(prefs.stem_model, Variant::MelBandRoformer);
         prefs.stem_model = Variant::Htdemucs6s;
         atomic_write_json(&path, &prefs).unwrap();
         assert_eq!(load_from(&path, None).stem_model, Variant::Htdemucs6s);
+        std::fs::write(&path, r#"{"stem_model":"kim_vocal2"}"#).unwrap();
+        assert_eq!(load_from(&path, None).stem_model, Variant::MelBandRoformer);
     }
     #[test]
     fn time_and_beta_preferences_default_safely_and_persist() {
