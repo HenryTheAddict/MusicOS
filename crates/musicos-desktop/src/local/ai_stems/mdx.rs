@@ -10,6 +10,14 @@ const BINS: usize = 3072;
 const FRAMES: usize = 256;
 const SPECTRUM: usize = BINS * FRAMES;
 pub(super) const SEGMENT: usize = (FRAMES - 1) * HOP;
+pub(super) const KIM_VOCAL_2_COMPENSATION: f32 = 1.009;
+
+fn subtract_vocals(mix: Stereo, vocal: Stereo, compensation: f32) -> Stereo {
+    [
+        mix[0] - vocal[0] * compensation,
+        mix[1] - vocal[1] * compensation,
+    ]
+}
 
 pub(super) struct Spectrogram {
     forward: Arc<dyn Fft<f32>>,
@@ -95,6 +103,7 @@ impl Spectrogram {
         &self,
         session: &mut Session,
         mix: &[Stereo],
+        compensation: f32,
     ) -> Result<Vec<Vec<Stereo>>> {
         let mut input = self.analyze(mix);
         for channel in input.chunks_exact_mut(SPECTRUM) {
@@ -113,7 +122,7 @@ impl Spectrogram {
         let instrumental = mix
             .iter()
             .zip(&vocals)
-            .map(|(mix, vocal)| [mix[0] - vocal[0], mix[1] - vocal[1]])
+            .map(|(&mix, &vocal)| subtract_vocals(mix, vocal, compensation))
             .collect();
         Ok(vec![vocals, instrumental])
     }
@@ -122,6 +131,13 @@ impl Spectrogram {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kim_vocal_2_compensates_both_channels_in_the_residual() {
+        let [left, right] = subtract_vocals([0.75, -0.75], [0.5, -0.25], KIM_VOCAL_2_COMPENSATION);
+        assert!((left - 0.2455).abs() < 1e-6);
+        assert!((right + 0.49775).abs() < 1e-6);
+    }
 
     #[test]
     fn stereo_transform_preserves_in_band_tones() {

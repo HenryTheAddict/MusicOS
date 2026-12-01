@@ -1,6 +1,6 @@
 # AI stem separation
 
-In **Settings → Models → AI stem separation**, install any of the variants and select which installed model to use. Then choose **Vocals** or **Instrumental** in the player's Audio controls. The HTDemucs models sum every non-vocal source for Instrumental, including guitar and piano with the six-stem model. Kim Vocal 2 estimates vocals and subtracts them from the mix for Instrumental.
+In **Settings → Models → AI stem separation**, install any of the variants and select which installed model to use. Then choose **Vocals** or **Instrumental** in the player's Audio controls. The HTDemucs models sum every non-vocal source for Instrumental, including guitar and piano with the six-stem model. Kim Vocal 2 subtracts its vocal estimate from the mix for Instrumental, applying the UVR preset's 1.009 gain to the estimate before subtraction.
 
 MusicOS runs inference locally on the CPU. It uses quick center-channel separation until the selected model's render is ready, when the selected model is not installed, or when AI rendering is unavailable. Rendering can take a few minutes; you can pause playback while it finishes. **Full mix** always plays the original. Songs longer than 30 minutes use quick separation. Temporary rendered audio is not added to the library.
 

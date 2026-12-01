@@ -228,7 +228,10 @@ pub struct Model {
 enum Processor {
     Hybrid(Spectrogram),
     Waveform,
-    Mdx(mdx::Spectrogram),
+    Mdx {
+        spec: mdx::Spectrogram,
+        compensation: f32,
+    },
 }
 
 impl Model {
@@ -247,7 +250,10 @@ impl Model {
             processor: match variant {
                 Variant::Htdemucs => Processor::Hybrid(Spectrogram::new()),
                 Variant::Htdemucs6s => Processor::Waveform,
-                Variant::KimVocal2 => Processor::Mdx(mdx::Spectrogram::new()),
+                Variant::KimVocal2 => Processor::Mdx {
+                    spec: mdx::Spectrogram::new(),
+                    compensation: mdx::KIM_VOCAL_2_COMPENSATION,
+                },
             },
         })
     }
@@ -279,7 +285,9 @@ impl Model {
                     })
                     .collect()
             }
-            Processor::Mdx(spec) => spec.separate(&mut self.session, audio)?,
+            Processor::Mdx { spec, compensation } => {
+                spec.separate(&mut self.session, audio, *compensation)?
+            }
         };
         ensure!(
             stems
