@@ -802,6 +802,7 @@ mod tests {
             }
         }
         c.clock.finished[0].store(1, Ordering::Release);
+        c.clock.finished[1].store(1, Ordering::Release);
         c.commands
             .push(Command::Equalizer(
                 super::super::listening::Listening {
@@ -833,6 +834,23 @@ mod tests {
                 "frame {n}: {actual:?} != {expected:?}"
             );
         }
+        assert_eq!(reference.latency(), 2048);
+        for n in 0..reference.latency() {
+            let expected = reference.process([0.; 2]);
+            let actual = mixer.frame();
+            assert!(
+                !c.clock.drained[1].load(Ordering::Acquire),
+                "drained at tail frame {n}"
+            );
+            for (actual, expected) in actual.into_iter().zip(expected) {
+                assert!(
+                    (actual - expected).abs() < 1e-4,
+                    "tail frame {n}: {actual} != {expected}"
+                );
+            }
+        }
+        mixer.frame();
+        assert!(c.clock.drained[1].load(Ordering::Acquire));
     }
     #[test]
     fn ai_to_unrendered_crossfade_does_not_mix_in_dry_audio() {
@@ -890,58 +908,83 @@ mod tests {
     #[test]
     fn eof_keeps_mixing_incoming_audio_while_draining_quick_stems() {
         use super::super::stems::Stems;
-        let (mut control, mut mixer) = create(8192);
-        for (deck, count) in [(0, 3000), (1, 7000)] {
-            control
-                .commands
-                .push(Command::Reset {
-                    deck,
-                    generation: 1,
-                    source_frame: 0.,
-                    separated: deck == 1,
-                })
-                .unwrap();
-            for n in 0..count {
-                control.decks[deck]
-                    .push(Frame {
-                        samples: if deck == 0 { [0.; 2] } else { [0.5; 2] },
-                        source_frame: f64::from(n),
+        for fade_frames in [6000, 4096] {
+            let (mut control, mut mixer) = create(8192);
+            for (deck, count) in [(0, 3000), (1, 7000)] {
+                control
+                    .commands
+                    .push(Command::Reset {
+                        deck,
                         generation: 1,
-                        ..Default::default()
+                        source_frame: 0.,
+                        separated: deck == 1,
                     })
                     .unwrap();
+                for n in 0..count {
+                    control.decks[deck]
+                        .push(Frame {
+                            samples: if deck == 0 {
+                                [0.; 2]
+                            } else if n == 4097 {
+                                [0.25; 2]
+                            } else {
+                                [0.5; 2]
+                            },
+                            source_frame: f64::from(n),
+                            generation: 1,
+                            ..Default::default()
+                        })
+                        .unwrap();
+                }
+            }
+            control.clock.finished[0].store(1, Ordering::Release);
+            control
+                .commands
+                .push(Command::Equalizer(
+                    super::super::listening::Listening {
+                        stems: Stems::Vocals,
+                        ..Default::default()
+                    }
+                    .coefficients(),
+                    1,
+                ))
+                .unwrap();
+            control
+                .commands
+                .push(Command::Plan(Schedule {
+                    cancel_revision: 0,
+                    id: 1,
+                    cue: 0.,
+                    frames: fade_frames,
+                    incoming: 1,
+                    tail: Tail::Clean,
+                }))
+                .unwrap();
+            control.commands.push(Command::Pause(false)).unwrap();
+            for _ in 0..3000 {
+                mixer.frame();
+            }
+            let at_eof = mixer.frame();
+            let expected_gain = if fade_frames == 6000 {
+                std::f32::consts::FRAC_1_SQRT_2
+            } else {
+                (std::f32::consts::FRAC_PI_2 * 3000. / 4096.).sin()
+            };
+            assert!((at_eof[0] - 0.5 * expected_gain).abs() < 1e-4);
+            assert_eq!(control.clock.source_frames[1].load(Ordering::Acquire), 3000);
+            if fade_frames == 4096 {
+                for _ in 3001..fade_frames {
+                    mixer.frame();
+                }
+                assert_eq!(control.clock.active.load(Ordering::Acquire), 0);
+                assert_eq!(mixer.frame(), [0.5; 2]);
+                assert_eq!(control.clock.active.load(Ordering::Acquire), 1);
+                assert!(!control.clock.mixing.load(Ordering::Acquire));
+                assert_eq!(control.clock.source_frames[1].load(Ordering::Acquire), 4096);
+                assert_eq!(mixer.frame(), [0.25; 2]);
+                assert_eq!(control.clock.source_frames[1].load(Ordering::Acquire), 4097);
             }
         }
-        control.clock.finished[0].store(1, Ordering::Release);
-        control
-            .commands
-            .push(Command::Equalizer(
-                super::super::listening::Listening {
-                    stems: Stems::Vocals,
-                    ..Default::default()
-                }
-                .coefficients(),
-                1,
-            ))
-            .unwrap();
-        control
-            .commands
-            .push(Command::Plan(Schedule {
-                cancel_revision: 0,
-                id: 1,
-                cue: 0.,
-                frames: 6000,
-                incoming: 1,
-                tail: Tail::Clean,
-            }))
-            .unwrap();
-        control.commands.push(Command::Pause(false)).unwrap();
-        for _ in 0..3000 {
-            mixer.frame();
-        }
-        let at_eof = mixer.frame();
-        assert!((at_eof[0] - 0.5 * std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-4);
-        assert_eq!(control.clock.source_frames[1].load(Ordering::Acquire), 3000);
     }
     #[test]
     fn eof_plays_out_frames_held_by_the_stem_separator() {
