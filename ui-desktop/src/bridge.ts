@@ -103,6 +103,7 @@ type Commands = {
   audio_tempos:{args:undefined;result:{running:boolean;tempos:{track_id:number;bpm:number;beat_offset?:number}[]}};
   artwork_performance:{args:{sample:{width:number;height:number;frames:number;interface_percent:number;raf_median_ms:number;raf_p95_ms:number;cpu_draw_p95_ms:number;over_120hz_budget:number}};result:void};
   depth_setup:{args:{action:string;variant?:import("./types").DepthVariant};result:import("./types").DepthStatus};
+  stem_setup:{args:{action:'status'|'install'|'cancel'|'remove';variant:import("./types").StemModelVariant};result:import("./types").StemModelStatus};
   depth_artwork:{args:{path:string;variant?:import("./types").DepthVariant};result:import("./types").DepthArtwork|null};
   portrait_artwork:{args:{path:string};result:string};
   metadata_status: {args:{retry?:boolean};result:import("./types").MetadataStatus};

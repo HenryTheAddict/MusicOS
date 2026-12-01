@@ -290,6 +290,7 @@ fn main() -> Result<()> {
                 deck,
                 generation: 1,
                 source_frame: seconds as f64 * RATE as f64,
+                separated: false,
             })
             .unwrap();
     }

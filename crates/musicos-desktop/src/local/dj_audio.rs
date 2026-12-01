@@ -37,6 +37,7 @@ pub enum Command {
         deck: usize,
         generation: u64,
         source_frame: f64,
+        separated: bool,
     },
     Activate(usize),
     Plan(Schedule),
@@ -123,6 +124,7 @@ pub struct Mixer {
     decks: [Consumer<Frame>; 2],
     commands: Consumer<Command>,
     generations: [u64; 2],
+    separated: [bool; 2],
     positions: [f64; 2],
     active: usize,
     plan: Option<Schedule>,
@@ -142,7 +144,8 @@ pub struct Mixer {
     gap_ramp_from: [f32; 2],
     clock: Arc<Clock>,
     eq: super::listening::EqProcessor,
-    stems: super::stems::StemSeparator,
+    stems: [super::stems::StemSeparator; 2],
+    requested_stems: super::stems::Stems,
     room: super::listening::Reverb,
     meter: Producer<[f32; 2]>,
 }
@@ -239,6 +242,7 @@ pub fn create(buffer_frames: usize) -> (Control, Mixer) {
             decks: [ar, br],
             commands: cr,
             generations: [0; 2],
+            separated: [false; 2],
             positions: [0.; 2],
             active: 0,
             plan: None,
@@ -260,6 +264,7 @@ pub fn create(buffer_frames: usize) -> (Control, Mixer) {
             meter,
             eq: Default::default(),
             stems: Default::default(),
+            requested_stems: Default::default(),
             room: Default::default(),
         },
     )
@@ -289,6 +294,7 @@ impl Mixer {
                     deck,
                     generation,
                     source_frame,
+                    separated,
                 } => {
                     if deck < 2 {
                         if deck == self.active {
@@ -296,10 +302,14 @@ impl Mixer {
                             self.fade_left = 960;
                         }
                         self.pending[deck] = None;
+                        self.separated[deck] = separated;
+                        self.update_stem_modes();
                         if deck == self.active {
                             self.room.clear();
-                            self.stems.reset();
+                            self.stems[deck].reset();
                             self.flushing = 0;
+                        } else {
+                            self.stems[deck].reset_standby();
                         }
                         self.generations[deck] = generation;
                         self.clock.generations[deck].store(generation, Ordering::Release);
@@ -333,7 +343,8 @@ impl Mixer {
                 Command::Pause(paused) => self.paused = paused,
                 Command::Equalizer(coeff, revision) => {
                     self.eq.set(coeff);
-                    self.stems.set(coeff.stems);
+                    self.requested_stems = coeff.stems;
+                    self.update_stem_modes();
                     self.room.set(coeff.reverb);
                     self.room.set_depth(coeff.reverb_depth);
                     self.clock
@@ -399,17 +410,26 @@ impl Mixer {
                     && self.generations[self.active] > 0
                 {
                     // Play out the frames the stem separator still holds before the deck ends.
-                    let switching = self
-                        .plan
-                        .is_some_and(|plan| self.pending[plan.incoming].is_some());
-                    if !switching && self.flushing < self.stems.latency() {
+                    let continuous = self.plan.is_some_and(|plan| {
+                        plan.frames == 0
+                            && self.pending[plan.incoming].is_some()
+                            && !self.separated[self.active]
+                            && !self.separated[plan.incoming]
+                            && self.flushing == 0
+                    });
+                    if !continuous && self.flushing < self.stems[self.active].latency() {
                         self.flushing += 1;
                         self.clock.rendered_frames.fetch_add(1, Ordering::Relaxed);
-                        return self.process_output([0.; 2]);
+                        let tail = self.stems[self.active].process([0.; 2]);
+                        let tail = self.mix_overlap(tail);
+                        return self.process_output(tail);
                     }
                     self.clock.drained[self.active].store(true, Ordering::Release);
                     if let Some(plan) = self.plan {
                         if self.pending[plan.incoming].is_some() {
+                            if continuous {
+                                self.stems.swap(self.active, plan.incoming);
+                            }
                             self.active = plan.incoming;
                             self.clock
                                 .active
@@ -421,7 +441,8 @@ impl Mixer {
                 }
                 self.output_gap = true;
                 self.clock.underruns.fetch_add(1, Ordering::Relaxed);
-                return self.process_output([0.; 2]);
+                let gap = self.stems[self.active].process([0.; 2]);
+                return self.process_output(gap);
             }
         };
         self.clock.parameter_revision[self.active]
@@ -446,7 +467,12 @@ impl Mixer {
             }
         }
         self.clock.audible_frames[self.active].fetch_add(1, Ordering::Relaxed);
-        let mut output = outgoing.samples;
+        let output = self.stems[self.active].process(outgoing.samples);
+        let output = self.mix_overlap(output);
+        self.clock.rendered_frames.fetch_add(1, Ordering::Relaxed);
+        self.process_output(output)
+    }
+    fn mix_overlap(&mut self, mut output: [f32; 2]) -> [f32; 2] {
         if let (Some(plan), Some(elapsed)) = (self.plan, self.elapsed) {
             if let Some(incoming) = self.read(plan.incoming) {
                 self.positions[plan.incoming] = incoming.source_frame;
@@ -457,11 +483,10 @@ impl Mixer {
                 let angle = progress * std::f32::consts::FRAC_PI_2;
                 let incoming_gain = angle.sin();
                 let outgoing_gain = angle.cos();
-                let tail = self
-                    .effects
-                    .process(outgoing.samples, plan.tail, 1. - progress);
+                let tail = self.effects.process(output, plan.tail, 1. - progress);
+                let incoming = self.stems[plan.incoming].process(incoming.samples);
                 for c in 0..2 {
-                    output[c] = tail[c] * outgoing_gain + incoming.samples[c] * incoming_gain;
+                    output[c] = tail[c] * outgoing_gain + incoming[c] * incoming_gain;
                 }
                 if progress >= 0.5 {
                     self.clock
@@ -485,11 +510,24 @@ impl Mixer {
                 self.clock.failed_schedule.store(plan.id, Ordering::Release);
             }
         }
-        self.clock.rendered_frames.fetch_add(1, Ordering::Relaxed);
-        self.process_output(output)
+        output
+    }
+    fn update_stem_modes(&mut self) {
+        for (deck, stem) in self.stems.iter_mut().enumerate() {
+            let mode = if self.separated[deck] {
+                super::stems::Stems::Mix
+            } else {
+                self.requested_stems
+            };
+            if deck == self.active {
+                stem.set(mode);
+            } else {
+                stem.set_standby(mode);
+            }
+        }
     }
     fn process_output(&mut self, output: [f32; 2]) -> [f32; 2] {
-        let equalized = self.eq.process(self.stems.process(output));
+        let equalized = self.eq.process(output);
         let processed = self.room.process(equalized);
         if processed
             .iter()
@@ -645,6 +683,7 @@ mod tests {
                     deck,
                     generation: 1,
                     source_frame: start,
+                    separated: false,
                 })
                 .unwrap();
             let count = if deck == 0 { 1200 } else { 16 };
@@ -684,6 +723,270 @@ mod tests {
         assert_eq!(c.clock.underruns.load(Ordering::Acquire), 0);
     }
     #[test]
+    fn ai_stem_audio_bypasses_the_fft_separator() {
+        use super::super::stems::Stems;
+        let (mut control, mut mixer) = create(8);
+        control
+            .commands
+            .push(Command::Reset {
+                deck: 0,
+                generation: 1,
+                source_frame: 0.,
+                separated: true,
+            })
+            .unwrap();
+        control
+            .commands
+            .push(Command::Equalizer(
+                super::super::listening::Listening {
+                    stems: Stems::Vocals,
+                    ..Default::default()
+                }
+                .coefficients(),
+                1,
+            ))
+            .unwrap();
+        control.commands.push(Command::Pause(false)).unwrap();
+        control.decks[0]
+            .push(Frame {
+                samples: [0.25, 0.],
+                generation: 1,
+                ..Default::default()
+            })
+            .unwrap();
+        mixer.frame();
+        assert!(!mixer.stems[0].active());
+        control
+            .commands
+            .push(Command::Reset {
+                deck: 0,
+                generation: 2,
+                source_frame: 1.,
+                separated: false,
+            })
+            .unwrap();
+        mixer.frame();
+        assert!(mixer.stems[0].active());
+    }
+
+    #[test]
+    fn zero_overlap_keeps_the_quick_stem_timeline_continuous() {
+        use super::super::stems::{StemSeparator, Stems};
+        let (mut c, mut mixer) = create(8192);
+        let length = 4096;
+        let samples = |deck| {
+            if deck == 0 {
+                [0.25, -0.25]
+            } else {
+                [0.5, -0.5]
+            }
+        };
+        for deck in 0..2 {
+            c.commands
+                .push(Command::Reset {
+                    deck,
+                    generation: 1,
+                    source_frame: 0.,
+                    separated: false,
+                })
+                .unwrap();
+            for n in 0..length {
+                c.decks[deck]
+                    .push(Frame {
+                        samples: samples(deck),
+                        source_frame: n as f64,
+                        generation: 1,
+                        ..Default::default()
+                    })
+                    .unwrap();
+            }
+        }
+        c.clock.finished[0].store(1, Ordering::Release);
+        c.clock.finished[1].store(1, Ordering::Release);
+        c.commands
+            .push(Command::Equalizer(
+                super::super::listening::Listening {
+                    stems: Stems::Instrumental,
+                    ..Default::default()
+                }
+                .coefficients(),
+                1,
+            ))
+            .unwrap();
+        c.commands
+            .push(Command::Plan(Schedule {
+                cancel_revision: 0,
+                id: 1,
+                cue: f64::from(length),
+                frames: 0,
+                incoming: 1,
+                tail: Tail::Clean,
+            }))
+            .unwrap();
+        c.commands.push(Command::Pause(false)).unwrap();
+        let mut reference = StemSeparator::default();
+        reference.set(Stems::Instrumental);
+        for n in 0..2 * length {
+            let expected = reference.process(samples(usize::from(n >= length)));
+            let actual = mixer.frame();
+            assert!(
+                (actual[0] - expected[0]).abs() < 1e-4,
+                "frame {n}: {actual:?} != {expected:?}"
+            );
+        }
+        assert_eq!(reference.latency(), 2048);
+        for n in 0..reference.latency() {
+            let expected = reference.process([0.; 2]);
+            let actual = mixer.frame();
+            assert!(
+                !c.clock.drained[1].load(Ordering::Acquire),
+                "drained at tail frame {n}"
+            );
+            for (actual, expected) in actual.into_iter().zip(expected) {
+                assert!(
+                    (actual - expected).abs() < 1e-4,
+                    "tail frame {n}: {actual} != {expected}"
+                );
+            }
+        }
+        mixer.frame();
+        assert!(c.clock.drained[1].load(Ordering::Acquire));
+    }
+    #[test]
+    fn ai_to_unrendered_crossfade_does_not_mix_in_dry_audio() {
+        use super::super::stems::Stems;
+        let (mut control, mut mixer) = create(64);
+        for deck in 0..2 {
+            control
+                .commands
+                .push(Command::Reset {
+                    deck,
+                    generation: 1,
+                    source_frame: 0.,
+                    separated: deck == 0,
+                })
+                .unwrap();
+            for n in 0..32 {
+                control.decks[deck]
+                    .push(Frame {
+                        samples: if deck == 0 { [0.; 2] } else { [0.5, -0.5] },
+                        source_frame: f64::from(n),
+                        generation: 1,
+                        ..Default::default()
+                    })
+                    .unwrap();
+            }
+        }
+        control
+            .commands
+            .push(Command::Equalizer(
+                super::super::listening::Listening {
+                    stems: Stems::Vocals,
+                    ..Default::default()
+                }
+                .coefficients(),
+                1,
+            ))
+            .unwrap();
+        control
+            .commands
+            .push(Command::Plan(Schedule {
+                cancel_revision: 0,
+                id: 1,
+                cue: 0.,
+                frames: 32,
+                incoming: 1,
+                tail: Tail::Clean,
+            }))
+            .unwrap();
+        control.commands.push(Command::Pause(false)).unwrap();
+        for _ in 0..32 {
+            assert_eq!(mixer.frame(), [0.; 2]);
+        }
+        assert!(control.clock.mixing.load(Ordering::Relaxed));
+    }
+    #[test]
+    fn eof_keeps_mixing_incoming_audio_while_draining_quick_stems() {
+        use super::super::stems::Stems;
+        for fade_frames in [6000, 4096] {
+            let (mut control, mut mixer) = create(8192);
+            for (deck, count) in [(0, 3000), (1, 7000)] {
+                control
+                    .commands
+                    .push(Command::Reset {
+                        deck,
+                        generation: 1,
+                        source_frame: 0.,
+                        separated: deck == 1,
+                    })
+                    .unwrap();
+                for n in 0..count {
+                    control.decks[deck]
+                        .push(Frame {
+                            samples: if deck == 0 {
+                                [0.; 2]
+                            } else if n == 4097 {
+                                [0.25; 2]
+                            } else {
+                                [0.5; 2]
+                            },
+                            source_frame: f64::from(n),
+                            generation: 1,
+                            ..Default::default()
+                        })
+                        .unwrap();
+                }
+            }
+            control.clock.finished[0].store(1, Ordering::Release);
+            control
+                .commands
+                .push(Command::Equalizer(
+                    super::super::listening::Listening {
+                        stems: Stems::Vocals,
+                        ..Default::default()
+                    }
+                    .coefficients(),
+                    1,
+                ))
+                .unwrap();
+            control
+                .commands
+                .push(Command::Plan(Schedule {
+                    cancel_revision: 0,
+                    id: 1,
+                    cue: 0.,
+                    frames: fade_frames,
+                    incoming: 1,
+                    tail: Tail::Clean,
+                }))
+                .unwrap();
+            control.commands.push(Command::Pause(false)).unwrap();
+            for _ in 0..3000 {
+                mixer.frame();
+            }
+            let at_eof = mixer.frame();
+            let expected_gain = if fade_frames == 6000 {
+                std::f32::consts::FRAC_1_SQRT_2
+            } else {
+                (std::f32::consts::FRAC_PI_2 * 3000. / 4096.).sin()
+            };
+            assert!((at_eof[0] - 0.5 * expected_gain).abs() < 1e-4);
+            assert_eq!(control.clock.source_frames[1].load(Ordering::Acquire), 3000);
+            if fade_frames == 4096 {
+                for _ in 3001..fade_frames {
+                    mixer.frame();
+                }
+                assert_eq!(control.clock.active.load(Ordering::Acquire), 0);
+                assert_eq!(mixer.frame(), [0.5; 2]);
+                assert_eq!(control.clock.active.load(Ordering::Acquire), 1);
+                assert!(!control.clock.mixing.load(Ordering::Acquire));
+                assert_eq!(control.clock.source_frames[1].load(Ordering::Acquire), 4096);
+                assert_eq!(mixer.frame(), [0.25; 2]);
+                assert_eq!(control.clock.source_frames[1].load(Ordering::Acquire), 4097);
+            }
+        }
+    }
+    #[test]
     fn eof_plays_out_frames_held_by_the_stem_separator() {
         use super::super::stems::Stems;
         let (mut c, mut mixer) = create(16384);
@@ -692,6 +995,7 @@ mod tests {
                 deck: 0,
                 generation: 1,
                 source_frame: 0.,
+                separated: false,
             })
             .unwrap();
         let listening = |stems| super::super::listening::Listening {

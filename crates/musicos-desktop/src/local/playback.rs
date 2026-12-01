@@ -29,6 +29,7 @@ pub enum LocalPlaybackCommand {
     SeekRelative(f32),
     SetVolume(f32),
     SetListening(super::listening::Listening),
+    SetStemRender(Option<Arc<super::ai_stems::Render>>),
     SetSkipSilence(bool),
     SetDjMode(bool),
     PlanTransition(Transition),
@@ -125,6 +126,7 @@ pub struct LocalPlaybackSnapshot {
     pub completed_repeat: Option<Arc<CompletedRepeat>>,
     pub listening: super::listening::Listening,
     pub listening_applied: bool,
+    pub ai_stems_active: bool,
     pub applied_listening_revision:u64,
     pub requested_listening_revision:u64,
     pub applied_reverb:f32,
@@ -163,6 +165,7 @@ impl Default for LocalPlaybackSnapshot {
             audio_levels: [0.; 3],
             listening:Default::default(),
             listening_applied:true,applied_listening_revision:0,requested_listening_revision:0,applied_reverb:0.,applied_reverb_depth:0.5,reverb_processed_frames:0,transition_outcome:None,failed_entries:vec![],
+            ai_stems_active: false,
             dj_transition: None,
             queue_index: None,
             is_playing: false,
@@ -549,6 +552,7 @@ fn apply_command(db: &Db, player: &mut AudioPlayer, command: LocalPlaybackComman
         }
         LocalPlaybackCommand::SetVolume(value) => player.set_volume(value),
         LocalPlaybackCommand::SetListening(value) => player.set_listening(value)?,
+        LocalPlaybackCommand::SetStemRender(render) => player.set_stem_render(render),
         LocalPlaybackCommand::SetSkipSilence(enabled) => player.set_skip_silence(enabled),
         LocalPlaybackCommand::SetDjMode(enabled) => {
             player.set_dj_mode(enabled);
@@ -650,6 +654,7 @@ fn publish(
                 audio_levels: player.audio_levels(),
             listening:player.listening.clone(),
             listening_applied:player.listening_applied(),
+            ai_stems_active: player.ai_stems_active(),
             applied_listening_revision:player.applied_listening_revision(),requested_listening_revision:player.listening_revision,applied_reverb:player.applied_reverb(),applied_reverb_depth:player.applied_reverb_depth(),reverb_processed_frames:player.reverb_processed_frames(),transition_outcome:player.transition_outcome.clone(),failed_entries:player.failed_entries.iter().copied().collect(),
             audition:player.audition_status(),
             dj_transition: player.transition_status(),

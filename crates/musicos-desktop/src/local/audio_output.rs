@@ -178,7 +178,7 @@ impl Drop for AudioOutput {fn drop(&mut self){self.disconnect();}}
     #[test]fn moving_source_preserves_pause_position_pending_commands_and_duplicate_decks(){
         let (mut control,mixer)=dj_audio::create(32);let (tx,rx)=mpsc::sync_channel(1);
         let beat=Arc::new(AtomicU64::new(0));let mut source=OutputSource{mixer:Some(mixer),returned:tx.clone(),heartbeat:beat.clone(),samples:0};
-        control.commands.push(Command::Reset{deck:0,generation:1,source_frame:48000.}).unwrap();
+        control.commands.push(Command::Reset{deck:0,generation:1,source_frame:48000.,separated:false}).unwrap();
         control.commands.push(Command::Pause(true)).unwrap();source.next();source.next();
         let position=control.clock.source_frames[0].load(Ordering::Acquire);drop(source);
         let mixer=rx.try_recv().expect("Mixer is returned by value");

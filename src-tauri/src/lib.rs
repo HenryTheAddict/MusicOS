@@ -31,6 +31,7 @@ pub mod spark_recommendations;
 pub mod home;
 
 pub mod spark_install;
+mod stem_models;
 
 #[cfg(target_os="macos")]
 pub mod system_media;
