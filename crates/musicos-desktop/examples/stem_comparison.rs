@@ -1,6 +1,6 @@
 use anyhow::{ensure, Result};
 use musicos_desktop::local::{
-    ai_stems::{Model, SAMPLE_RATE, SOURCES},
+    ai_stems::{Model, Variant, SAMPLE_RATE},
     decoded_audio,
     resample::ResampledFrames,
     stems::{StemSeparator, Stems},
@@ -23,13 +23,16 @@ fn write_frames(writer: &mut impl Write, frames: &[[f32; 2]]) -> Result<()> {
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     ensure!(
-        args.len() == 4,
-        "Usage: stem_comparison MODEL ONNX_RUNTIME INPUT OUTPUT_DIR"
+        args.len() == 5,
+        "Usage: stem_comparison VARIANT MODEL ONNX_RUNTIME INPUT OUTPUT_DIR"
     );
-    let [model, runtime, input, output] = &args[..] else {
+    let [variant, model, runtime, input, output] = &args[..] else {
         unreachable!()
     };
-    let mut model = Model::load(model, runtime)?;
+    let variant: Variant = serde_json::from_value(serde_json::Value::String(
+        variant.to_string_lossy().into_owned(),
+    ))?;
+    let mut model = Model::load(variant, model, runtime)?;
     let open = |name: &str| {
         Ok::<_, anyhow::Error>(BufWriter::new(File::create(
             output.join(format!("{name}.f32")),
@@ -37,7 +40,11 @@ fn main() -> Result<()> {
     };
     let mut mix = open("mix")?;
     let input_44 = ResampledFrames::<_, 2>::new(decoded_audio::open(input)?, SAMPLE_RATE);
-    let mut outputs = SOURCES.map(open).into_iter().collect::<Result<Vec<_>>>()?;
+    let mut outputs = variant
+        .sources()
+        .iter()
+        .map(|name| open(name))
+        .collect::<Result<Vec<_>>>()?;
     let start = std::time::Instant::now();
     let mut frames = 0;
     model.render(
@@ -57,7 +64,8 @@ fn main() -> Result<()> {
         output.flush()?;
     }
     println!(
-        "HTDemucs separated {frames} stereo frames into four stems in {:.2}s",
+        "{variant:?} separated {frames} stereo frames into {} stems in {:.2}s",
+        variant.sources().len(),
         start.elapsed().as_secs_f32()
     );
     let excerpt: Vec<_> = ResampledFrames::<_, 2>::new(decoded_audio::open(input)?, SAMPLE_RATE)

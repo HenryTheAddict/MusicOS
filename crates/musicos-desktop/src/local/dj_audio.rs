@@ -144,7 +144,7 @@ pub struct Mixer {
     gap_ramp_from: [f32; 2],
     clock: Arc<Clock>,
     eq: super::listening::EqProcessor,
-    stems: super::stems::StemSeparator,
+    stems: [super::stems::StemSeparator; 2],
     requested_stems: super::stems::Stems,
     room: super::listening::Reverb,
     meter: Producer<[f32; 2]>,
@@ -303,11 +303,13 @@ impl Mixer {
                         }
                         self.pending[deck] = None;
                         self.separated[deck] = separated;
+                        self.update_stem_modes();
                         if deck == self.active {
                             self.room.clear();
-                            self.update_stem_mode();
-                            self.stems.reset();
+                            self.stems[deck].reset();
                             self.flushing = 0;
+                        } else {
+                            self.stems[deck].reset_standby();
                         }
                         self.generations[deck] = generation;
                         self.clock.generations[deck].store(generation, Ordering::Release);
@@ -322,7 +324,6 @@ impl Mixer {
                 Command::Activate(deck) => {
                     if deck < 2 {
                         self.active = deck;
-                        self.update_stem_mode();
                         self.clock.active.store(deck as u64, Ordering::Relaxed);
                         self.cancel();
                     }
@@ -343,7 +344,7 @@ impl Mixer {
                 Command::Equalizer(coeff, revision) => {
                     self.eq.set(coeff);
                     self.requested_stems = coeff.stems;
-                    self.update_stem_mode();
+                    self.update_stem_modes();
                     self.room.set(coeff.reverb);
                     self.room.set_depth(coeff.reverb_depth);
                     self.clock
@@ -412,16 +413,16 @@ impl Mixer {
                     let switching = self
                         .plan
                         .is_some_and(|plan| self.pending[plan.incoming].is_some());
-                    if !switching && self.flushing < self.stems.latency() {
+                    if !switching && self.flushing < self.stems[self.active].latency() {
                         self.flushing += 1;
                         self.clock.rendered_frames.fetch_add(1, Ordering::Relaxed);
-                        return self.process_output([0.; 2]);
+                        let tail = self.stems[self.active].process([0.; 2]);
+                        return self.process_output(tail);
                     }
                     self.clock.drained[self.active].store(true, Ordering::Release);
                     if let Some(plan) = self.plan {
                         if self.pending[plan.incoming].is_some() {
                             self.active = plan.incoming;
-                            self.update_stem_mode();
                             self.clock
                                 .active
                                 .store(self.active as u64, Ordering::Release);
@@ -432,7 +433,8 @@ impl Mixer {
                 }
                 self.output_gap = true;
                 self.clock.underruns.fetch_add(1, Ordering::Relaxed);
-                return self.process_output([0.; 2]);
+                let gap = self.stems[self.active].process([0.; 2]);
+                return self.process_output(gap);
             }
         };
         self.clock.parameter_revision[self.active]
@@ -457,8 +459,7 @@ impl Mixer {
             }
         }
         self.clock.audible_frames[self.active].fetch_add(1, Ordering::Relaxed);
-        let separate = self.separated[self.active];
-        let mut output = outgoing.samples;
+        let mut output = self.stems[self.active].process(outgoing.samples);
         if let (Some(plan), Some(elapsed)) = (self.plan, self.elapsed) {
             if let Some(incoming) = self.read(plan.incoming) {
                 self.positions[plan.incoming] = incoming.source_frame;
@@ -469,11 +470,10 @@ impl Mixer {
                 let angle = progress * std::f32::consts::FRAC_PI_2;
                 let incoming_gain = angle.sin();
                 let outgoing_gain = angle.cos();
-                let tail = self
-                    .effects
-                    .process(outgoing.samples, plan.tail, 1. - progress);
+                let tail = self.effects.process(output, plan.tail, 1. - progress);
+                let incoming = self.stems[plan.incoming].process(incoming.samples);
                 for c in 0..2 {
-                    output[c] = tail[c] * outgoing_gain + incoming.samples[c] * incoming_gain;
+                    output[c] = tail[c] * outgoing_gain + incoming[c] * incoming_gain;
                 }
                 if progress >= 0.5 {
                     self.clock
@@ -498,21 +498,24 @@ impl Mixer {
             }
         }
         self.clock.rendered_frames.fetch_add(1, Ordering::Relaxed);
-        let samples = self.process_output(output);
-        if self.separated[self.active] != separate {
-            self.update_stem_mode();
-        }
-        samples
+        self.process_output(output)
     }
-    fn update_stem_mode(&mut self) {
-        self.stems.set(if self.separated[self.active] {
-            super::stems::Stems::Mix
-        } else {
-            self.requested_stems
-        });
+    fn update_stem_modes(&mut self) {
+        for (deck, stem) in self.stems.iter_mut().enumerate() {
+            let mode = if self.separated[deck] {
+                super::stems::Stems::Mix
+            } else {
+                self.requested_stems
+            };
+            if deck == self.active {
+                stem.set(mode);
+            } else {
+                stem.set_standby(mode);
+            }
+        }
     }
     fn process_output(&mut self, output: [f32; 2]) -> [f32; 2] {
-        let equalized = self.eq.process(self.stems.process(output));
+        let equalized = self.eq.process(output);
         let processed = self.room.process(equalized);
         if processed
             .iter()
@@ -740,7 +743,7 @@ mod tests {
             })
             .unwrap();
         mixer.frame();
-        assert!(!mixer.stems.active());
+        assert!(!mixer.stems[0].active());
         control
             .commands
             .push(Command::Reset {
@@ -751,7 +754,61 @@ mod tests {
             })
             .unwrap();
         mixer.frame();
-        assert!(mixer.stems.active());
+        assert!(mixer.stems[0].active());
+    }
+
+    #[test]
+    fn ai_to_unrendered_crossfade_does_not_mix_in_dry_audio() {
+        use super::super::stems::Stems;
+        let (mut control, mut mixer) = create(64);
+        for deck in 0..2 {
+            control
+                .commands
+                .push(Command::Reset {
+                    deck,
+                    generation: 1,
+                    source_frame: 0.,
+                    separated: deck == 0,
+                })
+                .unwrap();
+            for n in 0..32 {
+                control.decks[deck]
+                    .push(Frame {
+                        samples: if deck == 0 { [0.; 2] } else { [0.5, -0.5] },
+                        source_frame: f64::from(n),
+                        generation: 1,
+                        ..Default::default()
+                    })
+                    .unwrap();
+            }
+        }
+        control
+            .commands
+            .push(Command::Equalizer(
+                super::super::listening::Listening {
+                    stems: Stems::Vocals,
+                    ..Default::default()
+                }
+                .coefficients(),
+                1,
+            ))
+            .unwrap();
+        control
+            .commands
+            .push(Command::Plan(Schedule {
+                cancel_revision: 0,
+                id: 1,
+                cue: 0.,
+                frames: 32,
+                incoming: 1,
+                tail: Tail::Clean,
+            }))
+            .unwrap();
+        control.commands.push(Command::Pause(false)).unwrap();
+        for _ in 0..32 {
+            assert_eq!(mixer.frame(), [0.; 2]);
+        }
+        assert!(control.clock.mixing.load(Ordering::Relaxed));
     }
     #[test]
     fn eof_plays_out_frames_held_by_the_stem_separator() {

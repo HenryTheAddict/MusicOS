@@ -1867,15 +1867,10 @@ async fn depth_setup(app:tauri::AppHandle,action:String,variant:Option<crate::de
  blocking(move||{let variant=variant.unwrap_or_else(||app.state::<AppState>().preferences.lock().unwrap_or_else(|e|e.into_inner()).artwork_depth_model);crate::depth::action(&action,variant)}).await
 }
 #[tauri::command]
-async fn stem_setup(app: tauri::AppHandle, action: String) -> ApiResult<crate::stem_models::Status> {
+async fn stem_setup(app: tauri::AppHandle, action: String, variant: musicos_desktop::local::ai_stems::Variant) -> ApiResult<crate::stem_models::Status> {
     blocking(move || {
         let runtime = app.path().resource_dir()?.join(crate::platform::onnx_resource());
-        let status = crate::stem_models::setup(&action, &runtime)?;
-        if action == "remove" {
-            app.state::<AppState>().playback.lock().unwrap_or_else(|e| e.into_inner())
-                .send(LocalPlaybackCommand::SetStemRender(None))?;
-        }
-        Ok(status)
+        crate::stem_models::setup(&action, variant, &runtime)
     }).await
 }
 #[tauri::command]
@@ -2075,7 +2070,7 @@ fn open_provider(url: String) -> ApiResult<()> {
             || host == "musicbrainz.org"
             || (host == "lrclib.net" && u.path().starts_with("/api/get/"))
             || (host == "huggingface.co" && u.path().starts_with("/apple/coreml-depth-anything-v2-small"))
-            || (host == "huggingface.co" && u.path() == "/timcsy/demucs-web-onnx")
+            || (host == "huggingface.co" && matches!(u.path(), "/timcsy/demucs-web-onnx" | "/Acapellas/htdemucs-6s-onnx" | "/diarizeapp/uvr-kim-vocal-2"))
             || host == "www.last.fm"
             || host == "last.fm"
             || (host == "github.com" && u.path().starts_with("/HenryTheAddict/MusicOS/releases/tag/v"))
@@ -2235,8 +2230,11 @@ pub fn run() {
                     let track=s.track.as_ref().map(|t|t.id);
                     if track!=listening_track {listening_track=track;listening_sent=None;}
                     if listening_send_settled(&s,listening_sent.as_ref()) {listening_sent=None;}
-                    let wanted=state.preferences.lock().unwrap_or_else(|e|e.into_inner()).listening_for(track);
-                    stem_renderer.update(&s, wanted.stems, &client);
+                    let (wanted, stem_model) = {
+                        let prefs = state.preferences.lock().unwrap_or_else(|e|e.into_inner());
+                        (prefs.listening_for(track), prefs.stem_model)
+                    };
+                    stem_renderer.update(&s, wanted.stems, stem_model, &client);
                     if let Some(listening)=listening_to_send(&s,wanted,listening_sent.as_ref()) {listening_sent=Some(listening.clone());let _=client.send(LocalPlaybackCommand::SetListening(listening));}
                     #[cfg(target_os="macos")]
                     {

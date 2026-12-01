@@ -126,6 +126,17 @@ impl StemSeparator {
             self.enter();
         }
     }
+    pub fn reset_standby(&mut self) {
+        self.reset();
+        self.entering = None;
+    }
+    pub fn set_standby(&mut self, stems: Stems) {
+        let was_delayed = self.delayed;
+        self.set(stems);
+        if !was_delayed {
+            self.entering = None;
+        }
+    }
     fn enter(&mut self) {
         self.clear();
         self.delayed = true;

@@ -162,7 +162,11 @@ let integrationStatus = {
 };
 let fixtureModelStarted=0,fixtureModelInstalled=false;
 const fixtureDepthModels={f32:{ready:true,started:0,total:99188950},f16:{ready:false,started:0,total:49819122}};
-const fixtureStemModel={ready:false,started:0,total:180534758};
+const fixtureStemModels={
+  htdemucs:{ready:false,started:0,total:180534758},
+  htdemucs6s:{ready:false,started:0,total:258159781},
+  kim_vocal2:{ready:false,started:0,total:66759214},
+};
 let player: Playback = { ...emptyPlayback };
 if(new URLSearchParams(location.search).has('lyrics'))player={...player,track:tracks[0],queue:tracks.slice(0,2),queue_index:0,position:5,is_playing:false};
 let preferences:Preferences={...defaultPreferences,display_name:"Henry",onboarding_version:1,...(JSON.parse(localStorage.getItem("musicos-fixture-preferences")??"null")??{})};
@@ -211,7 +215,7 @@ export async function fixtureCall(
     }
     case 'depth_artwork': return {fresh:new URLSearchParams(location.search).has('freshDepth'),photo:a.path,map:'data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256"><defs><radialGradient id="g"><stop stop-color="white"/><stop offset="1" stop-color="black"/></radialGradient></defs><rect width="256" height="256" fill="url(#g)"/></svg>')};
     case 'stem_setup': {
-      const model=fixtureStemModel;
+      const model=fixtureStemModels[a.variant as keyof typeof fixtureStemModels];
       if(a.action==='install')model.started=Date.now();
       if(a.action==='cancel'||a.action==='remove')model.started=0;
       if(a.action==='remove')model.ready=false;

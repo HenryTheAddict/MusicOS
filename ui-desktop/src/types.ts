@@ -91,6 +91,7 @@ export interface Preferences {
   artwork_parallax?:boolean;
   artwork_depth?:boolean;
   artwork_depth_model?:DepthVariant;
+  stem_model?:StemModelVariant;
   show_song_durations?:boolean;
   skip_silence?: boolean;
   show_now_playing_time?:boolean;
@@ -283,6 +284,7 @@ export type MetadataStatus = {cached:number;checking:number;unavailable:number;r
 
 export type DepthVariant='f32'|'f16';
 export type DepthStatus={supported:boolean;ready:boolean;running:boolean;downloaded:number;total:number;error:string|null;revision:string;variant:DepthVariant};
+export type StemModelVariant='htdemucs'|'htdemucs6s'|'kim_vocal2';
 export type StemModelStatus={supported:boolean;ready:boolean;running:boolean;downloaded:number;total:number;error:string|null};
 
 export type DepthArtwork={photo:string;map:string;full_map?:string;identity?:string;fresh?:boolean};
