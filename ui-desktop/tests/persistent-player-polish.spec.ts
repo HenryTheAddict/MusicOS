@@ -113,17 +113,24 @@ test('wide secondary controls are always visible and usable from the keyboard', 
   await expect(repeat).toHaveCSS('transition-duration', '0s');
 });
 
-test('wide shuffle and repeat are visible but disabled without a track', async ({ page }) => {
+test('all wide secondary controls are visible without a track', async ({ page }) => {
   await page.unroute('**/src/fixtures.ts*');
   await page.goto('/?fixture=1');
   const bar = page.getByRole('region', { name: 'Now playing', exact: true });
   await expect(bar).toContainText('Nothing playing yet');
-  for (const name of ['Shuffle', 'Repeat']) {
-    const button = bar.getByRole('button', { name, exact: true });
-    await expect(button).toBeDisabled();
+  const shuffle = bar.getByRole('button', { name: 'Shuffle', exact: true });
+  const repeat = bar.getByRole('button', { name: 'Repeat', exact: true });
+  for (const button of [
+    bar.getByRole('button', { name: 'Open Up next', exact: true }),
+    bar.getByRole('button', { name: /^Audio quality:/ }),
+    shuffle,
+    repeat,
+  ]) {
     await expect(button).toBeVisible();
     await expect(button).not.toHaveCSS('opacity', '0');
   }
+  await expect(shuffle).toBeDisabled();
+  await expect(repeat).toBeDisabled();
 });
 
 test('the compact bar fits one control row and keeps the full truncated title accessible', async ({ page }) => {
