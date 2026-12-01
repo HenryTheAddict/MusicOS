@@ -75,31 +75,34 @@ test('wide secondary controls form a 2×2 grid across window and interface sizes
   }
 });
 
-test('wide secondary controls reveal without shifting transport and are usable from the keyboard', async ({ page }) => {
+test('wide secondary controls are always visible and usable from the keyboard', async ({ page }) => {
   await page.goto('/?fixture=1');
   const bar = page.getByRole('region', { name: 'Now playing', exact: true });
   const pause = bar.getByRole('button', { name: 'Pause', exact: true });
   const queue = bar.getByRole('button', { name: 'Open Up next', exact: true });
   const shuffle = bar.getByRole('button', { name: 'Shuffle', exact: true });
   const repeat = bar.getByRole('button', { name: 'Repeat', exact: true });
+  const controls = [queue, bar.getByRole('button', { name: /^Audio quality:/ }), shuffle, repeat];
   await expect(pause).toBeEnabled();
   await settleAnimations(page);
-  await expect(queue).toHaveCSS('opacity', '1');
-  await expect(shuffle).toHaveCSS('opacity', '0');
+  await page.mouse.move(0, 0);
+  await expect(shuffle).toHaveAttribute('aria-pressed', 'false');
+  await expect(repeat).toHaveAttribute('aria-pressed', 'false');
+  for (const button of controls) {
+    await expect(button).toBeVisible();
+    await expect(button).toHaveCSS('opacity', '1');
+  }
   const bounds = await pause.boundingBox();
   await pause.hover();
   await expect(shuffle).toHaveCSS('opacity', '1');
   expect(await pause.boundingBox()).toEqual(bounds);
 
   await page.mouse.move(0, 0);
-  await expect(shuffle).toHaveCSS('opacity', '0');
+  await settleAnimations(page);
+  await expect(shuffle).toHaveCSS('opacity', '1');
+  await expect(repeat).toHaveCSS('opacity', '1');
   await bar.getByRole('button', { name: 'Next track', exact: true }).focus();
-  for (const button of [
-    queue,
-    bar.getByRole('button', { name: /^Audio quality:/ }),
-    shuffle,
-    repeat,
-  ]) {
+  for (const button of controls) {
     await page.keyboard.press('Tab');
     await expect(button).toBeFocused();
   }
@@ -108,6 +111,19 @@ test('wide secondary controls reveal without shifting transport and are usable f
   await expect(repeat).toHaveAttribute('aria-pressed', 'true');
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await expect(repeat).toHaveCSS('transition-duration', '0s');
+});
+
+test('wide shuffle and repeat are visible but disabled without a track', async ({ page }) => {
+  await page.unroute('**/src/fixtures.ts*');
+  await page.goto('/?fixture=1');
+  const bar = page.getByRole('region', { name: 'Now playing', exact: true });
+  await expect(bar).toContainText('Nothing playing yet');
+  for (const name of ['Shuffle', 'Repeat']) {
+    const button = bar.getByRole('button', { name, exact: true });
+    await expect(button).toBeDisabled();
+    await expect(button).toBeVisible();
+    await expect(button).not.toHaveCSS('opacity', '0');
+  }
 });
 
 test('the compact bar fits one control row and keeps the full truncated title accessible', async ({ page }) => {
