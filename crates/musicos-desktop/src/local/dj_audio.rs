@@ -421,6 +421,7 @@ impl Mixer {
                         self.flushing += 1;
                         self.clock.rendered_frames.fetch_add(1, Ordering::Relaxed);
                         let tail = self.stems[self.active].process([0.; 2]);
+                        let tail = self.mix_overlap(tail);
                         return self.process_output(tail);
                     }
                     self.clock.drained[self.active].store(true, Ordering::Release);
@@ -466,7 +467,12 @@ impl Mixer {
             }
         }
         self.clock.audible_frames[self.active].fetch_add(1, Ordering::Relaxed);
-        let mut output = self.stems[self.active].process(outgoing.samples);
+        let output = self.stems[self.active].process(outgoing.samples);
+        let output = self.mix_overlap(output);
+        self.clock.rendered_frames.fetch_add(1, Ordering::Relaxed);
+        self.process_output(output)
+    }
+    fn mix_overlap(&mut self, mut output: [f32; 2]) -> [f32; 2] {
         if let (Some(plan), Some(elapsed)) = (self.plan, self.elapsed) {
             if let Some(incoming) = self.read(plan.incoming) {
                 self.positions[plan.incoming] = incoming.source_frame;
@@ -504,8 +510,7 @@ impl Mixer {
                 self.clock.failed_schedule.store(plan.id, Ordering::Release);
             }
         }
-        self.clock.rendered_frames.fetch_add(1, Ordering::Relaxed);
-        self.process_output(output)
+        output
     }
     fn update_stem_modes(&mut self) {
         for (deck, stem) in self.stems.iter_mut().enumerate() {
@@ -881,6 +886,62 @@ mod tests {
             assert_eq!(mixer.frame(), [0.; 2]);
         }
         assert!(control.clock.mixing.load(Ordering::Relaxed));
+    }
+    #[test]
+    fn eof_keeps_mixing_incoming_audio_while_draining_quick_stems() {
+        use super::super::stems::Stems;
+        let (mut control, mut mixer) = create(8192);
+        for (deck, count) in [(0, 3000), (1, 7000)] {
+            control
+                .commands
+                .push(Command::Reset {
+                    deck,
+                    generation: 1,
+                    source_frame: 0.,
+                    separated: deck == 1,
+                })
+                .unwrap();
+            for n in 0..count {
+                control.decks[deck]
+                    .push(Frame {
+                        samples: if deck == 0 { [0.; 2] } else { [0.5; 2] },
+                        source_frame: f64::from(n),
+                        generation: 1,
+                        ..Default::default()
+                    })
+                    .unwrap();
+            }
+        }
+        control.clock.finished[0].store(1, Ordering::Release);
+        control
+            .commands
+            .push(Command::Equalizer(
+                super::super::listening::Listening {
+                    stems: Stems::Vocals,
+                    ..Default::default()
+                }
+                .coefficients(),
+                1,
+            ))
+            .unwrap();
+        control
+            .commands
+            .push(Command::Plan(Schedule {
+                cancel_revision: 0,
+                id: 1,
+                cue: 0.,
+                frames: 6000,
+                incoming: 1,
+                tail: Tail::Clean,
+            }))
+            .unwrap();
+        control.commands.push(Command::Pause(false)).unwrap();
+        for _ in 0..3000 {
+            mixer.frame();
+        }
+        let at_eof = mixer.frame();
+        assert!((at_eof[0] - 0.5 * std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-4);
+        assert_eq!(control.clock.source_frames[1].load(Ordering::Acquire), 3000);
     }
     #[test]
     fn eof_plays_out_frames_held_by_the_stem_separator() {
