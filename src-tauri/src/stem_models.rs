@@ -37,12 +37,20 @@ type Identity = (u64, SystemTime);
 static VERIFIED: LazyLock<Mutex<HashMap<Variant, Identity>>> = LazyLock::new(Default::default);
 
 fn model_path(variant: Variant) -> PathBuf {
-    musicos_desktop::storage::desktop_data_dir()
-        .join("stems-v1")
-        .join(match variant {
-            Variant::Htdemucs => "htdemucs.onnx",
-            _ => variant.artifact().filename,
-        })
+    model_path_in(&musicos_desktop::storage::desktop_data_dir(), variant)
+}
+
+fn model_path_in(data_dir: &Path, variant: Variant) -> PathBuf {
+    data_dir.join("stems-v1").join(match variant {
+        Variant::Htdemucs => "htdemucs.onnx",
+        _ => variant.artifact().filename,
+    })
+}
+
+pub(crate) fn legacy_htdemucs_installed(data_dir: &Path) -> bool {
+    let variant = Variant::Htdemucs;
+    fs::metadata(model_path_in(data_dir, variant))
+        .is_ok_and(|metadata| metadata.is_file() && metadata.len() == variant.artifact().bytes)
 }
 
 struct Scratch {

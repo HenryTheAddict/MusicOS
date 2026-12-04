@@ -284,7 +284,7 @@ export type MetadataStatus = {cached:number;checking:number;unavailable:number;r
 
 export type DepthVariant='f32'|'f16';
 export type DepthStatus={supported:boolean;ready:boolean;running:boolean;downloaded:number;total:number;error:string|null;revision:string;variant:DepthVariant};
-export type StemModelVariant='htdemucs'|'htdemucs6s'|'kim_vocal2';
+export type StemModelVariant='mel_band_roformer'|'htdemucs'|'htdemucs6s';
 export type StemModelStatus={supported:boolean;ready:boolean;running:boolean;downloaded:number;total:number;error:string|null};
 
 export type DepthArtwork={photo:string;map:string;full_map?:string;identity?:string;fresh?:boolean};

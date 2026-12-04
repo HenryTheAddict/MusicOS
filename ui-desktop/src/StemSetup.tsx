@@ -8,9 +8,9 @@ import type {StemModelStatus,StemModelVariant} from './types';
 const available=native||(import.meta.env.DEV&&new URLSearchParams(location.search).has('fixture'));
 type Action='install'|'cancel'|'remove';
 const models={
+ mel_band_roformer:{label:'Mel-Band RoFormer',size:464.1,description:'Vocals and instrumental separation (recommended)',source:'phuongnse/mel-roformer-kim-onnx'},
  htdemucs:{label:'HTDemucs · 4 stems',size:180.5,description:'Vocals, drums, bass, and other instruments',source:'timcsy/demucs-web-onnx'},
  htdemucs6s:{label:'HTDemucs · 6 stems',size:258.2,description:'Adds guitar and piano to the instrumental mix',source:'Acapellas/htdemucs-6s-onnx'},
- kim_vocal2:{label:'Kim Vocal 2',size:66.8,description:'Lightweight vocals and instrumental separation',source:'diarizeapp/uvr-kim-vocal-2'},
 } as const;
 const options=(Object.keys(models) as StemModelVariant[]).map(value=>({value,label:models[value].label}));
 
