@@ -1,7 +1,7 @@
 /* One title-column reveal; number, duration and action columns never move. */
-.track-table[data-local-songs] .track-title{position:relative;overflow:hidden;user-select:none;}
+.track-table[data-local-songs] .track-title{position:relative;align-self:stretch;overflow:hidden;user-select:none;}
 .track-table[data-local-songs] .track-title>.track-label{width:calc(100% - 1.75rem);padding-left:0;transform:translateX(0);transition:transform 180ms cubic-bezier(.2,.7,.2,1);}
-.track-table[data-local-songs] .track-title>.row-play{position:absolute;left:0;top:50%;translate:0 -50%;display:grid;place-items:center;width:1.5rem;height:1.75rem;padding:0;opacity:0;transform:translateX(-.25rem) scale(.7);pointer-events:none;transition:opacity 140ms ease-out,transform 180ms cubic-bezier(.2,.7,.2,1);border:0;border-radius:0;background:transparent;box-shadow:none;}
+.track-table[data-local-songs] .track-title>.row-play{position:absolute;left:0;top:0;bottom:0;margin-block:auto;display:grid;place-items:center;width:1.5rem;height:1.75rem;padding:0;opacity:0;transform:translateX(-.25rem) scale(.7);pointer-events:none;transition:opacity 140ms ease-out,transform 180ms cubic-bezier(.2,.7,.2,1);border:0;border-radius:0;background:transparent;box-shadow:none;}
 .track-table[data-local-songs]:not([data-play-in-index]) .track-row:is(:hover,:has(:focus-visible),.playing,:has(.menu-trigger[data-state=open])) .track-label{transform:translateX(1.75rem);}
 .track-table[data-local-songs] .track-row:is(:hover,:has(:focus-visible),.playing,:has(.menu-trigger[data-state=open])) .track-title>.row-play{opacity:1;transform:none;pointer-events:auto;}
 .track-table[data-local-songs] .track-title>.row-play .icon{width:1.125rem;height:1.125rem;}
