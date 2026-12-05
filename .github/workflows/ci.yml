@@ -35,7 +35,9 @@ jobs:
       - name: Test native desktop services
         env:
           MUSICOS_TEST_AUDIO_BACKEND: ${{ runner.os == 'macOS' && 'system' || 'none' }}
-        run: cargo test -p musicos-desktop --lib --no-default-features
+        # macOS drives the real CoreAudio output. Many playback tests opening streams
+        # at once on the shared runner stall the device mid-song, so run them one at a time there.
+        run: cargo test -p musicos-desktop --lib --no-default-features -- ${{ runner.os == 'macOS' && '--test-threads=1' || '' }}
 
       - name: Build native Control Center
         run: cargo build --release -p musicos-desktop --bin musicos-control-center
