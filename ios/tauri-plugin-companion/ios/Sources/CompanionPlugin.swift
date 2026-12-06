@@ -1693,10 +1693,17 @@ extension Companion {
         func adopt(_ value: Any?) throws -> Any? {
             guard let path = value as? String, path.hasPrefix(staging) else { return value }
             let shared = root.appendingPathComponent(String(path.dropFirst(staging.count)))
-            if !FileManager.default.fileExists(atPath: shared.path) {
+            // A staged file was verified because the shared copy was missing or damaged. Names are content hashes, so it
+            // always replaces the shared file; once moved, later rows that use the same asset just point at the shared copy.
+            if FileManager.default.fileExists(atPath: path) {
+                let staged = URL(fileURLWithPath: path)
                 try FileManager.default.createDirectory(at: shared.deletingLastPathComponent(), withIntermediateDirectories: true)
-                do { try FileManager.default.moveItem(atPath: path, toPath: shared.path) }
-                catch where FileManager.default.fileExists(atPath: shared.path) {}
+                if FileManager.default.fileExists(atPath: shared.path) {
+                    _ = try FileManager.default.replaceItemAt(shared, withItemAt: staged)
+                } else {
+                    do { try FileManager.default.moveItem(at: staged, to: shared) }
+                    catch where FileManager.default.fileExists(atPath: shared.path) { _ = try FileManager.default.replaceItemAt(shared, withItemAt: staged) }
+                }
             }
             return shared.path
         }
@@ -1759,8 +1766,8 @@ extension Companion {
             row["id"] = "icloud/\(hash)"
             row["cloud_source"] = "\(source)/\(incoming)"
             row["track_ids"] = mapped
-            // Every listed song mapped to this library, so the standalone copy is complete and editable.
-            row["complete"] = true
+            // A copy that left songs out stays marked partial; otherwise every listed song mapped, so it is editable.
+            row["complete"] = row["complete"] as? Bool != false
             if !collections.contains(where: { $0["id"] as? String == row["id"] as? String }) {
                 if row["artwork_path"] != nil { row["artwork_path"] = try adopt(row["artwork_path"]) }
                 collections.append(row)
