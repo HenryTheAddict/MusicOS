@@ -129,7 +129,7 @@ export default function MovingIcons({beatSync=true,bpm,offset,trackId,playing,ac
  },[active,beatSync,bpm,offset,playing,reduced,trackId]);
 
  return <div className="moving-icons-scene" ref={host} aria-hidden="true">
-  <div className="icon-scene-drift"/>
+  <div className="icon-scene-drift"/><div className="icon-scene-pulse"/>
   <div className="moving-icons-grid">
    {icons.map((row,y)=>row.map((name,x)=>{
     const band=bands[x];

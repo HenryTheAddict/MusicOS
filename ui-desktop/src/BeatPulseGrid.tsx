@@ -199,7 +199,7 @@ export default function BeatPulseGrid({
  }, [size, beatSync, bpm, offset, trackId, playing, active, reduced]);
  const gridStyle={gridTemplateColumns:`repeat(${size.columns},1fr)`,gridTemplateRows:`repeat(${size.rows},1fr)`};
  return <div className="beat-pulse-scene" ref={backdropHost} aria-hidden="true">
-  <div className="icon-scene-drift"/>
+  <div className="icon-scene-drift"/><div className="icon-scene-pulse"/>
   <div ref={host} className="beat-pulse-grid" style={gridStyle}>
    {Array.from({length:size.columns*size.rows},(_,index)=>(
     <div className="beat-pulse-cell" key={index}>
