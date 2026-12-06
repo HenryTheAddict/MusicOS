@@ -250,7 +250,7 @@ fn file(path: &FsPath, mime: String) -> Result<File> {
         mime,
     })
 }
-fn mime(path: &FsPath) -> Option<&'static str> {
+pub(crate) fn mime(path: &FsPath) -> Option<&'static str> {
     match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
         "flac" => Some("audio/flac"),
         "mp3" => Some("audio/mpeg"),
