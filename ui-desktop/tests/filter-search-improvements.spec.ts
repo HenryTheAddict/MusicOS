@@ -38,9 +38,10 @@ test('LibraryFilter shows active chips, badge, footer count, new sort choices, a
  await page.keyboard.press('Control+f');
  await page.getByRole('searchbox',{name:'Find in Albums',exact:true}).fill('no-such-album-xyz');
  await expect(page.getByText('No albums match the current filters and search.')).toBeVisible();
- await expect(page.getByRole('button',{name:'Reset filters',exact:true})).toBeVisible();
- await expect(page.getByRole('button',{name:'Clear Find',exact:true})).toBeVisible();
- await page.getByRole('button',{name:'Reset filters',exact:true}).click();
+ const empty=page.locator('#library-content');
+ await expect(empty.getByRole('button',{name:'Reset filters',exact:true})).toBeVisible();
+ await expect(empty.getByRole('button',{name:'Clear Find',exact:true})).toBeVisible();
+ await empty.getByRole('button',{name:'Reset filters',exact:true}).click();
  await expect(page.getByText('Try a different search.')).toBeVisible();
  await page.getByRole('button',{name:'Clear Find',exact:true}).click();
  await expect(page.locator('.collection-card')).toHaveCount(12);
