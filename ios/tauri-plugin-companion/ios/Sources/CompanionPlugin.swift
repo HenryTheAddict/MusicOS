@@ -1608,7 +1608,7 @@ extension Companion {
         }
         cloudPhase = action == "upload" ? "saving" : action == "import" ? "importing" : "checking"
         cloudMessage = nil
-        let own = cloudDevice, name = UIDevice.current.name, local = root
+        let own = cloudDevice, name = UIDevice.current.name, local = root, catalogueSongs = library.count
         let catalogue: Data
         do {
             catalogue = action == "upload" ? try CloudLibrary.encoded(["tracks": library, "collections": collections, "portraits": portraits]) : Data()
@@ -1618,17 +1618,17 @@ extension Companion {
             background?.setTaskCompleted(success: false)
             return
         }
-        let worker = Task.detached(priority: .utility) { () throws -> (Date?, Data?, [CloudLibrary.Manifest]) in
+        let worker = Task.detached(priority: .utility) { () throws -> (Date?, Data?, [CloudLibrary.Manifest], Int) in
             try CloudLibrary.withFolder(bookmark) { folder in
                 switch action {
                 case "upload":
                     let saved = try CloudLibrary.upload(local: local, catalogue: catalogue, to: folder, device: own, name: name)
-                    return (saved.updated, nil, [])
+                    return (saved.updated, nil, [], saved.songs)
                 case "import":
                     guard let device, let updated else { throw CloudLibrary.Failure("Choose a library copy first.") }
-                    return (nil, try CloudLibrary.download(folder, local: local, device: device, updated: updated, stream: stream), [])
+                    return (nil, try CloudLibrary.download(folder, local: local, device: device, updated: updated, stream: stream), [], 0)
                 default:
-                    return (nil, nil, try CloudLibrary.index(folder))
+                    return (nil, nil, try CloudLibrary.index(folder), 0)
                 }
             }
         }
@@ -1639,7 +1639,7 @@ extension Companion {
                 background?.setTaskCompleted(success: succeeded)
             }
             do {
-                let (saved, imported, copies) = try await withTaskCancellationHandler {
+                let (saved, imported, copies, songs) = try await withTaskCancellationHandler {
                     try await worker.value
                 } onCancel: { worker.cancel() }
                 try Task.checkCancellation()
@@ -1650,7 +1650,10 @@ extension Companion {
                     self.libraryChanged?()
                 } else if let saved {
                     UserDefaults.standard.set(saved.timeIntervalSince1970, forKey: "cloud-last-save")
-                    self.cloudMessage = "Saved to your Files folder. iCloud Drive uploads the files when available."
+                    let left = catalogueSongs - songs
+                    self.cloudMessage = left > 0
+                        ? "Saved \(songs) songs to your Files folder. \(left) streamed songs are in a different iCloud folder and weren't included."
+                        : "Saved to your Files folder. iCloud Drive uploads the files when available."
                 } else {
                     self.cloudCopies = copies.map { ["device": $0.device.uuidString, "name": $0.name, "songs": $0.songs,
                         "updated": $0.updated.timeIntervalSince1970, "current": $0.device == own] }
@@ -1688,6 +1691,12 @@ extension Companion {
             let incoming = number(song["id"])
             if let i = index[identity(song, fallback: source)] {
                 remap[incoming] = number(library[i]["id"])
+                // Downloading a copy that was streamed before makes those songs available offline.
+                if library[i]["path"] == nil, let path = song["path"] as? String {
+                    library[i]["path"] = path
+                    library[i].removeValue(forKey: "cloud_audio")
+                    for field in ["sha256", "size", "mime"] where song[field] != nil { library[i][field] = song[field] }
+                }
                 for field in ["artwork_path", "lyrics_path"] where library[i][field] == nil {
                     library[i][field] = song[field]
                 }

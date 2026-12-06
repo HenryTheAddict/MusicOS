@@ -203,7 +203,17 @@ fn copy_verified(
     fs::create_dir_all(parent)?;
     let staged = parent.join(format!(".musicOS-{}.partial", new_device_id()));
     let result = (|| {
-        fs::copy(source, &staged)?;
+        let meta = fs::metadata(source)?;
+        ensure!(
+            meta.is_file() && meta.len() as i64 == expected.bytes,
+            "An iCloud file did not match its library index. Wait for iCloud Drive to finish and try again."
+        );
+        // Never write more than the index declares, even if the file grows while copying.
+        let mut input = fs::File::open(source)?.take(expected.bytes as u64 + 1);
+        let mut output = fs::File::create(&staged)?;
+        std::io::copy(&mut input, &mut output)?;
+        output.sync_all()?;
+        drop(output);
         let (hash, bytes) = sha256_file(&staged, cancel)?;
         ensure!(
             hash == expected.hash && bytes as i64 == expected.bytes,
@@ -285,6 +295,8 @@ pub struct Upload<'a> {
     pub collections: &'a [crate::collections::Collection],
     pub device: &'a str,
     pub name: &'a str,
+    /// The Wi-Fi sync identity, so iPhones match these songs to ones synced over Wi-Fi.
+    pub server: Option<&'a str>,
 }
 
 /// Publishes the available songs, playlists, favorites, cover art and artist
@@ -335,6 +347,9 @@ pub fn upload(
         let path = Path::new(&track.path);
         let mut row = Map::new();
         row.insert("id".into(), json!(track.id));
+        if let Some(server) = request.server {
+            row.insert("server_id".into(), json!(server));
+        }
         row.insert("title".into(), json!(track.title));
         row.insert("artist".into(), json!(track.artist));
         row.insert("album".into(), json!(track.album));
@@ -569,9 +584,9 @@ pub fn download(
                 file_part(title, "Song"),
                 &hash[..8]
             ));
-            if !target.is_file()
-                || sha256_file(&target, cancel).map(|v| v.0).ok().as_deref() != Some(hash)
-            {
+            // The name carries the song's original hash, so an existing file is this song,
+            // possibly with tags edited since. Keep it rather than overwriting the edits.
+            if !target.exists() {
                 copy_verified(
                     &folder.join("Files").join(asset.name()),
                     &target,
@@ -953,6 +968,7 @@ mod tests {
             collections: &collections,
             device: &device,
             name: "Studio Mac",
+            server: Some("wifi-server"),
         };
         let first = upload(&folder, request(), &mut hashes, &cancel, &|_, _| {}).unwrap();
         let again = upload(&folder, request(), &mut hashes, &cancel, &|_, _| {}).unwrap();
@@ -992,7 +1008,7 @@ mod tests {
         let path = incoming.tracks[0].path.clone().unwrap();
         assert_eq!(path.extension().unwrap(), "flac");
         assert_eq!(
-            fs::read(path).unwrap(),
+            fs::read(&path).unwrap(),
             b"fLaC fixture audio",
             "transfers are bit-for-bit"
         );
@@ -1018,6 +1034,24 @@ mod tests {
             again.tracks[0].path.is_none(),
             "songs already in the library are matched, not copied again"
         );
+        assert_eq!(catalogue["tracks"][0]["server_id"], json!("wifi-server"));
+        fs::write(&path, b"fLaC fixture audio with edited tags").unwrap();
+        let edited = download(
+            &folder,
+            &device,
+            unix_time(&first),
+            &destination,
+            &HashSet::new(),
+            &cancel,
+            &|_, _| {},
+        )
+        .unwrap();
+        assert_eq!(edited.tracks[0].path.as_deref(), Some(path.as_path()));
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            b"fLaC fixture audio with edited tags",
+            "a repeat merge keeps local edits"
+        );
         assert!(download(
             &folder,
             &device,
@@ -1028,6 +1062,28 @@ mod tests {
             &|_, _| {}
         )
         .is_err());
+        let _ = fs::remove_dir_all(temp);
+    }
+
+    #[test]
+    fn rejects_a_blob_larger_than_its_index_before_copying() {
+        let temp = std::env::temp_dir().join(format!("musicos-icloud-{}", new_device_id()));
+        fs::create_dir_all(&temp).unwrap();
+        let source = temp.join("blob");
+        fs::write(&source, vec![0u8; 4096]).unwrap();
+        let expected = Asset {
+            kind: "audio".into(),
+            hash: "0".repeat(64),
+            bytes: 16,
+        };
+        let target = temp.join("out/song.mp3");
+        assert!(copy_verified(&source, &target, &expected, &AtomicBool::new(false)).is_err());
+        assert!(!target.exists());
+        assert_eq!(
+            fs::read_dir(temp.join("out")).unwrap().count(),
+            0,
+            "no partial file is left"
+        );
         let _ = fs::remove_dir_all(temp);
     }
 

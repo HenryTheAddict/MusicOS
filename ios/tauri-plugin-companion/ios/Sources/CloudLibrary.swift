@@ -169,21 +169,27 @@ enum CloudLibrary {
         }
 
         // A song streamed from this folder is published by reference: its blob is already here.
-        func streamedAudio(_ track: [String: Any]) throws -> String? {
-            guard track["path"] == nil, let hash = track["cloud_audio"] as? String,
+        // Songs streamed from a different folder are left out instead of failing the whole save.
+        func streamedAudio(_ track: [String: Any]) -> String? {
+            guard let hash = track["cloud_audio"] as? String,
                   let bytes = (track["size"] as? NSNumber)?.int64Value else { return nil }
             let descriptor = Asset(kind: "audio", hash: hash, bytes: bytes)
             let blob = blobs.appendingPathComponent(descriptor.name)
-            guard descriptor.valid, manager.fileExists(atPath: blob.path) || manager.isUbiquitousItem(at: blob) else {
-                throw Failure("A streamed song is no longer in this iCloud Drive folder.")
-            }
+            guard descriptor.valid, manager.fileExists(atPath: blob.path) || manager.isUbiquitousItem(at: blob) else { return nil }
             published[descriptor.name] = descriptor
             return hash
         }
 
-        let rows = try (state["tracks"] as? [[String: Any]] ?? []).map { track in
+        let rows = try (state["tracks"] as? [[String: Any]] ?? []).compactMap { track -> [String: Any]? in
             var row = only(track, stableKeys)
-            guard let audio = try streamedAudio(track) ?? asset(track["path"], "audio", knownHash: track["sha256"] as? String) else { throw Failure("A downloaded song is missing.") }
+            let audio: String
+            if track["path"] == nil, track["cloud_audio"] is String {
+                guard let streamed = streamedAudio(track) else { return nil }
+                audio = streamed
+            } else {
+                guard let local = try asset(track["path"], "audio", knownHash: track["sha256"] as? String) else { throw Failure("A downloaded song is missing.") }
+                audio = local
+            }
             row["sha256"] = audio
             row["artwork_sha256"] = try asset(track["artwork_path"], "artwork")
             row["lyrics_sha256"] = try asset(track["lyrics_path"], "lyrics")

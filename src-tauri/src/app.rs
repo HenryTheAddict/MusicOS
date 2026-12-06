@@ -1584,7 +1584,9 @@ async fn collections(
         let config = app.state::<AppState>().config();
         let repo = LocalLibraryRepository::new(&config.db_path, &config.media_dir);
         let items = if let Some(request) = request {
-            crate::collections::change(&repo, request)?
+            let items = crate::collections::change(&repo, request)?;
+            app.state::<AppState>().icloud.mark_dirty();
+            items
         } else {
             crate::collections::list(&repo)?
         };
@@ -1709,7 +1711,8 @@ fn icloud_job(app: &tauri::AppHandle, service: &crate::icloud::Service, job: cra
             let device = service.device();
             let cache = service.hash_cache_path();
             let mut hashes = HashCache::load(&cache);
-            let request = crate::icloud::Upload { library: &library, collections: &collections, device: &device, name: &name };
+            let server = state.wifi.server_id();
+            let request = crate::icloud::Upload { library: &library, collections: &collections, device: &device, name: &name, server: server.as_deref() };
             let result = crate::icloud::upload(&folder, request, &mut hashes, &service.cancel, &progress);
             let _ = hashes.save(&cache);
             let manifest = result?;
@@ -1727,7 +1730,7 @@ fn icloud_job(app: &tauri::AppHandle, service: &crate::icloud::Service, job: cra
             let before = repo.snapshot(&LibraryQuery::default())?;
             let hashes = HashCache::load(&service.hash_cache_path());
             let mut by_hash = std::collections::HashMap::<String, i64>::new();
-            for track in &before.tracks {
+            for track in before.tracks.iter().filter(|track| track.available && Path::new(&track.path).is_file()) {
                 if let Some(hash) = track.content_hash.clone().or_else(|| hashes.known(Path::new(&track.path))) {
                     by_hash.entry(hash).or_insert(track.id);
                 }
