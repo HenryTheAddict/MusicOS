@@ -133,7 +133,7 @@ private final class PinnedConnection: NSObject, URLSessionDelegate, URLSessionTa
     var warmedAsset:(id:Int64,asset:AVURLAsset)?;var warmTask:Task<Void,Never>?
     let selectionFeedback=UISelectionFeedbackGenerator();let softFeedback=UIImpactFeedbackGenerator(style:.soft);var lastFeedback:TimeInterval=0
     var preparationMilliseconds=0.0
-    var wantsPlayback=false;var preparing=false;var decodedJobs:[String:Task<Int32,Never>]=[:];var savedPosition=0.0;var lastSaved=0.0
+    var wantsPlayback=false;var preparing=false;var decodedJobs:[String:Task<Int32,Never>]=[:];var streamJobs:[String:Task<URL,Error>]=[:];var savedPosition=0.0;var lastSaved=0.0
     var itemObservation:NSKeyValueObservation?
     var cachedArtPath:String?;var cachedArtwork:MPMediaItemArtwork?
     var player = AVPlayer(); var observer: Any?; var notifications: [NSObjectProtocol] = []
@@ -378,11 +378,23 @@ private final class PinnedConnection: NSObject, URLSessionDelegate, URLSessionTa
         if let deck=preparedMix?.deck,deck !== player{deck.pause()};preparedMix=nil
         if let deck=outgoingMix,deck !== player{deck.pause()};outgoingMix=nil;player.volume=1
     }
+    func streamedAudio(_ hash:String,bytes:Int64) async throws -> URL {
+        guard let bookmark=cloudBookmark else{throw CompanionError.message("Reconnect your iCloud Drive folder to stream this song")}
+        let asset=CloudLibrary.Asset(kind:"audio",hash:hash,bytes:bytes),cache=CloudLibrary.streamCache
+        let job=streamJobs[hash] ?? Task.detached(priority:.userInitiated){try CloudLibrary.withFolder(bookmark){try CloudLibrary.streamed(from:$0,asset:asset,cache:cache)}}
+        streamJobs[hash]=job;defer{streamJobs.removeValue(forKey:hash)}
+        return try await job.value
+    }
     func preparedURL(_ track:[String:Any]) async throws -> URL {
-        guard let path=track["path"] as? String else{throw CompanionError.message("Download this song first")}
+        let path:String,streamed:Bool
+        if let local=track["path"] as? String{path=local;streamed=false}
+        else if let hash=track["cloud_audio"] as? String{path=try await streamedAudio(hash,bytes:number(track["size"])).path;streamed=true}
+        else{throw CompanionError.message("Download this song first")}
         let native=["audio/mpeg","audio/mp4","audio/aac","audio/wav","audio/x-wav","audio/aiff","audio/x-m4a"]
         if native.contains(track["mime"] as? String ?? ""){return URL(fileURLWithPath:path)}
-        let destination=root.appendingPathComponent("decoded/\(track["sha256"] as? String ?? UUID().uuidString).wav"),key=track["sha256"] as? String ?? path
+        let name="\(track["sha256"] as? String ?? UUID().uuidString).wav",key=track["sha256"] as? String ?? path
+        // Streamed songs decode into the purgeable cache so they never fill app storage.
+        let destination=streamed ? CloudLibrary.streamCache.appendingPathComponent("decoded-"+name):root.appendingPathComponent("decoded/"+name)
         if FileManager.default.fileExists(atPath:destination.path){return destination}
         let job=decodedJobs[key] ?? Task.detached(priority:.userInitiated){path.withCString{s in destination.path.withCString{d in prepareAudio(s,d)}}}
         decodedJobs[key]=job;let code=await job.value;decodedJobs.removeValue(forKey:key);try Task.checkCancellation()
@@ -569,7 +581,7 @@ private final class PinnedConnection: NSObject, URLSessionDelegate, URLSessionTa
         row["available"]=true; row["play_count"] = t["play_count"] ?? 0; row["artist_display"] = t["artist"]
         return row
     }
-    func snapshot() -> [String:Any] { ["live_sync_supported":SyncLiveStatus.shared.supported,"preferences":preferences.json,"music_haptics_active":musicHapticsActive,"music_haptics_status":musicHapticsStatus,"music_haptics_available":musicHapticsAvailable,"portraits":portraits,"nearby_macs":discovery.results,"tracks":library.map(trackPresentation),"collections":collections,"playback":playback(),"sync":status,"paired":connection != nil,"pending_changes":outbox.count,"conflicts":conflicts,"text_scale":UIFont.preferredFont(forTextStyle:.body).pointSize/17,"storage_bytes":library.reduce(Int64(0)) { $0 + number($1["size"]) }] }
+    func snapshot() -> [String:Any] { ["live_sync_supported":SyncLiveStatus.shared.supported,"preferences":preferences.json,"music_haptics_active":musicHapticsActive,"music_haptics_status":musicHapticsStatus,"music_haptics_available":musicHapticsAvailable,"portraits":portraits,"nearby_macs":discovery.results,"tracks":library.map(trackPresentation),"collections":collections,"playback":playback(),"sync":status,"paired":connection != nil,"pending_changes":outbox.count,"conflicts":conflicts,"text_scale":UIFont.preferredFont(forTextStyle:.body).pointSize/17,"storage_bytes":library.reduce(Int64(0)) { $0 + ($1["path"] is String ? number($1["size"]) : 0) }] }
     var musicHapticsActive:Bool {if #available(iOS 18.0,*){return MAMusicHapticsManager.shared.isActive};return false}
     static func normalizedISRC(_ value: String?) -> String? {
         guard let value else { return nil }
@@ -657,7 +669,7 @@ private final class PinnedConnection: NSObject, URLSessionDelegate, URLSessionTa
         if UIApplication.shared.applicationState != .background { emit?(json(playback())) }
     }
     func loadCurrent() async throws {
-        guard let t=current, t["path"] as? String != nil else { throw CompanionError.message("Choose a downloaded song first") }
+        guard let t=current, t["path"] is String || t["cloud_audio"] is String else { throw CompanionError.message("Choose a downloaded song first") }
         cancelMix();generation += 1; let request=generation
         preparing=true;publish();let began=ProcessInfo.processInfo.systemUptime;defer{preparing=false;preparationMilliseconds=(ProcessInfo.processInfo.systemUptime-began)*1000}
         let url=try await preparedURL(t)
@@ -799,7 +811,10 @@ private final class PinnedConnection: NSObject, URLSessionDelegate, URLSessionTa
         case "cloud_import":
             guard let raw = payload["device"] as? String, let device = UUID(uuidString: raw),
                   let update = payload["updated"] as? Double else { throw CloudLibrary.Failure("Choose an iCloud library copy.") }
-            beginCloud("import", device: device, updated: Date(timeIntervalSince1970: update))
+            beginCloud("import", device: device, updated: Date(timeIntervalSince1970: update), stream: payload["stream"] as? Bool == true)
+            return cloudStatus()
+        case "cloud_clear_cache":
+            try? FileManager.default.removeItem(at: CloudLibrary.streamCache)
             return cloudStatus()
         case "cloud_cancel":
             cloudTask?.cancel()
@@ -848,7 +863,7 @@ private final class PinnedConnection: NSObject, URLSessionDelegate, URLSessionTa
         case "sync_status":
             return [
                 "paired":connection != nil, "nearby_macs":discovery.results, "sync":status,
-                "offline_songs":library.count, "storage_bytes":library.reduce(Int64(0)) { $0 + number($1["size"]) },
+                "offline_songs":library.filter { $0["path"] is String }.count, "storage_bytes":library.reduce(Int64(0)) { $0 + ($1["path"] is String ? number($1["size"]) : 0) },
                 "pending_changes":outbox.count, "conflicts":conflicts
             ] as [String:Any]
         case "playback": return playback()
@@ -1537,6 +1552,13 @@ extension Companion {
             _ = try CloudLibrary.download(cloud, local: receiver, device: sender, updated: snapshot.updated.addingTimeInterval(-1))
             staleRejected = false
         } catch { staleRejected = true }
+        let streamedDocument = try CloudLibrary.decoded(try CloudLibrary.download(cloud, local: receiver, device: sender, updated: snapshot.updated, stream: true))
+        let streamedRow = (streamedDocument["tracks"] as? [[String: Any]])?.first ?? [:]
+        let audioAsset = snapshot.assets.first { $0.kind == "audio" }!
+        let streamedFile = try CloudLibrary.streamed(from: cloud, asset: audioAsset, cache: test.appendingPathComponent("streams"))
+        let republished = try CloudLibrary.upload(local: root, catalogue: CloudLibrary.encoded(["tracks": [streamedRow]]), to: cloud, device: UUID(), name: "Streaming iPhone")
+        let streams = streamedRow["path"] == nil && streamedRow["cloud_audio"] as? String == audioAsset.hash &&
+            manager.contentsEqual(atPath: streamedFile.path, andPath: source.path) && republished.assets.contains(audioAsset)
         try mergeCloud(downloaded, from: sender)
         try mergeCloud(downloaded, from: sender)
         let safeMerge = library.count == before.0.count + 1 && library.first?["favorited"] as? Bool == true &&
@@ -1555,6 +1577,7 @@ extension Companion {
             ("iCloud copies audio, cover art and lyrics once for duplicate references", sameBytes && assets.count == 3 && index.first?.songs == 2),
             ("identical library saves keep the same revision and omit private data", snapshot.updated == again.updated && privateFieldsExcluded),
             ("stale iCloud reviews and corrupted audio are rejected", staleRejected && corruptRejected),
+            ("streamed iCloud songs play bit-for-bit from the cache and save again by reference", streams),
             ("repeat imports keep favorites, local lyrics and duplicate playlist entries", safeMerge)
         ]
     }
@@ -1565,7 +1588,9 @@ extension Companion {
     private func cloudStatus() -> [String: Any] {
         var result: [String: Any] = [
             "phase": cloudPhase, "automatic": cloudAutomatic, "connected": cloudBookmark != nil,
-            "copies": cloudCopies, "song_count": library.count
+            "copies": cloudCopies, "song_count": library.filter { $0["path"] is String }.count,
+            "streaming_count": library.filter { $0["path"] == nil && $0["cloud_audio"] is String }.count,
+            "cache_bytes": CloudLibrary.cacheBytes(CloudLibrary.streamCache)
         ]
         result["folder"] = UserDefaults.standard.string(forKey: "cloud-folder-name")
         result["last_saved"] = UserDefaults.standard.object(forKey: "cloud-last-save")
@@ -1573,7 +1598,7 @@ extension Companion {
         return result
     }
 
-    private func beginCloud(_ action: String, device: UUID? = nil, updated: Date? = nil, background: BGTask? = nil) {
+    private func beginCloud(_ action: String, device: UUID? = nil, updated: Date? = nil, stream: Bool = false, background: BGTask? = nil) {
         guard cloudTask == nil, let bookmark = cloudBookmark else { background?.setTaskCompleted(success: false); return }
         if action == "upload" && library.isEmpty {
             cloudPhase = "error"
@@ -1601,7 +1626,7 @@ extension Companion {
                     return (saved.updated, nil, [])
                 case "import":
                     guard let device, let updated else { throw CloudLibrary.Failure("Choose a library copy first.") }
-                    return (nil, try CloudLibrary.download(folder, local: local, device: device, updated: updated), [])
+                    return (nil, try CloudLibrary.download(folder, local: local, device: device, updated: updated, stream: stream), [])
                 default:
                     return (nil, nil, try CloudLibrary.index(folder))
                 }
@@ -1621,7 +1646,7 @@ extension Companion {
                 guard let self else { return }
                 if let imported, let device {
                     try self.mergeCloud(imported, from: device)
-                    self.cloudMessage = "Library copy merged. Songs are available offline."
+                    self.cloudMessage = stream ? "Library copy added. Songs stream from iCloud Drive and only recent ones are kept on this iPhone." : "Library copy merged. Songs are available offline."
                     self.libraryChanged?()
                 } else if let saved {
                     UserDefaults.standard.set(saved.timeIntervalSince1970, forKey: "cloud-last-save")

@@ -16,8 +16,14 @@ test('iCloud folder, background setting, and explicit merge are reachable on iPh
  await settings.getByRole('button',{name:'Review',exact:true}).click();
  const review=settings.getByRole('region',{name:'Review iCloud library copy'});
  await expect(review).toContainText('Studio iPhone');
- await review.getByRole('button',{name:'Merge library copy'}).click();
+ await review.getByRole('button',{name:'Download all songs'}).click();
  await expect(settings.getByText('Library copy merged. Songs are available offline.')).toBeVisible();
+ await settings.getByRole('button',{name:'Review',exact:true}).click();
+ await settings.getByRole('region',{name:'Review iCloud library copy'}).getByRole('button',{name:'Stream from iCloud'}).click();
+ await expect(settings.getByText(/Songs stream from iCloud Drive/)).toBeVisible();
+ await expect(settings.getByText(/6 streaming from iCloud/)).toBeVisible();
+ await settings.getByRole('button',{name:'Clear streaming cache'}).click();
+ await expect(settings.getByRole('button',{name:'Clear streaming cache'})).toBeDisabled();
  await settings.getByRole('button',{name:'Disconnect folder'}).click();
  await expect(settings.getByRole('button',{name:'Choose iCloud Drive folder'})).toBeVisible();
  expect(await settings.evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThan(2);
