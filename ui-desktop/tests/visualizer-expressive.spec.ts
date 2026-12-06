@@ -8,6 +8,10 @@ for(const [preset,sceneClass] of [['beatPulse','beat-pulse-scene'],['movingIcons
   await page.getByRole('button',{name:'Open visualizer'}).click();
   await page.mouse.move(400,100);
   const scene=page.locator(`.${sceneClass}`);
+  const player=page.getByRole('dialog',{name:'Music player'});
+  const glyph=scene.locator('.beat-pulse-cell,.moving-icons-cell').first();
+  const tone=await player.evaluate(el=>getComputedStyle(el).getPropertyValue('--visualizer-source'));
+  const neutralGlyph=await glyph.evaluate(el=>getComputedStyle(el).color);
   await expect(scene).toHaveCSS('background-image',/radial-gradient.*radial-gradient.*linear-gradient/);
   await expect(scene).toHaveCSS('animation-name','none');
   await expect(scene).toHaveCSS('transition-duration','0s');
@@ -22,9 +26,26 @@ for(const [preset,sceneClass] of [['beatPulse','beat-pulse-scene'],['movingIcons
   const albumColors=page.getByRole('switch',{name:'Album colors'});
   await albumColors.setChecked(true);
   await expect(scene).not.toHaveCSS('background-image',original);
+  await expect(player).not.toHaveCSS('--visualizer-source',tone);
+  await expect(glyph).not.toHaveCSS('color',neutralGlyph);
+  const colors=await player.evaluate(el=>{
+   const probe=document.createElement('i');
+   el.append(probe);
+   const resolve=(token:string)=>{
+    probe.style.color=`var(${token})`;
+    return getComputedStyle(probe).color;
+   };
+   const tones=['--visualizer-surface','--visualizer-control'].map(resolve);
+   probe.remove();
+   return tones;
+  });
+  const backdrop=await scene.evaluate(el=>getComputedStyle(el).backgroundImage);
+  for(const color of colors)expect(backdrop).toContain(color);
   expect(await grain()).toEqual(texture);
   await albumColors.setChecked(false);
   await expect(scene).toHaveCSS('background-image',original);
+  await expect(player).toHaveCSS('--visualizer-source',tone);
+  await expect(glyph).toHaveCSS('color',neutralGlyph);
  });
 }
 

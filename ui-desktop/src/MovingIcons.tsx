@@ -3,14 +3,12 @@ import {AssetIcon} from './AssetIcon';
 import {beatPosition,ripplePulse} from './BeatPulseGrid';
 import {clockPosition,currentPlaybackClock,subscribePlaybackClock} from './playbackFeed';
 import {prepareSvgMorph} from './svgMorph';
-import type {AlbumPalette} from './visualizer';
 
 const icons=[
  ['Album','Song','Playlist','Lossless','Sparklist'],
  ['hearted','SmartPlaylist','Album','Song','Playlist'],
  ['Song','Sparklist','Lossless','hearted','SmartPlaylist'],
 ];
-const colors=['#eea7c1','#ffc897','#93dddc','#b4b9fa','#b8e3a0'];
 const bands=[0,1,1,2,2];
 const morphDuration=320;
 const morphInterval=480;
@@ -23,10 +21,9 @@ type MovingIconsProps={
  playing:boolean;
  active:boolean;
  reduced:boolean;
- palette?:AlbumPalette;
 };
 
-export default function MovingIcons({beatSync=true,bpm,offset,trackId,playing,active,reduced,palette}:MovingIconsProps){
+export default function MovingIcons({beatSync=true,bpm,offset,trackId,playing,active,reduced}:MovingIconsProps){
  const host=useRef<HTMLDivElement>(null);
  const nextCell=useRef(0);
  useLayoutEffect(()=>{
@@ -128,9 +125,8 @@ export default function MovingIcons({beatSync=true,bpm,offset,trackId,playing,ac
  return <div className="moving-icons-scene" ref={host} aria-hidden="true">
   <div className="moving-icons-grid">
    {icons.map((row,y)=>row.map((name,x)=>{
-    const band=bands[x],swatch=palette?.[band],color=colors[x];
+    const band=bands[x];
     return <span key={`${y}-${x}`} className="moving-icons-cell" style={{
-     '--moving-color':swatch?`color-mix(in srgb,rgb(${swatch.map(channel=>Math.round(channel*255)).join(' ')}) 65%,${color})`:color,
      '--moving-level':`var(--moving-level-${band},0)`,
      '--moving-lift':y===1?'-.9rem':'-1.65rem',
      '--moving-tilt':(x+y)%2?'12deg':'-12deg',

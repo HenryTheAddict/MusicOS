@@ -1,7 +1,6 @@
-import {useEffect,useLayoutEffect,useRef,useState,type CSSProperties} from 'react';
+import {useEffect,useLayoutEffect,useRef,useState} from 'react';
 import {AssetIcon} from './AssetIcon';
 import {clockPosition,currentPlaybackClock,subscribePlaybackClock} from './playbackFeed';
-import type {AlbumPalette} from './visualizer';
 import {prepareSvgMorph} from './svgMorph';
 
 const beatLead=.1;
@@ -28,7 +27,6 @@ export function downbeatGlyph(beat:number|null,index:number){
 }
 export function gridSize(width:number,height:number){return {columns:Math.max(1,Math.min(16,Math.floor(width/104))),rows:Math.max(1,Math.min(10,Math.floor(height/104)))};}
 const glyphs=['Song','hearted','play','Album','Sparklist','Lossless','Playlist'];
-const colors=['#fc78a9','#61d8d4','#ffc470','#9c9aff','#7bd8a0','#8dbbff','#ff916e'];
 type BeatPulseGridProps = {
   beatSync?: boolean;
   bpm?: number;
@@ -37,11 +35,10 @@ type BeatPulseGridProps = {
   playing: boolean;
   active: boolean;
   reduced: boolean;
-  palette?: AlbumPalette;
 };
 
 export default function BeatPulseGrid({
-  beatSync = true, bpm, offset, trackId, playing, active, reduced, palette,
+  beatSync = true, bpm, offset, trackId, playing, active, reduced,
 }: BeatPulseGridProps) {
  const host = useRef<HTMLDivElement>(null);
  const glyphPlayback = useRef<{trackId?:number;paused?:boolean;heldBar?:number}>({});
@@ -198,18 +195,15 @@ export default function BeatPulseGrid({
  const gridStyle={gridTemplateColumns:`repeat(${size.columns},1fr)`,gridTemplateRows:`repeat(${size.rows},1fr)`};
  return <div className="beat-pulse-scene" aria-hidden="true">
   <div ref={host} className="beat-pulse-grid" style={gridStyle}>
-   {Array.from({length:size.columns*size.rows},(_,index)=>{
-    const swatch=palette?.length?palette[index%palette.length]:undefined;
-    const accent=colors[index%colors.length];
-    const color=swatch?`color-mix(in srgb,rgb(${swatch.map(c=>Math.round(c*255)).join(' ')}) 64%,${accent})`:accent;
-    return <div className="beat-pulse-cell" key={index} style={{'--beat-color':color} as CSSProperties}>
+   {Array.from({length:size.columns*size.rows},(_,index)=>(
+    <div className="beat-pulse-cell" key={index}>
      {[0,1,2].map(slot=>{
       const name=glyphs[(index*2+slot)%glyphs.length];
       return <AssetIcon key={name} name={name} motion={false}/>;
      })}
      <i className="icon beat-pulse-morph" />
-    </div>;
-   })}
+    </div>
+   ))}
   </div>
  </div>;
 }
