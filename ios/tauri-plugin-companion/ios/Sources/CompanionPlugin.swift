@@ -1756,19 +1756,26 @@ extension Companion {
             // Partial playlists cannot introduce dangling or wrong song IDs.
             let mapped = ids.compactMap { remap[$0.int64Value] }
             guard mapped.count == ids.count else { continue }
-            if collections.contains(where: { entry in
+            // A copy that left songs out stays marked partial; otherwise every listed song mapped, so it is editable.
+            let complete = row["complete"] as? Bool != false
+            if let match = collections.firstIndex(where: { entry in
                 (entry["id"] as? String == incoming || entry["cloud_source"] as? String == "\(source)/\(incoming)") &&
                 entry["name"] as? String == name &&
                 (entry["track_ids"] as? [NSNumber])?.map(\.int64Value) == mapped
-            }) { continue }
+            }) {
+                // The same songs arriving in a complete copy make a stored partial playlist editable again.
+                if complete && collections[match]["complete"] as? Bool == false { collections[match]["complete"] = true }
+                continue
+            }
             let signature = try CloudLibrary.encoded(["source": source, "id": incoming, "name": name, "songs": mapped])
             let hash = SHA256.hash(data: signature).prefix(16).map { String(format: "%02x", $0) }.joined()
             row["id"] = "icloud/\(hash)"
             row["cloud_source"] = "\(source)/\(incoming)"
             row["track_ids"] = mapped
-            // A copy that left songs out stays marked partial; otherwise every listed song mapped, so it is editable.
-            row["complete"] = row["complete"] as? Bool != false
-            if !collections.contains(where: { $0["id"] as? String == row["id"] as? String }) {
+            row["complete"] = complete
+            if let existing = collections.firstIndex(where: { $0["id"] as? String == row["id"] as? String }) {
+                if complete && collections[existing]["complete"] as? Bool == false { collections[existing]["complete"] = true }
+            } else {
                 if row["artwork_path"] != nil { row["artwork_path"] = try adopt(row["artwork_path"]) }
                 collections.append(row)
             }
