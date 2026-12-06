@@ -265,6 +265,21 @@ pub fn unix_time(manifest: &Manifest) -> f64 {
     manifest.updated + REFERENCE_EPOCH
 }
 
+fn transferable(track: &musicos_desktop::models::Track) -> bool {
+    track.available
+        && Path::new(&track.path).is_file()
+        && crate::wifi::mime(Path::new(&track.path)).is_some()
+}
+
+/// Songs a transfer copies in their original lossless encoding.
+pub fn lossless_songs(library: &crate::library::Library) -> usize {
+    library
+        .tracks
+        .iter()
+        .filter(|t| transferable(t) && t.audio_quality.as_ref().is_some_and(|q| q.lossless))
+        .count()
+}
+
 pub struct Upload<'a> {
     pub library: &'a crate::library::Library,
     pub collections: &'a [crate::collections::Collection],
@@ -308,11 +323,7 @@ pub fn upload(
         .library
         .tracks
         .iter()
-        .filter(|t| {
-            t.available
-                && Path::new(&t.path).is_file()
-                && crate::wifi::mime(Path::new(&t.path)).is_some()
-        })
+        .filter(|t| transferable(t))
         .collect();
     let mut rows = vec![];
     for (done, track) in tracks.iter().enumerate() {
@@ -904,6 +915,11 @@ mod tests {
                 duration: 180,
                 favorited: true,
                 cover_art_path: Some(cover),
+                audio_quality: Some(musicos_desktop::models::AudioQuality {
+                    format: "FLAC".into(),
+                    lossless: true,
+                    ..Default::default()
+                }),
                 available: true,
                 ..Default::default()
             }],
@@ -958,6 +974,7 @@ mod tests {
         assert_eq!(catalogue["collections"][0]["track_ids"], json!([7]));
         assert_eq!(catalogue["collections"][0]["complete"], json!(false));
         assert_eq!(index(&folder).unwrap().len(), 1);
+        assert_eq!(lossless_songs(&library), 1);
 
         let known = HashSet::new();
         let destination = temp.join("media/iCloud");
@@ -973,7 +990,12 @@ mod tests {
         .unwrap();
         assert_eq!(incoming.tracks.len(), 1);
         let path = incoming.tracks[0].path.clone().unwrap();
-        assert_eq!(fs::read(path).unwrap(), b"fLaC fixture audio");
+        assert_eq!(path.extension().unwrap(), "flac");
+        assert_eq!(
+            fs::read(path).unwrap(),
+            b"fLaC fixture audio",
+            "transfers are bit-for-bit"
+        );
         assert_eq!(
             incoming.collections,
             vec![IncomingCollection {

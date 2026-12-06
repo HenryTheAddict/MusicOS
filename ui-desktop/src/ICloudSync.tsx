@@ -41,7 +41,7 @@ export default function ICloudSync() {
   const copy = status?.copies.find(c => c.device === review);
   const others = status?.copies.filter(c => !c.current) ?? [];
   const phase = !status ? 'Checking iCloud Drive…'
-    : status.phase === 'saving' ? `Saving to iCloud Drive…${status.total ? ` ${status.completed} of ${status.total} songs` : ''}`
+    : status.phase === 'saving' ? `Transferring to iCloud Drive…${status.total ? ` ${status.completed} of ${status.total} songs` : ''}`
     : status.phase === 'checking' ? 'Looking for library copies…'
     : status.phase === 'merging' ? `Merging…${status.total ? ` ${status.completed} of ${status.total} songs` : ''}`
     : !status.connected ? 'Not connected'
@@ -58,10 +58,11 @@ export default function ICloudSync() {
     </div> : <>
       <div className="icloud-actions">
         {busy ? <button onClick={() => void send({action: 'cancel'})}>Stop</button> : <>
-          <button onClick={() => void send({action: 'save'})}>Save library now</button>
+          <button onClick={() => void send({action: 'save'})}>Transfer library to iCloud</button>
           <button onClick={() => void send({action: 'find'})}>Find library copies</button>
         </>}
       </div>
+      <p className="integration-privacy icloud-lossless">Lossless: original files are copied bit-for-bit and checked, never re-encoded.</p>
       {others.length > 0 && <ul className="icloud-copies" aria-label="Library copies">
         {others.map(c => <li key={c.device}><div><strong>{c.name}</strong><span>{c.songs} songs · {when(c.updated)}</span></div>
           <button disabled={busy} onClick={() => setReview(c.device)}>Review</button></li>)}
@@ -72,7 +73,7 @@ export default function ICloudSync() {
         <button className="text-link" onClick={() => setReview(null)}>Cancel</button>
       </div>}
       <details className="integration-setup"><summary><Icon name="Back"/>Manage iCloud Drive</summary><div className="integration-setup-body">
-        <p className="integration-privacy">Songs, cover art, favorites and playlists are copied into “musicOS Library” in this folder. Accounts, keys and playback history stay on this computer. On iPhone, choose the same folder in musicOS iCloud settings.</p>
+        <p className="integration-privacy">Songs (in their original quality), cover art, favorites and playlists are copied into “musicOS Library” in this folder. Accounts, keys and playback history stay on this computer. On iPhone, choose the same folder in musicOS iCloud settings.</p>
         <button className="text-link" disabled={busy || !native} onClick={() => void choose()}>Choose another folder…</button>
         <button disabled={busy} onClick={() => { setReview(null); void send({action: 'disconnect'}); }}>Disconnect folder</button>
       </div></details>

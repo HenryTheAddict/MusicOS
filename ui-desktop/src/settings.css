@@ -430,3 +430,4 @@
 .settings .icloud-sync .icloud-copies span{color:var(--muted-ink,var(--ink));opacity:.72;font-size:.8125rem;}
 .settings .icloud-sync .icloud-review{margin:.75rem 0 0 2.375rem;display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;}
 .settings .icloud-sync .icloud-review p{flex-basis:100%;margin:0;}
+.settings .icloud-sync .icloud-lossless{margin:.5rem 0 0 2.375rem;}

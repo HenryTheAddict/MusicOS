@@ -17,6 +17,7 @@ it('connects to the detected iCloud Drive and merges a reviewed iPhone copy',asy
  fireEvent.click(await screen.findByRole('button',{name:'Use iCloud Drive'}));
  await waitFor(()=>expect(mocks.call).toHaveBeenCalledWith('icloud_sync',{request:{action:'connect'}}));
  const copies=await screen.findByRole('list',{name:'Library copies'});
+ expect(screen.getByRole('button',{name:'Transfer library to iCloud'})).toBeInTheDocument();expect(screen.getByText(/Lossless: original files are copied bit-for-bit/)).toBeInTheDocument();
  expect(copies.textContent).toContain('Henry’s iPhone');expect(copies.textContent).not.toContain('This Mac');
  fireEvent.click(screen.getByRole('button',{name:'Review'}));
  fireEvent.click(screen.getByRole('button',{name:'Merge into this library'}));
@@ -29,6 +30,7 @@ it('chooses another folder and shows transfer progress with a stop control',asyn
  fireEvent.click(await screen.findByRole('button',{name:'Choose iCloud Drive folder…'}));
  await waitFor(()=>expect(mocks.call).toHaveBeenCalledWith('icloud_sync',{request:{action:'connect',folder:'/Volumes/Cloud/Music'}}));
  expect(await screen.findByText(/3 of 10 songs/)).toBeInTheDocument();
+ expect(screen.getByText(/Transferring to iCloud Drive/)).toBeInTheDocument();
  fireEvent.click(screen.getByRole('button',{name:'Stop'}));
  await waitFor(()=>expect(mocks.call).toHaveBeenCalledWith('icloud_sync',{request:{action:'cancel'}}));
 });

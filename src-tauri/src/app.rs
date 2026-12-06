@@ -1712,7 +1712,12 @@ fn icloud_job(app: &tauri::AppHandle, service: &crate::icloud::Service, job: cra
             let _ = hashes.save(&cache);
             let manifest = result?;
             service.saved(&manifest);
-            Ok(format!("Saved {} songs to iCloud Drive.", manifest.songs))
+            let lossless = crate::icloud::lossless_songs(&library);
+            Ok(format!(
+                "Transferred {} songs to iCloud Drive in their original quality{}.",
+                manifest.songs,
+                if lossless > 0 { format!(", {lossless} lossless") } else { String::new() }
+            ))
         }
         Job::Merge { device, updated } => {
             anyhow::ensure!(!device.eq_ignore_ascii_case(&service.device()), "This copy came from this computer.");
