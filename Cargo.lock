@@ -5382,18 +5382,20 @@ dependencies = [
 
 [[package]]
 name = "musicos-desktop"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "anyhow",
  "async-channel 2.5.0",
  "cc",
  "directories",
  "gpui",
+ "hound",
  "image 0.24.9",
  "lofty",
  "log",
  "musicos-init",
  "notify",
+ "ort",
  "reqwest 0.12.28",
  "rodio",
  "rtrb",
@@ -5411,7 +5413,7 @@ dependencies = [
 
 [[package]]
 name = "musicos-init"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "alsa",
  "anyhow",
@@ -5442,7 +5444,7 @@ dependencies = [
 
 [[package]]
 name = "musicos-ios"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "hound",
  "image 0.24.9",
@@ -5455,7 +5457,7 @@ dependencies = [
 
 [[package]]
 name = "musicos-tauri"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -5508,7 +5510,7 @@ dependencies = [
 
 [[package]]
 name = "musicos-visualizer"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -9387,7 +9389,7 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-companion"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "serde_json",
  "tauri",

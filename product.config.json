@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "name": "musicOS",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "repositoryUrl": "https://github.com/HenryTheAddict/MusicOS",
   "defaults": {
     "libraryLabel": "Your library",

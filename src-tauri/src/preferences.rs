@@ -36,6 +36,7 @@ pub struct Preferences {
     pub artwork_parallax:bool,
     pub artwork_depth:bool,
     pub artwork_depth_model:crate::depth::Variant,
+    pub stem_model: musicos_desktop::local::ai_stems::Variant,
     pub show_song_durations: bool,
     pub show_now_playing_time: bool,
     pub skip_silence: bool,
@@ -67,6 +68,7 @@ impl Default for Preferences {
             artwork_parallax:true,
             artwork_depth:false,
             artwork_depth_model:Default::default(),
+            stem_model:Default::default(),
             show_song_durations: true,
             show_now_playing_time: true,
             skip_silence: false,
@@ -138,6 +140,13 @@ pub fn load_from(path: &Path, legacy: Option<&Path>) -> Preferences {
             if let Some(v)=v.get("visualizer"){if let Ok(value)=serde_json::from_value(v.clone()){p.visualizer=value;}}
             if let Some(v)=v.get("controller"){if let Ok(value)=serde_json::from_value(v.clone()){p.controller=value;}}
             if let Some(v)=v.get("trackpad_feedback"){if let Ok(value)=serde_json::from_value(v.clone()){p.trackpad_feedback=value;}}
+            if let Some(value) = v.get("stem_model") {
+                if let Ok(variant) = serde_json::from_value(value.clone()) {
+                    p.stem_model = variant;
+                }
+            } else if path.parent().is_some_and(crate::stem_models::legacy_htdemucs_installed) {
+                p.stem_model = musicos_desktop::local::ai_stems::Variant::Htdemucs;
+            }
             p.onboarding_version=v.get("onboarding_version").and_then(|n|n.as_u64()).unwrap_or(crate::product::config().onboarding.version as u64).min(crate::product::config().onboarding.version as u64) as u32;
             if let Some(s)=v["mini_player_density"].as_str(){p.mini_player_density=s.into();}
             if let Some(s)=v["mini_player_view"].as_str(){p.mini_player_view=s.into();}
@@ -299,6 +308,37 @@ mod tests {
         assert_eq!(loaded.display_name, "Ada");
         assert_eq!(loaded.interface_percent, 100);
         assert!(loaded.coverflow_colors);
+    }
+    #[test]
+    fn stem_model_selection_survives_reload() {
+        use musicos_desktop::local::ai_stems::Variant;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("prefs.json");
+        let mut prefs = load_from(&path, None);
+        assert_eq!(prefs.stem_model, Variant::MelBandRoformer);
+        prefs.stem_model = Variant::Htdemucs6s;
+        atomic_write_json(&path, &prefs).unwrap();
+        assert_eq!(load_from(&path, None).stem_model, Variant::Htdemucs6s);
+        std::fs::write(&path, r#"{"stem_model":"kim_vocal2"}"#).unwrap();
+        assert_eq!(load_from(&path, None).stem_model, Variant::MelBandRoformer);
+    }
+    #[test]
+    fn missing_stem_model_preserves_a_legacy_htdemucs_installation() {
+        use musicos_desktop::local::ai_stems::Variant;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("interface-v1.json");
+        std::fs::write(&path, "{}").unwrap();
+        assert_eq!(load_from(&path, None).stem_model, Variant::MelBandRoformer);
+
+        let models = dir.path().join("stems-v1");
+        std::fs::create_dir(&models).unwrap();
+        let model = std::fs::File::create(models.join("htdemucs.onnx")).unwrap();
+        assert_eq!(load_from(&path, None).stem_model, Variant::MelBandRoformer);
+
+        model.set_len(Variant::Htdemucs.artifact().bytes).unwrap();
+        assert_eq!(load_from(&path, None).stem_model, Variant::Htdemucs);
+        std::fs::write(&path, r#"{"stem_model":"mel_band_roformer"}"#).unwrap();
+        assert_eq!(load_from(&path, None).stem_model, Variant::MelBandRoformer);
     }
     #[test]
     fn time_and_beta_preferences_default_safely_and_persist() {

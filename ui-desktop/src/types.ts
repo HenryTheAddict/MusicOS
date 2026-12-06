@@ -91,6 +91,7 @@ export interface Preferences {
   artwork_parallax?:boolean;
   artwork_depth?:boolean;
   artwork_depth_model?:DepthVariant;
+  stem_model?:StemModelVariant;
   show_song_durations?:boolean;
   skip_silence?: boolean;
   show_now_playing_time?:boolean;
@@ -111,6 +112,7 @@ export interface Playback {
   audition?: {track_id:number;position:number;duration:number;preparing:boolean}|null;
   listening?:Listening;
   listening_applied?:boolean;applied_reverb?:number;applied_reverb_depth?:number;reverb_processed_frames?:number;applied_listening_revision?:number;requested_listening_revision?:number;transition_outcome?:{request_id:number;outgoing_entry:number;incoming_entry:number;status:string;reason:string}|null;failed_entries?:number[];
+  ai_stems_active?:boolean;
   audio_levels?:number[];
   dj_transition?:{plan_id?:number;outgoing_entry:number;incoming_entry:number;status?:"preparing"|"scheduled"|"active";active:boolean;outgoing_cue:number;incoming_cue:number;seconds:number;source_seconds?:number;tempo:number}|null;
   queue_entry_ids?:number[];
@@ -289,6 +291,8 @@ export type MetadataStatus = {cached:number;checking:number;unavailable:number;r
 
 export type DepthVariant='f32'|'f16';
 export type DepthStatus={supported:boolean;ready:boolean;running:boolean;downloaded:number;total:number;error:string|null;revision:string;variant:DepthVariant};
+export type StemModelVariant='mel_band_roformer'|'htdemucs'|'htdemucs6s';
+export type StemModelStatus={supported:boolean;ready:boolean;running:boolean;downloaded:number;total:number;error:string|null};
 
 export type DepthArtwork={photo:string;map:string;full_map?:string;identity?:string;fresh?:boolean};
 

@@ -1,13 +1,13 @@
 //! One desktop output, two streaming decoder workers, and a sample-clocked mixer.
 use super::dj_audio::{self, Command, Frame, Schedule, Tail, RATE};
-use super::{decoded_audio, resample::ResampledFrames};
+use super::{ai_stems::Render, decoded_audio, resample::ResampledFrames, stems::Stems};
 use anyhow::{Context, Result};
 use musicos_init::{audio::LoopMode, database::Track};
 use rodio::Source;
 use std::{
     sync::{
         atomic::{AtomicU64, Ordering},
-        mpsc, Arc, Mutex,
+        mpsc, Arc, Mutex, Weak,
     },
     thread,
     time::Duration,
@@ -45,6 +45,7 @@ struct Load {
     transpose: f32,
     generation: u64,
     skip_silence: bool,
+    stem_render: Option<(Arc<Render>, Stems)>,
 }
 struct Deck {
     load: mpsc::Sender<Load>,
@@ -54,6 +55,7 @@ struct Deck {
     skip_silence: bool,
     decode_progress: Arc<AtomicU64>,
     source_origin: Arc<Mutex<(u64, f32)>>,
+    stem_render: Option<(Weak<Render>, Stems)>,
 }
 
 const SILENCE_PEAK: f32 = 0.001;
@@ -126,6 +128,7 @@ pub struct DesktopPlayer {
     control: dj_audio::Control,
     decks: Vec<Deck>,
     decoder_active: Arc<std::sync::atomic::AtomicBool>,
+    stem_render: Option<Arc<Render>>,
     errors: Arc<Mutex<Option<String>>>,
     queue: Vec<Entry>,
     current: Option<usize>,
@@ -191,15 +194,16 @@ impl DesktopPlayer {
                     while let Ok(load) = rx.recv() {
                         if token.load(Ordering::Acquire)!=load.generation {continue;}
                         let result = (|| -> Result<()> {
-                            let mut decoder =
-                                decoded_audio::open(std::path::Path::new(&load.path))?;
+                            let render_path = load.stem_render.as_ref().and_then(|(render, mode)| render.path(*mode));
+                            let path = render_path.as_deref().unwrap_or_else(|| std::path::Path::new(&load.path));
+                            let mut decoder = decoded_audio::open(path)?;
                             let mut skip = 0;
                             if load.start > 0.
                                 && decoder
                                     .try_seek(Duration::from_secs_f32(load.start))
                                     .is_err()
                             {
-                                decoder=decoded_audio::open(std::path::Path::new(&load.path))?;
+                                decoder=decoded_audio::open(path)?;
                                 skip = (load.start * RATE as f32) as usize;
                             }
                             let mut source = deck_frames(decoder).skip(skip);
@@ -337,6 +341,7 @@ impl DesktopPlayer {
                 skip_silence: false,
                 decode_progress,
                 source_origin,
+                stem_render: None,
             });
         }
         let output = super::audio_output::AudioOutput::new(mixer);
@@ -346,6 +351,7 @@ impl DesktopPlayer {
             control,
             decks,
             decoder_active,
+            stem_render: None,
             errors,
             queue: vec![],
             current: None,
@@ -440,18 +446,37 @@ impl DesktopPlayer {
     }
     fn load(&mut self, deck: usize, track: Track, start: f32, tempo: f32, key: u64)->Result<()> {
         anyhow::ensure!(self.control.commands.slots()>=2,"Audio controls are busy; retry preparation");
+        let stem_render = self.render_for(&track, key).map(|(render, mode)| (render.clone(), mode));
         self.account();
         let generation=self.decks[deck].generation.fetch_add(1,Ordering::AcqRel)+1;
-        self.control.commands.push(Command::Reset{deck,generation,source_frame:start as f64*RATE as f64}).map_err(|_|anyhow::anyhow!("Audio reset could not be delivered"))?;
+        self.control.commands.push(Command::Reset{deck,generation,source_frame:start as f64*RATE as f64, separated:stem_render.is_some()}).map_err(|_|anyhow::anyhow!("Audio reset could not be delivered"))?;
         self.loaded[deck]=Some(key);
         self.control.clock.ready[deck].store(false,Ordering::Release);
         *self.decks[deck].parameters.lock().unwrap_or_else(|e|e.into_inner())=(tempo*self.listening.speed,self.listening.transpose(),self.rate_revision);
         self.output.service_parked();
         let skip_silence = key != 0 && self.should_skip_silence();
-        self.decks[deck].load.send(Load{entry_key:key,path:track.path,start,transpose:self.listening.transpose(),generation,skip_silence}).context("Audio decoder stopped")?;
+        let loaded_render = stem_render.as_ref().map(|(render, mode)| (Arc::downgrade(render), *mode));
+        self.decks[deck].load.send(Load{entry_key:key,path:track.path,start,transpose:self.listening.transpose(),generation,skip_silence,stem_render}).context("Audio decoder stopped")?;
         self.decks[deck].skip_silence = skip_silence;
+        self.decks[deck].stem_render = loaded_render;
         if let Some(worker)=&self.decks[deck].worker { worker.thread().unpark(); }
         Ok(())
+    }
+    pub fn set_stem_render(&mut self, render: Option<Arc<Render>>) {
+        self.stem_render = render;
+    }
+    pub fn ai_stems_active(&self) -> bool {
+        let (index, deck) = self.presentation();
+        index.is_some() && self.audition.is_none() && self.decks[deck].stem_render.is_some()
+            && self.control.clock.generations[deck].load(Ordering::Acquire) == self.decks[deck].generation.load(Ordering::Acquire)
+    }
+    fn render_for(&self, track: &Track, key: u64) -> Option<(&Arc<Render>, Stems)> {
+        let mode = self.listening.stems;
+        if key == 0 || mode == Stems::Mix {
+            return None;
+        }
+        self.stem_render.as_ref().filter(|render| render.matches(std::path::Path::new(&track.path)))
+            .map(|render| (render, mode))
     }
     fn outcome(&mut self,status:&str,reason:impl Into<String>){
         if let Some(plan)=&self.transition {let reason=reason.into();super::dj_diagnostics::record(status,Some(plan.outgoing),Some(plan.incoming),format!("request {}: {reason}",plan.request_id));self.transition_outcome=Some(TransitionOutcome{request_id:plan.request_id,outgoing_entry:plan.outgoing,incoming_entry:plan.incoming,status:status.into(),reason});}
@@ -706,7 +731,13 @@ impl DesktopPlayer {
         if let Some(index)=self.current {let generation=self.decks[self.active].generation.load(Ordering::Acquire);if generation>0&&self.control.clock.failed[self.active].load(Ordering::Acquire)==generation {self.failed_entries.insert(self.queue[index].key);if self.repeat==LoopMode::One{self.pause();}}}
         if let Some(index) = self.current {
             let deck = &self.decks[self.active];
-            if deck.skip_silence != self.should_skip_silence()
+            let entry = &self.queue[index];
+            let render_changed = match (deck.stem_render.as_ref(), self.render_for(&entry.track, entry.key)) {
+                (Some((old, old_mode)), Some((new, new_mode))) => old.as_ptr() != Arc::as_ptr(new) || *old_mode != new_mode,
+                (None, None) => false,
+                _ => true,
+            };
+            if (deck.skip_silence != self.should_skip_silence() || render_changed)
                 && !mixing
                 && self.control.commands.slots() >= 4
                 && self.control.clock.generations[self.active].load(Ordering::Acquire)

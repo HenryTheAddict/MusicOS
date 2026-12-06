@@ -1,6 +1,6 @@
-//! Experimental stem separation. A short-time Fourier transform estimates the
-//! centre-panned, phase-coherent part of a stereo mix (usually the lead vocal)
-//! and either keeps it (vocals) or removes it (instrumental) in real time.
+//! Fallback for tracks without an AI render. A short-time Fourier transform
+//! estimates the centre-panned, phase-coherent part of a stereo mix (usually the
+//! lead vocal) and keeps it (vocals) or removes it (instrumental) in real time.
 use rustfft::{num_complex::Complex32, Fft, FftPlanner};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -124,6 +124,17 @@ impl StemSeparator {
         self.mix = 0.;
         if self.target != Stems::Mix {
             self.enter();
+        }
+    }
+    pub fn reset_standby(&mut self) {
+        self.reset();
+        self.entering = None;
+    }
+    pub fn set_standby(&mut self, stems: Stems) {
+        let was_delayed = self.delayed;
+        self.set(stems);
+        if !was_delayed {
+            self.entering = None;
         }
     }
     fn enter(&mut self) {

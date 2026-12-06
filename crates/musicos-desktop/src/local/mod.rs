@@ -1,4 +1,5 @@
 mod audio_output;
+pub mod ai_stems;
 pub mod deck_playback;
 pub mod decoded_audio;
 pub mod dj_audio;

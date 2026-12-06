@@ -17,6 +17,7 @@ import DepthSetup, {DepthToggle} from "./DepthSetup";
 import ThemedSwitch from "./ThemedSwitch";
 import VolumeControl from "./VolumeControl";
 import SparkSetup from "./SparkSetup";
+import StemSetup from "./StemSetup";
 import BetaIntegrations from "./BetaIntegrations";
 import SoftwareUpdates from "./SoftwareUpdates";
 import { Suspense, useEffect, useRef, useState, type ReactNode, type KeyboardEvent, type CSSProperties } from "react";
@@ -27,7 +28,7 @@ type Tab=typeof tabs[number];
 const categoryInfo:Record<Tab,{icon:string;description:string}>={
  Appearance:{icon:'Album',description:'Colors, artwork motion, and a comfortable fit for your screen.'},
  Audio:{icon:'Lossless',description:'Playback, analysis, and Sparklist setup.'},
- Models:{icon:'Models',description:'Manage on-device models for artwork depth and Sparklist.'},
+ Models:{icon:'Models',description:'Manage on-device models for artwork depth, Sparklist, and stem separation.'},
  Library:{icon:'Storage',description:'Manage your music folders, metadata, and artwork.'},
  Integrations:{icon:'sync',description:'Share your music or save a listening history. You choose what connects.'},
  General:{icon:'Artist',description:'Your name and information about musicOS.'}
@@ -79,6 +80,7 @@ export default function Settings({onSetup,onModelsFocused,preferences,onChange,e
       <KeepView active={tab==="Models"}><div className="bento model-bento">
         <DepthSetup selected={preferences.artwork_depth_model??'f32'} onSelect={artwork_depth_model=>onChange({...preferences,artwork_depth_model})}/>
         <SparkSetup model enabled={!!preferences.sparklist_beta} onChange={sparklist_beta=>onChange({...preferences,sparklist_beta})}/>
+        <StemSetup selected={preferences.stem_model??'mel_band_roformer'} onSelect={stem_model=>onChange({...preferences,stem_model})}/>
       </div></KeepView>
       <KeepView active={tab==="Library"}><><div className="library-settings-nav" role="group" aria-label="Library management"><button aria-pressed={libraryView==='sources'} onClick={()=>onLibraryView('sources')}>Music folders</button><button aria-pressed={libraryView==='review'} onClick={()=>onLibraryView('review')}>Metadata & artwork</button></div><Suspense fallback={<div className="settings-subpage-placeholder" role="status" aria-label="Loading library settings" aria-busy="true"/>}>{libraryContent}</Suspense>{libraryView==='sources'&&<div className="settings-group-row settings-collections-row"><span><strong>Collections</strong><small>Manage playlists, Sparklists, and Smart playlists in Library.</small></span><button onClick={onManageCollections}><Icon name="Playlist"/>Manage collections</button></div>}</></KeepView>
       <KeepView active={tab==="Integrations"}><BetaIntegrations cover={cover}/></KeepView>
