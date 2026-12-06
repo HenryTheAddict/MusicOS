@@ -24,8 +24,8 @@
 .icon-scene-pulse{
  position:absolute;inset:-10%;opacity:0;mix-blend-mode:screen;
  background:
-  radial-gradient(ellipse at 50% 50%,color-mix(in srgb,var(--visualizer-source) 58%,transparent),transparent 62%),
-  radial-gradient(ellipse at var(--icon-key-origin),color-mix(in srgb,var(--visualizer-source) 40%,transparent),transparent 55%);
+  radial-gradient(ellipse at 50% 50%,color-mix(in srgb,color-mix(in srgb,var(--visualizer-ink) 45%,var(--visualizer-source)) 72%,transparent),transparent 74%),
+  radial-gradient(ellipse at var(--icon-key-origin),color-mix(in srgb,var(--visualizer-ink) 50%,transparent),transparent 58%);
 }
 .beat-pulse-scene{
  --icon-key-origin:50% -8%;--icon-accent-origin:75% 92%;
@@ -56,7 +56,7 @@
   opacity:calc(.62 + .38 * var(--icon-drift-swell,0));
  }
  .icon-scene-pulse{
-  opacity:var(--icon-backdrop-pulse,0);
+  opacity:calc(.8 * var(--icon-backdrop-pulse,0));
   transform:scale(calc(.9 + .16 * var(--icon-backdrop-pulse,0)));
  }
  .icon-scene-drift::before{animation:icon-drift 29s ease-in-out infinite;}
