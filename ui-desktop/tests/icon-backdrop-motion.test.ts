@@ -20,6 +20,18 @@ describe('iconBackdropMotion',()=>{
   expect(pulse()).toBeLessThan(peak-.25);
  });
 
+ it('pulses on accents in a compressed signal that barely moves',()=>{
+  const {motion,pulse}=scene();
+  const level=(i:number)=>.55+.01*Math.sin(i*.7);
+  for(let i=0;i<400;i++)motion(level(i),0,16);
+  let calm=0;
+  for(let i=400;i<460;i++){motion(level(i),0,16);calm=Math.max(calm,pulse());}
+  let peak=0;
+  for(let i=460;i<466;i++){motion(level(i)+.05,0,16);peak=Math.max(peak,pulse());}
+  expect(calm).toBeLessThan(.25);
+  expect(peak).toBeGreaterThan(calm+.4);
+ });
+
  it('follows the beat and resets when playback stops',()=>{
   const {motion,pulse}=scene();
   for(let i=0;i<60;i++)motion(.5,0,16);
