@@ -3,6 +3,7 @@ import { listen } from '@tauri-apps/api/event';
 import BeatPulseGrid from './BeatPulseGrid';
 import MovingIcons from './MovingIcons';
 import ExpandedPlayer from './ExpandedPlayer';
+import { appearance, themePalette } from './appearance';
 import { call, native, errorText } from './bridge';
 import { beatOffsets } from './heartVisibility';
 import { defaultVisualizer, isWebVisualizer, movingIconsPreset, type AlbumPalette, type VisualizerSettings, type VisualizerStatus } from './visualizer';
@@ -90,8 +91,12 @@ export default function VisualizerPlayer({ preferences, onPreferences, ...props 
   const artwork = useVisualizerAlbumPalette(true, trackId, props.cover);
   const albumPalette = prefs.album_colors ? artwork.palette : undefined;
   const albumPalettePending = Boolean(prefs.album_colors && artwork.pending);
-  const webPalette = useRef(albumPalette);
-  if (!albumPalettePending) webPalette.current = albumPalette;
+  const webTone = useRef<string | undefined>(undefined);
+  if (!albumPalettePending) {
+    webTone.current = prefs.album_colors && artwork.artworkTheme
+      ? themePalette({ ...appearance(preferences), source: 'artwork' }, artwork.artworkTheme, props.theme?.colorScheme === 'dark')?.accent
+      : undefined;
+  }
 
   const chromeColor = useRef<string | undefined>(undefined);
   if (!artwork.pending) {
@@ -101,7 +106,10 @@ export default function VisualizerPlayer({ preferences, onPreferences, ...props 
       ? '#' + dominant.map(channel => Math.round(channel * 255).toString(16).padStart(2, '0')).join('')
       : undefined;
   }
-  const theme = { ...props.theme, '--visualizer-source': chromeColor.current ?? '#858996' } as CSSProperties;
+  const theme = {
+    ...props.theme,
+    '--visualizer-source': webPreset ? webTone.current : chromeColor.current,
+  } as CSSProperties;
 
   const beat = { trackId, bpm, offset, confidence: offset === undefined ? 0 : 0.5 };
   const queueEntry = player.queue_entry_ids?.[player.queue_index ?? -1];
@@ -250,11 +258,10 @@ export default function VisualizerPlayer({ preferences, onPreferences, ...props 
               playing={player.is_playing}
               active={props.open}
               reduced={reduced}
-              palette={webPalette.current}
             />
           )}
           {prefs.preset === movingIconsPreset && (
-            <MovingIcons beatSync={prefs.beat_sync} bpm={bpm} offset={offset} trackId={trackId} playing={player.is_playing} active={props.open} reduced={reduced} palette={webPalette.current} />
+            <MovingIcons beatSync={prefs.beat_sync} bpm={bpm} offset={offset} trackId={trackId} playing={player.is_playing} active={props.open} reduced={reduced} />
           )}
           {!webPreset && reduced && <VisualizerStill preset={preset} palette={albumPalette} />}
           {error ? (

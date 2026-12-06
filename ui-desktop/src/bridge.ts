@@ -17,6 +17,8 @@ import type {
   Review,
   SyncPlan,
   Task,
+  ICloudRequest,
+  ICloudStatus,
 } from "./types";
 export const native = isTauri();
 const localRequests = new Map<string, Promise<string | null>>();
@@ -128,6 +130,7 @@ type Commands = {
   mini_resize: {args:{width:number;height:number};result:void};
   window_pin: {args:{enabled:boolean};result:void};
   integration_status: { args: undefined; result: IntegrationStatus };
+  icloud_sync: { args: { request: ICloudRequest }; result: ICloudStatus };
   integration_action: { args: { request: IntegrationRequest }; result: {status: IntegrationStatus; auth_url: string | null} };
   inspect_import: { args: { paths: string[] }; result: boolean };
   library_artwork: { args: { trackId: number; perTrack?:boolean }; result: string | null };

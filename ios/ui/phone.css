@@ -308,4 +308,5 @@
 .phone-cloud-body ul { margin:0; padding:0; list-style:none; }
 .phone-cloud-body li { display:flex; align-items:center; justify-content:space-between; gap:.625rem; padding:6px 0; border-top:1px solid var(--control-border); }
 .phone-cloud-body li span { min-width:0; overflow-wrap:anywhere; }
+.phone-cloud-stream { display:grid; gap:.375rem; justify-items:start; }
 .phone-cloud-review { display:grid; gap:.5rem; padding:.625rem; background:var(--surface); border-radius:.75rem; }

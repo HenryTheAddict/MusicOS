@@ -1,0 +1,36 @@
+import {cleanup,fireEvent,render,screen,waitFor} from '@testing-library/react';
+import {afterEach,expect,it,vi} from 'vitest';
+import type {ICloudStatus} from '../src/types';
+const mocks=vi.hoisted(()=>({call:vi.fn(),open:vi.fn()}));
+vi.mock('../src/ViewScope',()=>({useViewActive:()=>true}));
+vi.mock('../src/components',()=>({Icon:()=>null}));
+vi.mock('../src/bridge',()=>({call:mocks.call,native:true,errorText:String,subscribe:()=>Promise.resolve(()=>{})}));
+vi.mock('@tauri-apps/plugin-dialog',()=>({open:mocks.open}));
+import ICloudSync from '../src/ICloudSync';
+const idle:ICloudStatus={phase:'idle',automatic:false,connected:false,detected:true,folder:null,last_saved:null,copies:[],completed:0,total:0,message:null};
+const phone={device:'3F2504E0-4F89-41D3-9A0C-0305E82C3301',name:'Henry’s iPhone',songs:42,updated:1_790_000_000,current:false};
+const connected:ICloudStatus={...idle,connected:true,folder:'iCloud Drive',copies:[phone,{...phone,device:'A',name:'This Mac',current:true}]};
+afterEach(()=>{cleanup();mocks.call.mockReset();mocks.open.mockReset();});
+it('connects to the detected iCloud Drive and merges a reviewed iPhone copy',async()=>{
+ mocks.call.mockImplementation((_:string,args:{request:{action:string}})=>Promise.resolve(args.request.action==='status'?idle:connected));
+ render(<ICloudSync/>);
+ fireEvent.click(await screen.findByRole('button',{name:'Use iCloud Drive'}));
+ await waitFor(()=>expect(mocks.call).toHaveBeenCalledWith('icloud_sync',{request:{action:'connect'}}));
+ const copies=await screen.findByRole('list',{name:'Library copies'});
+ expect(screen.getByRole('button',{name:'Transfer library to iCloud'})).toBeInTheDocument();expect(screen.getByText(/Lossless: original files are copied bit-for-bit/)).toBeInTheDocument();
+ expect(copies.textContent).toContain('Henry’s iPhone');expect(copies.textContent).not.toContain('This Mac');
+ fireEvent.click(screen.getByRole('button',{name:'Review'}));
+ fireEvent.click(screen.getByRole('button',{name:'Merge into this library'}));
+ await waitFor(()=>expect(mocks.call).toHaveBeenCalledWith('icloud_sync',{request:{action:'merge',device:phone.device,updated:phone.updated}}));
+});
+it('chooses another folder and shows transfer progress with a stop control',async()=>{
+ mocks.open.mockResolvedValue('/Volumes/Cloud/Music');
+ mocks.call.mockImplementation((_:string,args:{request:{action:string}})=>Promise.resolve(args.request.action==='status'?{...idle,detected:false}:{...connected,phase:'saving',completed:3,total:10}));
+ render(<ICloudSync/>);
+ fireEvent.click(await screen.findByRole('button',{name:'Choose iCloud Drive folder…'}));
+ await waitFor(()=>expect(mocks.call).toHaveBeenCalledWith('icloud_sync',{request:{action:'connect',folder:'/Volumes/Cloud/Music'}}));
+ expect(await screen.findByText(/3 of 10 songs/)).toBeInTheDocument();
+ expect(screen.getByText(/Transferring to iCloud Drive/)).toBeInTheDocument();
+ fireEvent.click(screen.getByRole('button',{name:'Stop'}));
+ await waitFor(()=>expect(mocks.call).toHaveBeenCalledWith('icloud_sync',{request:{action:'cancel'}}));
+});

@@ -168,16 +168,42 @@ enum CloudLibrary {
             return fingerprint.hash
         }
 
-        let rows = try (state["tracks"] as? [[String: Any]] ?? []).map { track in
+        // A song streamed from this folder is published by reference: its blob is already here.
+        // Songs streamed from a different folder are left out instead of failing the whole save.
+        func streamedAudio(_ track: [String: Any]) -> String? {
+            guard let hash = track["cloud_audio"] as? String,
+                  let bytes = (track["size"] as? NSNumber)?.int64Value else { return nil }
+            let descriptor = Asset(kind: "audio", hash: hash, bytes: bytes)
+            let blob = blobs.appendingPathComponent(descriptor.name)
+            guard descriptor.valid, manager.fileExists(atPath: blob.path) || manager.isUbiquitousItem(at: blob) else { return nil }
+            published[descriptor.name] = descriptor
+            return hash
+        }
+
+        let rows = try (state["tracks"] as? [[String: Any]] ?? []).compactMap { track -> [String: Any]? in
             var row = only(track, stableKeys)
-            guard let audio = try asset(track["path"], "audio", knownHash: track["sha256"] as? String) else { throw Failure("A downloaded song is missing.") }
+            let audio: String
+            if track["path"] == nil, track["cloud_audio"] is String {
+                guard let streamed = streamedAudio(track) else { return nil }
+                audio = streamed
+            } else {
+                guard let local = try asset(track["path"], "audio", knownHash: track["sha256"] as? String) else { throw Failure("A downloaded song is missing.") }
+                audio = local
+            }
             row["sha256"] = audio
             row["artwork_sha256"] = try asset(track["artwork_path"], "artwork")
             row["lyrics_sha256"] = try asset(track["lyrics_path"], "lyrics")
             return row
         }
+        // Playlists only list songs this copy contains, so a partial save still imports them, marked partial.
+        let saved = Set(rows.compactMap { ($0["id"] as? NSNumber)?.int64Value })
         let collections = try (state["collections"] as? [[String: Any]] ?? []).map { collection in
             var row = only(collection, collectionKeys)
+            if let ids = row["track_ids"] as? [NSNumber] {
+                let included = ids.filter { saved.contains($0.int64Value) }
+                row["track_ids"] = included
+                if included.count != ids.count { row["complete"] = false }
+            }
             row["artwork_sha256"] = try asset(collection["artwork_path"], "artwork")
             return row
         }
@@ -198,7 +224,9 @@ enum CloudLibrary {
         return manifest
     }
 
-    static func download(_ folder: URL, local: URL, device: UUID, updated: Date) throws -> Data {
+    /// `stream` keeps audio in iCloud Drive and copies only cover art and lyrics to the phone.
+    /// With `staging`, files not already on the phone are copied there until the merge adopts them.
+    static func download(_ folder: URL, local: URL, device: UUID, updated: Date, stream: Bool = false, staging: URL? = nil) throws -> Data {
         let manifest = try readManifest(folder.appendingPathComponent(device.uuidString).appendingPathExtension("json"), device: device)
         guard abs(manifest.updated.timeIntervalSince1970 - updated.timeIntervalSince1970) < 0.001 else { throw Failure("The library copy changed. Refresh the list before importing.") }
         let state = try decoded(manifest.catalogue)
@@ -212,8 +240,9 @@ enum CloudLibrary {
             }
             if let cached = resolved[descriptor.name] { return cached }
             try Task.checkCancellation()
-            let destination = local.appendingPathComponent(kind, isDirectory: true).appendingPathComponent(value)
+            var destination = local.appendingPathComponent(kind, isDirectory: true).appendingPathComponent(value)
             if (try? fingerprint(destination, kind: kind)) != descriptor {
+                if let staging { destination = staging.appendingPathComponent(kind, isDirectory: true).appendingPathComponent(value) }
                 let source = blobs.appendingPathComponent(descriptor.name)
                 if manager.isUbiquitousItem(at: source) { try? manager.startDownloadingUbiquitousItem(at: source) }
                 try coordinate(source, writing: false) { try copyVerified($0, destination, expected: descriptor, staging: local) }
@@ -229,11 +258,11 @@ enum CloudLibrary {
             var row = only(track, stableKeys)
             guard let id = (row["id"] as? NSNumber)?.int64Value, id > 0, id <= 9_007_199_254_740_991,
                   ids.insert(id).inserted, row["title"] is String, row["artist"] is String, row["album"] is String,
-                  let hash = track["sha256"] as? String, let descriptor = assets["audio-\(hash)"],
-                  let path = try fetch(hash, kind: "audio") else {
+                  let hash = track["sha256"] as? String, let descriptor = assets["audio-\(hash)"] else {
                 throw Failure("A song in the iCloud library is invalid.")
             }
-            row["path"] = path
+            if stream { row["cloud_audio"] = hash }
+            else if let path = try fetch(hash, kind: "audio") { row["path"] = path }
             row["sha256"] = hash
             row["size"] = descriptor.bytes
             row["artwork_path"] = try fetch(track["artwork_sha256"], kind: "artwork")
@@ -250,6 +279,48 @@ enum CloudLibrary {
             portraits[artist] = try fetch(hash, kind: "artwork")
         }
         return try encoded(["tracks": rows, "collections": collections, "portraits": portraits])
+    }
+
+    static let streamLimit: Int64 = 2 * 1024 * 1024 * 1024
+
+    static var streamCache: URL {
+        manager.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("musicOS Streams", isDirectory: true)
+    }
+
+    /// Fetches one song for playback into the purgeable stream cache, verified against its hash.
+    /// Least recently played songs leave the cache once it passes `limit`.
+    static func streamed(from folder: URL, asset: Asset, cache: URL, limit: Int64 = streamLimit) throws -> URL {
+        guard asset.valid, asset.kind == "audio" else { throw Failure("This iCloud song is invalid.") }
+        try manager.createDirectory(at: cache, withIntermediateDirectories: true)
+        let target = cache.appendingPathComponent(asset.name)
+        if let size = try? target.resourceValues(forKeys: [.fileSizeKey]).fileSize, Int64(size) == asset.bytes {
+            try? manager.setAttributes([.modificationDate: Date()], ofItemAtPath: target.path)
+            return target
+        }
+        let source = folder.appendingPathComponent("Files", isDirectory: true).appendingPathComponent(asset.name)
+        if manager.isUbiquitousItem(at: source) { try? manager.startDownloadingUbiquitousItem(at: source) }
+        try coordinate(source, writing: false) { try copyVerified($0, target, expected: asset, staging: cache) }
+        trim(cache, limit: limit, keeping: [target.lastPathComponent])
+        return target
+    }
+
+    static func trim(_ cache: URL, limit: Int64, keeping: Set<String> = []) {
+        let keys: [URLResourceKey] = [.fileSizeKey, .contentModificationDateKey]
+        guard let files = try? manager.contentsOfDirectory(at: cache, includingPropertiesForKeys: keys, options: .skipsHiddenFiles) else { return }
+        let entries = files.compactMap { url -> (URL, Int64, Date)? in
+            guard let values = try? url.resourceValues(forKeys: Set(keys)), let size = values.fileSize else { return nil }
+            return (url, Int64(size), values.contentModificationDate ?? .distantPast)
+        }.sorted { $0.2 < $1.2 }
+        var total = entries.reduce(Int64(0)) { $0 + $1.1 }
+        for (url, size, _) in entries where total > limit && !keeping.contains(url.lastPathComponent) {
+            try? manager.removeItem(at: url)
+            total -= size
+        }
+    }
+
+    static func cacheBytes(_ cache: URL) -> Int64 {
+        let files = (try? manager.contentsOfDirectory(at: cache, includingPropertiesForKeys: [.fileSizeKey], options: .skipsHiddenFiles)) ?? []
+        return files.reduce(Int64(0)) { $0 + Int64((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
     }
 
     private static func copyVerified(_ source: URL, _ target: URL, expected: Asset, staging: URL) throws {

@@ -250,7 +250,7 @@ fn file(path: &FsPath, mime: String) -> Result<File> {
         mime,
     })
 }
-fn mime(path: &FsPath) -> Option<&'static str> {
+pub(crate) fn mime(path: &FsPath) -> Option<&'static str> {
     match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
         "flac" => Some("audio/flac"),
         "mp3" => Some("audio/mpeg"),
@@ -539,6 +539,10 @@ impl Service {
     }
     pub fn prepare_guard(&self)->std::sync::MutexGuard<'_,()> {lock(&self.cache_operation)}
     pub fn cache_folder(&self)->PathBuf {self.folder.clone()}
+    /// The stable library identity iPhones pair with, shared by iCloud library copies.
+    pub fn server_id(&self) -> Option<String> {
+        Identity::load(&self.folder).ok().map(|identity| identity.id)
+    }
     pub fn status(&self) -> Value {
         if let Some(hub) = lock(&self.hub).as_ref() {
             return hub.status();

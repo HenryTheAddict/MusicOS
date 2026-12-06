@@ -1,6 +1,113 @@
 import {test,expect} from '@playwright/test';
 import {settleAnimations} from './support/ui';
 
+for(const [preset,sceneClass] of [['beatPulse','beat-pulse-scene'],['movingIcons','moving-icons-scene']]){
+ test(`${preset} keeps the textured backdrop visible without motion and honors Album colors`,async({page})=>{
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await page.goto(`/visualizer-proof.html?lyrics=timed&${preset}=1`);
+  await page.getByRole('button',{name:'Open visualizer'}).click();
+  await page.mouse.move(400,100);
+  const scene=page.locator(`.${sceneClass}`);
+  const player=page.getByRole('dialog',{name:'Music player'});
+  const glyph=scene.locator('.beat-pulse-cell,.moving-icons-cell').first();
+  const tone=await player.evaluate(el=>getComputedStyle(el).getPropertyValue('--visualizer-source'));
+  const neutralGlyph=await glyph.evaluate(el=>getComputedStyle(el).color);
+  await expect(scene).toHaveCSS('background-image',/radial-gradient.*radial-gradient.*linear-gradient/);
+  await expect(scene).toHaveCSS('animation-name','none');
+  await expect(scene).toHaveCSS('transition-duration','0s');
+  const grain=()=>scene.evaluate(el=>{
+   const layer=getComputedStyle(el,'::before');
+   return {image:layer.backgroundImage,animation:layer.animationName,pointerEvents:layer.pointerEvents};
+  });
+  const texture=await grain();
+  expect(texture).toEqual({image:expect.stringMatching(/^url\(/),animation:'none',pointerEvents:'none'});
+  const original=await scene.evaluate(el=>getComputedStyle(el).backgroundImage);
+  await page.getByRole('button',{name:'Visualizer options',exact:true}).click();
+  const albumColors=page.getByRole('switch',{name:'Album colors'});
+  await albumColors.setChecked(true);
+  await expect(scene).not.toHaveCSS('background-image',original);
+  await expect(player).not.toHaveCSS('--visualizer-source',tone);
+  await expect(glyph).not.toHaveCSS('color',neutralGlyph);
+  const colors=await player.evaluate(el=>{
+   const probe=document.createElement('i');
+   el.append(probe);
+   const resolve=(token:string)=>{
+    probe.style.color=`var(${token})`;
+    return getComputedStyle(probe).color;
+   };
+   const tones=['--visualizer-surface','--visualizer-control'].map(resolve);
+   probe.remove();
+   return tones;
+  });
+  const backdrop=await scene.evaluate(el=>getComputedStyle(el).backgroundImage);
+  for(const color of colors)expect(backdrop).toContain(color);
+  expect(await grain()).toEqual(texture);
+  await albumColors.setChecked(false);
+  await expect(scene).toHaveCSS('background-image',original);
+  await expect(player).toHaveCSS('--visualizer-source',tone);
+  await expect(glyph).toHaveCSS('color',neutralGlyph);
+ });
+
+ test(`${preset} drifts at rest, swells with playback and stops moving in Reduced Motion`,async({page})=>{
+  await page.goto(`/visualizer-proof.html?lyrics=timed&${preset}=1`);
+  await page.getByRole('button',{name:'Open visualizer'}).click();
+  await settleAnimations(page);
+  const scene=page.locator(`.${sceneClass}`);
+  const drift=scene.locator('.icon-scene-drift');
+  const swells=()=>drift.evaluate(el=>Number((el as HTMLElement).style.getPropertyValue('--icon-drift-swell')));
+  const blob=()=>drift.evaluate(el=>{
+   const style=getComputedStyle(el,'::before');
+   return {animation:style.animationName,transform:style.transform};
+  });
+  const resting=await blob();
+  expect(resting.animation).toBe('icon-drift');
+  expect(await swells()).toBe(0);
+  await expect.poll(async()=>(await blob()).transform).not.toBe(resting.transform);
+  await expect(drift).toHaveCSS('opacity','0.62');
+  await page.mouse.move(300,120);
+  await page.getByRole('button',{name:'Play',exact:true}).click();
+  await expect.poll(swells).toBeGreaterThan(.25);
+  const pulse=scene;
+  const pulses=()=>pulse.evaluate(el=>Number((el as HTMLElement).style.getPropertyValue('--icon-backdrop-pulse')));
+  await expect.poll(pulses).toBeGreaterThan(.3);
+  const range=await pulse.evaluate(el=>new Promise<number>(resolve=>{
+   let low=1,high=0;const start=performance.now();
+   const sample=(now:number)=>{
+    const value=Number((el as HTMLElement).style.getPropertyValue('--icon-backdrop-pulse'));
+    low=Math.min(low,value);high=Math.max(high,value);
+    if(now-start<2000)requestAnimationFrame(sample);else resolve(high-low);
+   };
+   requestAnimationFrame(sample);
+  }));
+  expect(range).toBeGreaterThan(.25);
+  const cell=scene.locator('.beat-pulse-cell,.moving-icons-cell').first();
+  const scales=await cell.evaluate(el=>new Promise<number>(resolve=>{
+   let high=1;const start=performance.now();
+   const sample=(now:number)=>{
+    high=Math.max(high,Number(getComputedStyle(el).scale)||1);
+    if(now-start<2000)requestAnimationFrame(sample);else resolve(high);
+   };
+   requestAnimationFrame(sample);
+  }));
+  expect(scales).toBeGreaterThan(1.03);
+  expect(await scene.locator('.beat-pulse-cell,.moving-icons-cell').first().evaluate(el=>getComputedStyle(el,'::before').content)).toBe('none');
+  await expect(drift).not.toHaveCSS('transform','matrix(1, 0, 0, 1, 0, 0)');
+  await expect(drift).not.toHaveCSS('opacity','0.62');
+  await page.mouse.move(320,120);
+  await page.getByRole('button',{name:'Pause',exact:true}).click();
+  await expect.poll(swells).toBe(0);
+  await expect.poll(pulses).toBe(0);
+  await expect(drift).toHaveCSS('opacity','0.62');
+  expect((await blob()).animation).toBe('icon-drift');
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await page.getByRole('button',{name:'Play',exact:true}).click();
+  await expect.poll(blob).toEqual({animation:'none',transform:'none'});
+  await expect.poll(swells).toBe(0);
+  await expect(drift).toHaveCSS('opacity','0.62');
+  expect(await scene.evaluate(el=>getComputedStyle(el,'::before').animationName)).toBe('none');
+ });
+}
+
 test('real word timing drives a continuous fill with room for its glow',async({page})=>{
  await page.goto('/visualizer-proof.html?lyrics=timed&lyricsCase=words');await page.getByRole('button',{name:'Open visualizer'}).click();await page.keyboard.press('Meta+b');await page.keyboard.press('Meta+b');
  await page.mouse.move(300,120);const player=page.locator('.expanded-player');await expect(player.locator('.lyric-word')).not.toHaveCount(0);

@@ -1,7 +1,7 @@
-import {useEffect,useLayoutEffect,useRef,useState,type CSSProperties} from 'react';
+import {useEffect,useLayoutEffect,useRef,useState} from 'react';
 import {AssetIcon} from './AssetIcon';
+import {iconBackdropMotion} from './iconBackdropMotion';
 import {clockPosition,currentPlaybackClock,subscribePlaybackClock} from './playbackFeed';
-import type {AlbumPalette} from './visualizer';
 import {prepareSvgMorph} from './svgMorph';
 
 const beatLead=.1;
@@ -28,7 +28,6 @@ export function downbeatGlyph(beat:number|null,index:number){
 }
 export function gridSize(width:number,height:number){return {columns:Math.max(1,Math.min(16,Math.floor(width/104))),rows:Math.max(1,Math.min(10,Math.floor(height/104)))};}
 const glyphs=['Song','hearted','play','Album','Sparklist','Lossless','Playlist'];
-const colors=['#fc78a9','#61d8d4','#ffc470','#9c9aff','#7bd8a0','#8dbbff','#ff916e'];
 type BeatPulseGridProps = {
   beatSync?: boolean;
   bpm?: number;
@@ -37,13 +36,13 @@ type BeatPulseGridProps = {
   playing: boolean;
   active: boolean;
   reduced: boolean;
-  palette?: AlbumPalette;
 };
 
 export default function BeatPulseGrid({
-  beatSync = true, bpm, offset, trackId, playing, active, reduced, palette,
+  beatSync = true, bpm, offset, trackId, playing, active, reduced,
 }: BeatPulseGridProps) {
  const host = useRef<HTMLDivElement>(null);
+ const backdropHost = useRef<HTMLDivElement>(null);
  const glyphPlayback = useRef<{trackId?:number;paused?:boolean;heldBar?:number}>({});
  const [size, setSize] = useState({ columns: 3, rows: 3 });
 
@@ -60,7 +59,9 @@ export default function BeatPulseGrid({
 
  useLayoutEffect(() => {
   const grid = host.current;
-  if (!grid) return;
+  const scene = backdropHost.current;
+  if (!grid || !scene) return;
+  const backdrop=iconBackdropMotion(scene);
   const radius=Math.max(1,Math.hypot((size.columns-1)/2,(size.rows-1)/2));
   const cells=Array.from(grid.children,(node,index)=>{
    const x=index%size.columns-(size.columns-1)/2;
@@ -108,6 +109,7 @@ export default function BeatPulseGrid({
    }
    const energy=Math.hypot(...envelope)/Math.sqrt(envelope.length);
    grid.style.setProperty('--beat-energy',energy.toFixed(3));
+   backdrop(energy,ripplePulse(rippleBeat,0,attack),animated?elapsed:0);
    morphs.forEach((render,host)=>{if(!render(now))clearMorph(host);});
    cells.forEach((cell,index)=>{
     const band=envelope[index%envelope.length];
@@ -196,20 +198,18 @@ export default function BeatPulseGrid({
   };
  }, [size, beatSync, bpm, offset, trackId, playing, active, reduced]);
  const gridStyle={gridTemplateColumns:`repeat(${size.columns},1fr)`,gridTemplateRows:`repeat(${size.rows},1fr)`};
- return <div className="beat-pulse-scene" aria-hidden="true">
+ return <div className="beat-pulse-scene" ref={backdropHost} aria-hidden="true">
+  <div className="icon-scene-drift"/><div className="icon-scene-pulse"/>
   <div ref={host} className="beat-pulse-grid" style={gridStyle}>
-   {Array.from({length:size.columns*size.rows},(_,index)=>{
-    const swatch=palette?.length?palette[index%palette.length]:undefined;
-    const accent=colors[index%colors.length];
-    const color=swatch?`color-mix(in srgb,rgb(${swatch.map(c=>Math.round(c*255)).join(' ')}) 64%,${accent})`:accent;
-    return <div className="beat-pulse-cell" key={index} style={{'--beat-color':color} as CSSProperties}>
+   {Array.from({length:size.columns*size.rows},(_,index)=>(
+    <div className="beat-pulse-cell" key={index}>
      {[0,1,2].map(slot=>{
       const name=glyphs[(index*2+slot)%glyphs.length];
       return <AssetIcon key={name} name={name} motion={false}/>;
      })}
      <i className="icon beat-pulse-morph" />
-    </div>;
-   })}
+    </div>
+   ))}
   </div>
  </div>;
 }

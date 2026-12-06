@@ -421,3 +421,13 @@
   padding-block:.375rem;
 }
 .settings .appearance-bento .timing-tile > .themed-switch { padding-block:.375rem; }
+.settings .icloud-sync .icloud-actions{display:flex;flex-wrap:wrap;gap:.5rem;margin-left:2.375rem;}
+.settings .icloud-sync .icloud-message{margin-top:0;}
+.settings .icloud-sync .icloud-copies{list-style:none;margin:.75rem 0 0 2.375rem;padding:0;display:grid;gap:.5rem;}
+.settings .icloud-sync .icloud-copies li{display:flex;align-items:center;justify-content:space-between;gap:.75rem;min-width:0;}
+.settings .icloud-sync .icloud-copies li>div{display:grid;min-width:0;}
+.settings .icloud-sync .icloud-copies strong,.settings .icloud-sync .icloud-copies span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.settings .icloud-sync .icloud-copies span{color:var(--muted-ink,var(--ink));opacity:.72;font-size:.8125rem;}
+.settings .icloud-sync .icloud-review{margin:.75rem 0 0 2.375rem;display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;}
+.settings .icloud-sync .icloud-review p{flex-basis:100%;margin:0;}
+.settings .icloud-sync .icloud-lossless{margin:.5rem 0 0 2.375rem;}

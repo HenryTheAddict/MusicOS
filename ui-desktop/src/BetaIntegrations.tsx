@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { call, errorText, native } from "./bridge";
 import type { IntegrationRequest, IntegrationStatus } from "./types";
 import { Icon } from "./components";
+import ICloudSync from "./ICloudSync";
 
 export default function BetaIntegrations({cover}:{cover?:string|null}) {
  const active=useViewActive();
@@ -108,6 +109,7 @@ export default function BetaIntegrations({cover}:{cover?:string|null}) {
           </form>}
         </div></details>}
       </article>
+      <ICloudSync/>
     </div>
     <AppleEnrichment/>
     {!native&&<p className="integration-preview-note">Preview only. Connections run in the desktop app.</p>}

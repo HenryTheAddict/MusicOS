@@ -7,6 +7,7 @@ import type {
   Playback,
   Preferences,
   Track,
+  ICloudStatus,
 } from "./types";
 const fixtureAssets = Object.fromEntries(
   Object.entries(
@@ -156,6 +157,7 @@ const library: Library = {
     },
   ],
 };
+let icloud:ICloudStatus={phase:'idle',automatic:false,connected:false,detected:true,folder:null,last_saved:null,copies:[],completed:0,total:0,message:null};
 let integrationStatus = {
   config: { discord_enabled: false, discord_client_id: "", lastfm_enabled: false, lastfm_username: null },
   discord: "Off", lastfm: "Off", queued: 0,
@@ -246,6 +248,15 @@ export async function fixtureCall(
       return savedCollections.map(c=>c.spark?{...c,track_ids:tracks.filter(t=>c.spark!.rules.every(rule=>rule.field==='favorited'?t.favorited:String(t[rule.field as keyof Track]).toLowerCase().includes(rule.value.toLowerCase()))).map(t=>t.id)}:{...c});
     }
 
+    case "icloud_sync": {
+      const r=a.request;const now=Date.now()/1000;
+      if(r.action==='connect')icloud={...icloud,connected:true,folder:'iCloud Drive',message:null,copies:[{device:'3F2504E0-4F89-41D3-9A0C-0305E82C3301',name:'Henry’s iPhone',songs:42,updated:now-3600,current:false}]};
+      if(r.action==='automatic')icloud={...icloud,automatic:r.enabled};
+      if(r.action==='save')icloud={...icloud,last_saved:now,message:`Transferred ${tracks.length} songs to iCloud Drive in their original quality.`};
+      if(r.action==='merge')icloud={...icloud,message:'Merged Henry’s iPhone: 0 new songs, 0 favorites, 0 playlists.'};
+      if(r.action==='disconnect')icloud={...icloud,connected:false,automatic:false,folder:null,last_saved:null,copies:[],message:null};
+      return icloud;
+    }
     case "integration_status": return integrationStatus;
     case "integration_action":
       if (a.request.action !== "configure") throw new Error("Open musicOS desktop to connect your account.");

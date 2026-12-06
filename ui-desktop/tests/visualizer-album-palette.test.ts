@@ -18,8 +18,11 @@ it('does no artwork work when off, rejects stale albums, and restores original c
  const {result,rerender}=renderHook(({enabled,id})=>useVisualizerAlbumPalette(enabled,id,`cover-${id}`),{initialProps:{enabled:false,id:1}});
  expect(resolveArtworkTheme).not.toHaveBeenCalled();rerender({enabled:true,id:1});rerender({enabled:true,id:2});
  await act(async()=>finishA({palette,path:'cover-1'}));expect(result.current.palette).toBeUndefined();
+ expect(result.current.artworkTheme).toBeUndefined();
  await act(async()=>finishB({palette,path:'cover-2'}));await waitFor(()=>expect(result.current.palette).toEqual(visualizerAlbumPalette(palette)));
+ expect(result.current.artworkTheme).toEqual(palette);
  rerender({enabled:false,id:2});expect(result.current.palette).toBeUndefined();
+ expect(result.current.artworkTheme).toBeUndefined();
 });
 it('keeps ready album colors on same-album skips and restores a previously read cover synchronously',async()=>{
  const green={...palette,swatches:['#004400','#33aa66','#bbeebb']};

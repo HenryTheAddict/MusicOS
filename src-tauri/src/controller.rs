@@ -45,6 +45,23 @@ pub struct Status {
     pub active: Option<usize>,
     pub error: Option<String>,
 }
+impl Status {
+    fn refresh(
+        &mut self,
+        active: Option<usize>,
+        devices_changed: bool,
+        read_devices: impl FnOnce() -> Vec<Device>,
+    ) -> bool {
+        let mut changed = self.active != active;
+        self.active = active;
+        if devices_changed {
+            let devices = read_devices();
+            changed |= self.devices != devices;
+            self.devices = devices;
+        }
+        changed
+    }
+}
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Input {
@@ -248,6 +265,7 @@ fn worker(app: tauri::AppHandle, receive: mpsc::Receiver<Message>, out: Arc<Mute
     let mut effect = None;
     let mut gate = Gate::default();
     let mut last_status = Status::default();
+    let mut devices_changed = true;
     let mut was_focused = false;
     let mut sequences = std::collections::HashMap::<String, u64>::new();
     loop {
@@ -341,6 +359,8 @@ fn worker(app: tauri::AppHandle, receive: mpsc::Receiver<Message>, out: Arc<Mute
         }
         was_focused = visible;
         while let Some(event) = gilrs.next_event() {
+            devices_changed |=
+                matches!(event.event, EventType::Connected | EventType::Disconnected);
             if matches!(event.event, EventType::Disconnected) {
                 if selected == Some(event.id) {
                     stop(&mut effect);
@@ -393,8 +413,8 @@ fn worker(app: tauri::AppHandle, receive: mpsc::Receiver<Message>, out: Arc<Mute
                 );
             }
         }
-        let status = Status {
-            devices: gilrs
+        if last_status.refresh(selected.map(usize::from), devices_changed, || {
+            gilrs
                 .gamepads()
                 .map(|(id, g)| Device {
                     id: usize::from(id),
@@ -402,21 +422,41 @@ fn worker(app: tauri::AppHandle, receive: mpsc::Receiver<Message>, out: Arc<Mute
                     mapped: g.mapping_source() != MappingSource::None,
                     vibration: g.is_ff_supported(),
                 })
-                .collect(),
-            active: selected.map(usize::from),
-            error: None,
-        };
-        if status != last_status {
-            *out.lock().unwrap_or_else(|e| e.into_inner()) = status.clone();
-            let _ = app.emit("musicos-controller-status", &status);
-            last_status = status;
+                .collect()
+        }) {
+            *out.lock().unwrap_or_else(|e| e.into_inner()) = last_status.clone();
+            let _ = app.emit("musicos-controller-status", &last_status);
         }
+        devices_changed = false;
     }
     stop(&mut effect);
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn status_keeps_device_metadata_between_topology_changes() {
+        let mut status = Status::default();
+        let read_devices = || {
+            vec![Device {
+                id: 1,
+                name: "Controller".into(),
+                mapped: true,
+                vibration: false,
+            }]
+        };
+        let unexpected_read =
+            || panic!("device metadata should not be read without a topology change");
+        assert!(status.refresh(None, true, read_devices));
+        assert!(!status.refresh(None, false, unexpected_read));
+        assert!(status.refresh(Some(1), false, unexpected_read));
+        assert_eq!(status.devices, read_devices());
+        assert_eq!(status.active, Some(1));
+        assert!(!status.refresh(Some(1), true, read_devices));
+        assert!(status.refresh(None, true, Vec::new));
+        assert!(status.devices.is_empty());
+        assert_eq!(status.active, None);
+    }
     #[test]
     fn standard_buttons_keep_transport_and_focus_separate() {
         assert_eq!(button(Button::South), Some("accept"));

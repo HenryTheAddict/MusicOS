@@ -24,7 +24,8 @@ case 'cloud_choose':cloud={...cloud,connected:true,folder:'Music copies'};return
 case 'cloud_list':cloud.copies=[iCloudCopy];return structuredClone(cloud);
 case 'cloud_auto':cloud.automatic=p.enabled;return structuredClone(cloud);
 case 'cloud_upload':cloud={...cloud,last_saved:1700000000,message:'Saved to your Files folder.'};return structuredClone(cloud);
-case 'cloud_import':cloud.message='Library copy merged. Songs are available offline.';return structuredClone(cloud);
+case 'cloud_import':cloud=p.stream?{...cloud,streaming_count:iCloudCopy.songs,cache_bytes:48e6,message:'Library copy added. Songs stream from iCloud Drive and only recent ones are kept on this iPhone.'}:{...cloud,message:'Library copy merged. Songs are available offline.'};return structuredClone(cloud);
+case 'cloud_clear_cache':cloud={...cloud,cache_bytes:0};return structuredClone(cloud);
 case 'cloud_disconnect':cloud={...cloud,connected:false,automatic:false,copies:[],message:undefined};return structuredClone(cloud);
 case 'fixture_snapshot_count':return snapshots;
 case 'listening_status':return {state:state.paired?'connected':'unpaired',lastfm_ready:state.paired,discord_ready:state.paired,pending:state.preferences.lastfmListening?2:0,storage_error:false};
