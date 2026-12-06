@@ -1,5 +1,6 @@
 import {useEffect,useLayoutEffect,useRef,useState} from 'react';
 import {AssetIcon} from './AssetIcon';
+import {iconBackdropMotion} from './iconBackdropMotion';
 import {clockPosition,currentPlaybackClock,subscribePlaybackClock} from './playbackFeed';
 import {prepareSvgMorph} from './svgMorph';
 
@@ -41,6 +42,7 @@ export default function BeatPulseGrid({
   beatSync = true, bpm, offset, trackId, playing, active, reduced,
 }: BeatPulseGridProps) {
  const host = useRef<HTMLDivElement>(null);
+ const backdropHost = useRef<HTMLDivElement>(null);
  const glyphPlayback = useRef<{trackId?:number;paused?:boolean;heldBar?:number}>({});
  const [size, setSize] = useState({ columns: 3, rows: 3 });
 
@@ -57,7 +59,9 @@ export default function BeatPulseGrid({
 
  useLayoutEffect(() => {
   const grid = host.current;
-  if (!grid) return;
+  const scene = backdropHost.current;
+  if (!grid || !scene) return;
+  const backdrop=iconBackdropMotion(scene);
   const radius=Math.max(1,Math.hypot((size.columns-1)/2,(size.rows-1)/2));
   const cells=Array.from(grid.children,(node,index)=>{
    const x=index%size.columns-(size.columns-1)/2;
@@ -105,6 +109,7 @@ export default function BeatPulseGrid({
    }
    const energy=Math.hypot(...envelope)/Math.sqrt(envelope.length);
    grid.style.setProperty('--beat-energy',energy.toFixed(3));
+   backdrop(energy,ripplePulse(rippleBeat,0,attack),animated?elapsed:0);
    morphs.forEach((render,host)=>{if(!render(now))clearMorph(host);});
    cells.forEach((cell,index)=>{
     const band=envelope[index%envelope.length];
@@ -193,7 +198,8 @@ export default function BeatPulseGrid({
   };
  }, [size, beatSync, bpm, offset, trackId, playing, active, reduced]);
  const gridStyle={gridTemplateColumns:`repeat(${size.columns},1fr)`,gridTemplateRows:`repeat(${size.rows},1fr)`};
- return <div className="beat-pulse-scene" aria-hidden="true">
+ return <div className="beat-pulse-scene" ref={backdropHost} aria-hidden="true">
+  <div className="icon-scene-drift"/>
   <div ref={host} className="beat-pulse-grid" style={gridStyle}>
    {Array.from({length:size.columns*size.rows},(_,index)=>(
     <div className="beat-pulse-cell" key={index}>

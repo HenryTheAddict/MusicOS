@@ -1,6 +1,7 @@
 import {useLayoutEffect,useRef,type CSSProperties} from 'react';
 import {AssetIcon} from './AssetIcon';
 import {beatPosition,ripplePulse} from './BeatPulseGrid';
+import {iconBackdropMotion} from './iconBackdropMotion';
 import {clockPosition,currentPlaybackClock,subscribePlaybackClock} from './playbackFeed';
 import {prepareSvgMorph} from './svgMorph';
 
@@ -29,6 +30,7 @@ export default function MovingIcons({beatSync=true,bpm,offset,trackId,playing,ac
  useLayoutEffect(()=>{
   const scene=host.current;
   if(!scene)return;
+  const backdrop=iconBackdropMotion(scene);
   const cells=Array.from(scene.querySelectorAll<HTMLElement>('.moving-icons-cell'),(node,index)=>{
    const column=index%bands.length,row=Math.floor(index/bands.length);
    const glyphs=node.querySelectorAll<HTMLElement>('.moving-icons-glyph');
@@ -74,7 +76,8 @@ export default function MovingIcons({beatSync=true,bpm,offset,trackId,playing,ac
    const elapsed=previous===undefined?16:Math.max(0,Math.min(64,now-previous));
    previous=now;
    const beat=beatSync?beatPosition(clockPosition(clock,now),bpm,offset):null;
-   scene!.style.setProperty('--moving-beat',ripplePulse(beat,0).toFixed(3));
+   const pulse=ripplePulse(beat,0);
+   scene!.style.setProperty('--moving-beat',pulse.toFixed(3));
    for(let band=0;band<3;band++){
     const level=clock.levels[band]??0;
     const target=Number.isFinite(level)?Math.sqrt(Math.min(1,Math.max(0,level))):0;
@@ -82,6 +85,8 @@ export default function MovingIcons({beatSync=true,bpm,offset,trackId,playing,ac
     envelope[band]+=delta*(1-Math.exp(-elapsed/(delta>0?35:130)));
     scene!.style.setProperty(`--moving-level-${band}`,envelope[band].toFixed(3));
    }
+   const energy=(envelope[0]**2+envelope[1]**2+envelope[2]**2)/3;
+   backdrop(energy,pulse,elapsed);
    const time=now*.0022;
    for(const {node,band,phase} of cells){
     const amplitude=2+envelope[band]*10;
@@ -104,6 +109,7 @@ export default function MovingIcons({beatSync=true,bpm,offset,trackId,playing,ac
     resting=true;
     stop();
     envelope.fill(0);
+    backdrop(0,0,0);
     scene!.style.removeProperty('--moving-beat');
     for(let band=0;band<3;band++)scene!.style.removeProperty(`--moving-level-${band}`);
     for(const {node} of cells){
@@ -123,6 +129,7 @@ export default function MovingIcons({beatSync=true,bpm,offset,trackId,playing,ac
  },[active,beatSync,bpm,offset,playing,reduced,trackId]);
 
  return <div className="moving-icons-scene" ref={host} aria-hidden="true">
+  <div className="icon-scene-drift"/>
   <div className="moving-icons-grid">
    {icons.map((row,y)=>row.map((name,x)=>{
     const band=bands[x];

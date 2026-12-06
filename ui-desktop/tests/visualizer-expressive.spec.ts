@@ -47,6 +47,40 @@ for(const [preset,sceneClass] of [['beatPulse','beat-pulse-scene'],['movingIcons
   await expect(player).toHaveCSS('--visualizer-source',tone);
   await expect(glyph).toHaveCSS('color',neutralGlyph);
  });
+
+ test(`${preset} drifts at rest, swells with playback and stops moving in Reduced Motion`,async({page})=>{
+  await page.goto(`/visualizer-proof.html?lyrics=timed&${preset}=1`);
+  await page.getByRole('button',{name:'Open visualizer'}).click();
+  await settleAnimations(page);
+  const scene=page.locator(`.${sceneClass}`);
+  const drift=scene.locator('.icon-scene-drift');
+  const swells=()=>drift.evaluate(el=>Number((el as HTMLElement).style.getPropertyValue('--icon-drift-swell')));
+  const blob=()=>drift.evaluate(el=>{
+   const style=getComputedStyle(el,'::before');
+   return {animation:style.animationName,transform:style.transform};
+  });
+  const resting=await blob();
+  expect(resting.animation).toBe('icon-drift');
+  expect(await swells()).toBe(0);
+  await expect.poll(async()=>(await blob()).transform).not.toBe(resting.transform);
+  await expect(drift).toHaveCSS('opacity','0.62');
+  await page.mouse.move(300,120);
+  await page.getByRole('button',{name:'Play',exact:true}).click();
+  await expect.poll(swells).toBeGreaterThan(.25);
+  await expect(drift).not.toHaveCSS('transform','matrix(1, 0, 0, 1, 0, 0)');
+  await expect(drift).not.toHaveCSS('opacity','0.62');
+  await page.mouse.move(320,120);
+  await page.getByRole('button',{name:'Pause',exact:true}).click();
+  await expect.poll(swells).toBe(0);
+  await expect(drift).toHaveCSS('opacity','0.62');
+  expect((await blob()).animation).toBe('icon-drift');
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await page.getByRole('button',{name:'Play',exact:true}).click();
+  await expect.poll(blob).toEqual({animation:'none',transform:'none'});
+  await expect.poll(swells).toBe(0);
+  await expect(drift).toHaveCSS('opacity','0.62');
+  expect(await scene.evaluate(el=>getComputedStyle(el,'::before').animationName)).toBe('none');
+ });
 }
 
 test('real word timing drives a continuous fill with room for its glow',async({page})=>{
