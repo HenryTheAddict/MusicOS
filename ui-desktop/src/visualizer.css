@@ -59,6 +59,8 @@
   opacity:calc(.8 * var(--icon-backdrop-pulse,0));
   transform:scale(calc(.9 + .16 * var(--icon-backdrop-pulse,0)));
  }
+ /* Icons pulse with the backdrop, so accents read even in music without a strong beat. */
+ :is(.beat-pulse-cell,.moving-icons-cell){scale:calc(1 + .14 * var(--icon-backdrop-pulse,0));}
  .icon-scene-drift::before{animation:icon-drift 29s ease-in-out infinite;}
  .icon-scene-drift::after{animation:icon-drift 37s ease-in-out -11s infinite reverse;}
  :is(.moving-icons-scene[data-settling],.beat-pulse-scene:has(.beat-pulse-grid[data-settling]))>:is(.icon-scene-drift,.icon-scene-pulse){transition:transform 440ms ease-out,opacity 440ms ease-out;}

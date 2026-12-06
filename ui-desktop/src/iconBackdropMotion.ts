@@ -1,6 +1,5 @@
 export function iconBackdropMotion(scene:HTMLElement){
  const layer=scene.querySelector<HTMLElement>('.icon-scene-drift')!;
- const flash=scene.querySelector<HTMLElement>('.icon-scene-pulse')!;
  let swell=0,pulse=0,fast=0,slow=0,spread=0,rendered=-1,flashed=-1;
  const ease=(from:number,to:number,elapsed:number,rise:number,fall:number)=>from+(to-from)*(1-Math.exp(-elapsed/(to>from?rise:fall)));
  return (energy:number,beat:number,elapsed:number)=>{
@@ -21,7 +20,7 @@ export function iconBackdropMotion(scene:HTMLElement){
   }
   if(beatValue!==flashed){
    flashed=beatValue;
-   flash.style.setProperty('--icon-backdrop-pulse',String(beatValue));
+   scene.style.setProperty('--icon-backdrop-pulse',String(beatValue));
   }
  };
 }

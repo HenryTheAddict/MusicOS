@@ -4,7 +4,7 @@ import {iconBackdropMotion} from '../src/iconBackdropMotion';
 function scene(){
  const host=document.createElement('div');
  host.innerHTML='<div class="icon-scene-drift"></div><div class="icon-scene-pulse"></div>';
- const pulse=()=>Number(host.querySelector<HTMLElement>('.icon-scene-pulse')!.style.getPropertyValue('--icon-backdrop-pulse'));
+ const pulse=()=>Number(host.style.getPropertyValue('--icon-backdrop-pulse'));
  return {motion:iconBackdropMotion(host),pulse};
 }
 

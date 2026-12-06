@@ -67,7 +67,7 @@ for(const [preset,sceneClass] of [['beatPulse','beat-pulse-scene'],['movingIcons
   await page.mouse.move(300,120);
   await page.getByRole('button',{name:'Play',exact:true}).click();
   await expect.poll(swells).toBeGreaterThan(.25);
-  const pulse=scene.locator('.icon-scene-pulse');
+  const pulse=scene;
   const pulses=()=>pulse.evaluate(el=>Number((el as HTMLElement).style.getPropertyValue('--icon-backdrop-pulse')));
   await expect.poll(pulses).toBeGreaterThan(.3);
   const range=await pulse.evaluate(el=>new Promise<number>(resolve=>{
@@ -80,6 +80,16 @@ for(const [preset,sceneClass] of [['beatPulse','beat-pulse-scene'],['movingIcons
    requestAnimationFrame(sample);
   }));
   expect(range).toBeGreaterThan(.25);
+  const cell=scene.locator('.beat-pulse-cell,.moving-icons-cell').first();
+  const scales=await cell.evaluate(el=>new Promise<number>(resolve=>{
+   let high=1;const start=performance.now();
+   const sample=(now:number)=>{
+    high=Math.max(high,Number(getComputedStyle(el).scale)||1);
+    if(now-start<2000)requestAnimationFrame(sample);else resolve(high);
+   };
+   requestAnimationFrame(sample);
+  }));
+  expect(scales).toBeGreaterThan(1.03);
   expect(await scene.locator('.beat-pulse-cell,.moving-icons-cell').first().evaluate(el=>getComputedStyle(el,'::before').content)).toBe('none');
   await expect(drift).not.toHaveCSS('transform','matrix(1, 0, 0, 1, 0, 0)');
   await expect(drift).not.toHaveCSS('opacity','0.62');
