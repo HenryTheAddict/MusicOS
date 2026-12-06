@@ -16,8 +16,8 @@ const configureRequest=(active:boolean):ControllerRequest=>({action:'configure',
 const directions=new Set(['up','down','left','right']);
 export function axisDirection(value:number,prior:number){if(!Number.isFinite(value)||Math.abs(value)<.35)return 0;return Math.abs(value)>=.55?Math.sign(value):Math.sign(value)===prior?prior:0;}
 export function navigationScore(from:{x:number;y:number},to:{x:number;y:number},direction:Direction){const dx=to.x-from.x,dy=to.y-from.y,forward=direction==='left'?-dx:direction==='right'?dx:direction==='up'?-dy:dy;return forward>2?forward+Math.abs(direction==='up'||direction==='down'?dx:dy)*2.5:Infinity;}
-const visible=(el:HTMLElement)=>!el.closest('[hidden],[inert],[aria-hidden=true]')&&el.getClientRects().length>0&&getComputedStyle(el).visibility!=='hidden'&&getComputedStyle(el).opacity!=='0';
-export function controllerScope(){const shown=<T extends HTMLElement>(selector:string)=>Array.from(document.querySelectorAll<T>(selector)).filter(visible).at(-1);return shown<HTMLElement>('[role=menu]')??shown<HTMLDialogElement>('dialog[open]')??shown<HTMLElement>('.mini-player')??shown<HTMLElement>('.app-shell')??document.body;}
+function visible(el:HTMLElement){if(el.closest('[hidden],[inert],[aria-hidden=true]')||!el.getClientRects().length)return false;const style=getComputedStyle(el);return style.visibility!=='hidden'&&style.opacity!=='0';}
+export function controllerScope(){const shown=(selector:string)=>{const nodes=document.querySelectorAll<HTMLElement>(selector);for(let i=nodes.length-1;i>=0;i--)if(visible(nodes[i]))return nodes[i];};return shown('[role=menu]')??shown('dialog[open]')??shown('.mini-player')??shown('.app-shell')??document.body;}
 function controls(scope:HTMLElement){return Array.from(scope.querySelectorAll<HTMLElement>('button,summary,a[href],input:not([type=hidden]),select,textarea,[tabindex],[role=menuitem],[role=menuitemradio],[role=menuitemcheckbox]')).filter(el=>visible(el)&&!el.matches(':disabled,[aria-disabled=true]')&&el.tabIndex>=0);}
 function eventKey(target:HTMLElement,key:string){const down=new KeyboardEvent('keydown',{key,code:key,bubbles:true,cancelable:true});target.dispatchEvent(down);target.dispatchEvent(new KeyboardEvent('keyup',{key,code:key,bubbles:true,cancelable:true}));return down.defaultPrevented;}
 /** Radix popup triggers open on Enter/pointer-down, not a synthetic click. */
@@ -33,7 +33,14 @@ export function focusDirection(direction:Direction){const scope=controllerScope(
  if(!next)return false;next.focus({preventScroll:true});next.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'});return true;
 }
 export function controllerBack(fallback:()=>void){const scope=controllerScope(),focused=document.activeElement as HTMLElement|null;if(scope.matches('[role=menu]')){eventKey(focused&&scope.contains(focused)?focused:scope,'Escape');return;}if(scope instanceof HTMLDialogElement){const cancel=new Event('cancel',{cancelable:true});if(scope.dispatchEvent(cancel))scope.close();return;}if(focused?.matches('input,textarea,select,[contenteditable=true]')){focused.blur();return;}if(eventKey(focused&&scope.contains(focused)?focused:scope,'Escape'))return;fallback();}
-function scrollView(value:number){const scope=controllerScope();let el=document.activeElement instanceof HTMLElement&&scope.contains(document.activeElement)?document.activeElement:scope;const scrollable=(n:HTMLElement)=>n.clientHeight>0&&n.scrollHeight>n.clientHeight+1&&/auto|scroll/.test(getComputedStyle(n).overflowY);while(el!==scope&&!scrollable(el))el=el.parentElement??scope;if(!scrollable(el))el=Array.from(scope.querySelectorAll<HTMLElement>('*')).filter(n=>visible(n)&&scrollable(n)).sort((a,b)=>b.clientHeight-a.clientHeight)[0]??scope;el.scrollBy({top:-value*48,left:0,behavior:'instant'});}
+function scrollView(value:number){const scope=controllerScope();let el=document.activeElement instanceof HTMLElement&&scope.contains(document.activeElement)?document.activeElement:scope;const scrollable=(n:HTMLElement,height:number)=>height>0&&n.scrollHeight>height+1&&/auto|scroll/.test(getComputedStyle(n).overflowY);
+ while(!scrollable(el,el.clientHeight)){
+  if(el!==scope){el=el.parentElement??scope;continue;}
+  let tallest=0;for(const node of scope.querySelectorAll<HTMLElement>('*')){const height=node.clientHeight;if(height>tallest&&scrollable(node,height)&&visible(node)){el=node;tallest=height;}}
+  break;
+ }
+ el.scrollBy({top:-value*48,left:0,behavior:'instant'});
+}
 /** Native events have one focused-window owner. Only held navigation/scrolling
  * repeat; transport, triggers and activation are rising-edge actions. */
 export function installController(prefs:ControllerPreferences,actions:ControllerActions){
