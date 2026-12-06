@@ -6,6 +6,7 @@ const mocks=vi.hoisted(()=>({active:true,call:vi.fn()}));
 vi.mock('../src/ViewScope',()=>({useViewActive:()=>mocks.active}));
 vi.mock('../src/components',()=>({Icon:()=>null}));
 vi.mock('../src/bridge',()=>({call:mocks.call,native:true,errorText:String}));
+vi.mock('../src/ICloudSync',()=>({default:()=>null}));
 import BetaIntegrations from '../src/BetaIntegrations';
 const status:IntegrationStatus={config:{discord_enabled:false,discord_client_id:'123',lastfm_enabled:false,lastfm_username:null},discord:'Off',lastfm:'Off',queued:0};
 afterEach(()=>{cleanup();mocks.active=true;mocks.call.mockReset();});

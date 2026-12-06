@@ -86,6 +86,7 @@ pub struct AppState {
     analysis: crate::analysis::Analysis,
     dj_queue_mixes: Mutex<Vec<QueueMix>>,
     integrations: IntegrationService,
+    icloud: crate::icloud::Service,
     config: Mutex<ControlCenterConfig>,
     preferences: Mutex<Preferences>,
     preference_error: Option<String>,
@@ -135,6 +136,7 @@ impl AppState {
         let integrations = IntegrationService::start(playback.client())?;
         let wifi = crate::wifi::Service::default();
         wifi.set_integrations(integrations.clone());
+        let icloud = crate::icloud::Service::open(musicos_desktop::storage::desktop_data_dir());
         Ok(Self {
             #[cfg(target_os="macos")]
             visualizer:Mutex::new(None),
@@ -148,6 +150,7 @@ impl AppState {
             analysis: Default::default(),
             dj_queue_mixes: Default::default(),
             integrations,
+            icloud,
             config: Mutex::new(config),
             preferences: Mutex::new(prefs),
             preference_error,
@@ -1644,6 +1647,145 @@ async fn playlist_suggestions(app:tauri::AppHandle,id:String)->ApiResult<Value>{
  let ids=crate::spark_engine::suggest(&candidates,&item.track_ids);Ok(json!({"ids":ids,"state":if item.track_ids.is_empty(){"empty"}else if ids.is_empty(){"analysis"}else{"ready"},"message":if ids.is_empty(){"Analyze songs in Audio settings to find similar vibes."}else{"Suggested from this playlist’s sound."}}))
 }).await}
 #[tauri::command]
+async fn icloud_sync(app: tauri::AppHandle, request: crate::icloud::Request) -> ApiResult<crate::icloud::Status> {
+    blocking(move || {
+        let service = app.state::<AppState>().icloud.clone();
+        if let Some(job) = service.handle(request)? {
+            run_icloud(app.clone(), job);
+        }
+        Ok(service.status())
+    })
+    .await
+}
+fn start_icloud(app: tauri::AppHandle) {
+    use tauri::Listener;
+    let service = app.state::<AppState>().icloud.clone();
+    let changed = service.clone();
+    app.listen_any("library-changed", move |_| changed.mark_dirty());
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_secs(60));
+        if app.state::<AppState>().stopped.load(Ordering::Relaxed) {
+            break;
+        }
+        if let Some(job) = service.automatic_job() {
+            run_icloud(app.clone(), job);
+        }
+    });
+}
+fn run_icloud(app: tauri::AppHandle, job: crate::icloud::Job) {
+    std::thread::spawn(move || {
+        let service = app.state::<AppState>().icloud.clone();
+        let result = icloud_job(&app, &service, job);
+        service.finish(result);
+        let _ = app.emit("icloud", service.status());
+    });
+}
+fn icloud_device_name(display: &str) -> String {
+    let kind = if cfg!(target_os = "macos") { "Mac" } else if cfg!(windows) { "PC" } else { "computer" };
+    match display.trim() {
+        "" => format!("musicOS {kind}"),
+        name => format!("{name}’s {kind}"),
+    }
+}
+fn icloud_job(app: &tauri::AppHandle, service: &crate::icloud::Service, job: crate::icloud::Job) -> Result<String> {
+    use crate::icloud::{HashCache, Job};
+    let folder = service.library_folder().context("Choose an iCloud Drive folder first.")?;
+    let state = app.state::<AppState>();
+    let config = state.config();
+    let repo = LocalLibraryRepository::new(&config.db_path, &config.media_dir);
+    let progress = |done, total| service.progress(done, total);
+    match job {
+        Job::Find => {
+            let copies = crate::icloud::index(&folder)?;
+            service.found(&copies);
+            Ok(if copies.is_empty() { "No library copies in this folder yet.".into() } else { String::new() })
+        }
+        Job::Save => {
+            let library = load_library(app)?;
+            let collections = crate::collections::list(&repo)?;
+            let name = icloud_device_name(&state.preferences.lock().unwrap_or_else(|e| e.into_inner()).display_name);
+            let device = service.device();
+            let cache = service.hash_cache_path();
+            let mut hashes = HashCache::load(&cache);
+            let request = crate::icloud::Upload { library: &library, collections: &collections, device: &device, name: &name };
+            let result = crate::icloud::upload(&folder, request, &mut hashes, &service.cancel, &progress);
+            let _ = hashes.save(&cache);
+            let manifest = result?;
+            service.saved(&manifest);
+            Ok(format!("Saved {} songs to iCloud Drive.", manifest.songs))
+        }
+        Job::Merge { device, updated } => {
+            anyhow::ensure!(!device.eq_ignore_ascii_case(&service.device()), "This copy came from this computer.");
+            anyhow::ensure!(!state.task.lock().unwrap_or_else(|e| e.into_inner()).running, "Wait for the current library task to finish.");
+            let before = repo.snapshot(&LibraryQuery::default())?;
+            let hashes = HashCache::load(&service.hash_cache_path());
+            let mut by_hash = std::collections::HashMap::<String, i64>::new();
+            for track in &before.tracks {
+                if let Some(hash) = track.content_hash.clone().or_else(|| hashes.known(Path::new(&track.path))) {
+                    by_hash.entry(hash).or_insert(track.id);
+                }
+            }
+            let known = by_hash.keys().cloned().collect();
+            let incoming = crate::icloud::download(&folder, &device, updated, &config.media_dir.join("iCloud"), &known, &service.cancel, &progress)?;
+            let added = incoming.tracks.iter().filter(|t| t.path.is_some()).count();
+            let after = if added > 0 {
+                repo.scan(musicos_init::media::ScanMode::Changed, &service.cancel, |_| {})?;
+                repo.snapshot(&LibraryQuery::default())?
+            } else {
+                before
+            };
+            let by_path: std::collections::HashMap<_, _> =
+                after.tracks.iter().filter_map(|t| Path::new(&t.path).canonicalize().ok().map(|p| (p, t.id))).collect();
+            let local: std::collections::HashMap<i64, i64> = incoming
+                .tracks
+                .iter()
+                .filter_map(|t| {
+                    let id = match &t.path {
+                        Some(path) => path.canonicalize().ok().and_then(|p| by_path.get(&p).copied()),
+                        None => by_hash.get(&t.sha256).copied(),
+                    };
+                    id.map(|id| (t.id, id))
+                })
+                .collect();
+            let unfavorited: HashSet<i64> = after.tracks.iter().filter(|t| !t.favorited).map(|t| t.id).collect();
+            let favorites: HashSet<i64> =
+                incoming.tracks.iter().filter(|t| t.favorited).filter_map(|t| local.get(&t.id).copied()).filter(|id| unfavorited.contains(id)).collect();
+            if !favorites.is_empty() {
+                let db = musicos_init::database::Db::open(&config.db_path.to_string_lossy())?;
+                for id in &favorites {
+                    db.toggle_favorite(*id)?;
+                }
+            }
+            let existing = crate::collections::list(&repo)?;
+            let mut playlists = 0;
+            for collection in &incoming.collections {
+                let ids: Vec<i64> = collection.track_ids.iter().filter_map(|id| local.get(id).copied()).collect();
+                if ids.len() != collection.track_ids.len() || existing.iter().any(|e| e.name == collection.name && e.track_ids == ids) {
+                    continue;
+                }
+                let name = if existing.iter().any(|e| e.name == collection.name) {
+                    format!("{} · {}", collection.name, incoming.name)
+                } else {
+                    collection.name.clone()
+                };
+                if existing.iter().any(|e| e.name == name) {
+                    continue;
+                }
+                let request = crate::collections::Request { action: "create".into(), name: Some(name), track_ids: Some(ids), ..Default::default() };
+                crate::collections::change(&repo, request)?;
+                playlists += 1;
+            }
+            let _ = app.emit("library-changed", json!({"reason":"icloud"}));
+            let skipped = if incoming.skipped > 0 { format!(" {} songs could not be read.", incoming.skipped) } else { String::new() };
+            Ok(format!(
+                "Merged {}: {added} new songs, {} favorites, {playlists} playlists.{skipped}",
+                incoming.name,
+                favorites.len()
+            ))
+        }
+    }
+}
+#[tauri::command]
 async fn toggle_favorite(app: tauri::AppHandle, track_id: i64) -> ApiResult<bool> {
     blocking(move || {
         let config = app.state::<AppState>().config();
@@ -2142,7 +2284,7 @@ pub fn run() {
             audio_analysis, audio_tempos, playlist_file, sparklist,
             present_shell, save_launch_palette, bootstrap, bootstrap_state, library_ready, refresh_library, save_preferences, playback, library_task, activity_jobs, track_waveform,
             cancel_task, inspect_import, metadata_review, metadata_workspace, metadata_edit, metadata_files, lyrics, apple_enrichment, album_metadata, collections, home_activity, spark_recommendations, playlist_suggestions, toggle_favorite, album_info, artist_info, metadata_status, library_source, relocate_source, forget_source, organize_files, audio_specs, discover, cancel_search,
-            visualizer, artwork_palette, cache_artwork, artwork_rendition, portrait_artwork, depth_setup, depth_artwork, dj_diagnostics, artwork_performance, library_artwork, device, wifi_sync, open_provider, integration_status, integration_action, sync_window_chrome, mini_player, mini_resize, window_pin, reveal_track
+            visualizer, artwork_palette, cache_artwork, artwork_rendition, portrait_artwork, depth_setup, depth_artwork, dj_diagnostics, artwork_performance, library_artwork, device, wifi_sync, icloud_sync, open_provider, integration_status, integration_action, sync_window_chrome, mini_player, mini_resize, window_pin, reveal_track
         ])
         .setup(move |app| {
             if let Err(error) = crate::desktop_updates::initialize(app.handle()) {
@@ -2154,6 +2296,7 @@ pub fn run() {
             client.send(LocalPlaybackCommand::SetListening(state.preferences.lock().unwrap_or_else(|e|e.into_inner()).listening.clone()))?;
             crate::activity::recover(&state.config().db_path);
             app.manage(state);
+            start_icloud(app.handle().clone());
             crate::desktop_updates::apply_on_launch(app.handle());
             app.manage(crate::controller::Service::new(app.handle().clone()));
             crate::apple_enrichment::background::resume(app.handle().clone(),app.state::<AppState>().config().db_path.clone());
