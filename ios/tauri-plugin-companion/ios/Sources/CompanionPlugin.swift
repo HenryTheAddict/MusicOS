@@ -1609,6 +1609,7 @@ extension Companion {
         cloudPhase = action == "upload" ? "saving" : action == "import" ? "importing" : "checking"
         cloudMessage = nil
         let own = cloudDevice, name = UIDevice.current.name, local = root, catalogueSongs = library.count
+        let importing = cloudImportStaging
         let catalogue: Data
         do {
             catalogue = action == "upload" ? try CloudLibrary.encoded(["tracks": library, "collections": collections, "portraits": portraits]) : Data()
@@ -1626,7 +1627,8 @@ extension Companion {
                     return (saved.updated, nil, [], saved.songs)
                 case "import":
                     guard let device, let updated else { throw CloudLibrary.Failure("Choose a library copy first.") }
-                    return (nil, try CloudLibrary.download(folder, local: local, device: device, updated: updated, stream: stream), [], 0)
+                    try? FileManager.default.removeItem(at: importing)
+                    return (nil, try CloudLibrary.download(folder, local: local, device: device, updated: updated, stream: stream, staging: importing), [], 0)
                 default:
                     return (nil, nil, try CloudLibrary.index(folder), 0)
                 }
@@ -1635,6 +1637,8 @@ extension Companion {
         cloudTask = Task { [weak self] in
             var succeeded = false
             defer {
+                // Staged files the merge did not adopt are discarded; shared offline files are never deleted here.
+                if action == "import" { try? FileManager.default.removeItem(at: importing) }
                 self?.cloudTask = nil
                 background?.setTaskCompleted(success: succeeded)
             }
@@ -1672,10 +1676,30 @@ extension Companion {
         background?.expirationHandler = { [weak self] in Task { @MainActor in self?.cloudTask?.cancel() } }
     }
 
+    private var cloudImportStaging: URL { root.appendingPathComponent("cloud-import", isDirectory: true) }
+
     private func mergeCloud(_ data: Data, from device: UUID) throws {
+        let before = (library, collections, portraits)
+        do { try mergeCloudState(data, from: device) }
+        catch { (library, collections, portraits) = before; throw error }
+    }
+
+    private func mergeCloudState(_ data: Data, from device: UUID) throws {
         let state = try CloudLibrary.decoded(data)
         let before = (library, collections, portraits)
         let source = device.uuidString
+        let staging = cloudImportStaging.path + "/"
+        // Moves a staged import file into shared offline storage once a library entry uses it.
+        func adopt(_ value: Any?) throws -> Any? {
+            guard let path = value as? String, path.hasPrefix(staging) else { return value }
+            let shared = root.appendingPathComponent(String(path.dropFirst(staging.count)))
+            if !FileManager.default.fileExists(atPath: shared.path) {
+                try FileManager.default.createDirectory(at: shared.deletingLastPathComponent(), withIntermediateDirectories: true)
+                do { try FileManager.default.moveItem(atPath: path, toPath: shared.path) }
+                catch where FileManager.default.fileExists(atPath: shared.path) {}
+            }
+            return shared.path
+        }
         func identity(_ row: [String: Any], fallback: String) -> String {
             let origin = row["cloud_origin"] as? String ?? row["server_id"] as? String ?? fallback
             return "\(origin):\(number(row["cloud_id"] ?? row["id"]))"
@@ -1693,12 +1717,12 @@ extension Companion {
                 remap[incoming] = number(library[i]["id"])
                 // Downloading a copy that was streamed before makes those songs available offline.
                 if library[i]["path"] == nil, let path = song["path"] as? String {
-                    library[i]["path"] = path
+                    library[i]["path"] = try adopt(path)
                     library[i].removeValue(forKey: "cloud_audio")
                     for field in ["sha256", "size", "mime"] where song[field] != nil { library[i][field] = song[field] }
                 }
                 for field in ["artwork_path", "lyrics_path"] where library[i][field] == nil {
-                    library[i][field] = song[field]
+                    library[i][field] = try adopt(song[field])
                 }
                 continue
             }
@@ -1711,6 +1735,7 @@ extension Companion {
             song["cloud_origin"] = song["cloud_origin"] ?? song["server_id"] ?? source
             song["cloud_id"] = song["cloud_id"] ?? incoming
             song["cloud_imported"] = true
+            for field in ["path", "artwork_path", "lyrics_path"] where song[field] != nil { song[field] = try adopt(song[field]) }
             song["id"] = local
             if local != incoming { song.removeValue(forKey: "server_id") }
             taken.insert(local)
@@ -1734,19 +1759,17 @@ extension Companion {
             row["id"] = "icloud/\(hash)"
             row["cloud_source"] = "\(source)/\(incoming)"
             row["track_ids"] = mapped
-            if !collections.contains(where: { $0["id"] as? String == row["id"] as? String }) { collections.append(row) }
-        }
-        portraits.merge(state["portraits"] as? [String: String] ?? [:]) { current, _ in current }
-        do { try persist() }
-        catch { (library, collections, portraits) = before; throw error }
-        // Downloads that matched songs already kept on this iPhone are not referenced; reclaim their space.
-        var used = Set(portraits.values)
-        for row in library { for field in ["path", "artwork_path", "lyrics_path"] { if let path = row[field] as? String { used.insert(path) } } }
-        for row in collections { if let path = row["artwork_path"] as? String { used.insert(path) } }
-        for song in state["tracks"] as? [[String: Any]] ?? [] {
-            for field in ["path", "artwork_path", "lyrics_path"] {
-                if let path = song[field] as? String, !used.contains(path) { try? FileManager.default.removeItem(atPath: path) }
+            // Every listed song mapped to this library, so the standalone copy is complete and editable.
+            row["complete"] = true
+            if !collections.contains(where: { $0["id"] as? String == row["id"] as? String }) {
+                if row["artwork_path"] != nil { row["artwork_path"] = try adopt(row["artwork_path"]) }
+                collections.append(row)
             }
         }
+        for (artist, path) in state["portraits"] as? [String: String] ?? [:] where portraits[artist] == nil {
+            portraits[artist] = try adopt(path) as? String
+        }
+        do { try persist() }
+        catch { (library, collections, portraits) = before; throw error }
     }
 }

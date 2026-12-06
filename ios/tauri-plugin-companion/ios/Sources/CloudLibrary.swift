@@ -221,7 +221,8 @@ enum CloudLibrary {
     }
 
     /// `stream` keeps audio in iCloud Drive and copies only cover art and lyrics to the phone.
-    static func download(_ folder: URL, local: URL, device: UUID, updated: Date, stream: Bool = false) throws -> Data {
+    /// With `staging`, files not already on the phone are copied there until the merge adopts them.
+    static func download(_ folder: URL, local: URL, device: UUID, updated: Date, stream: Bool = false, staging: URL? = nil) throws -> Data {
         let manifest = try readManifest(folder.appendingPathComponent(device.uuidString).appendingPathExtension("json"), device: device)
         guard abs(manifest.updated.timeIntervalSince1970 - updated.timeIntervalSince1970) < 0.001 else { throw Failure("The library copy changed. Refresh the list before importing.") }
         let state = try decoded(manifest.catalogue)
@@ -235,8 +236,9 @@ enum CloudLibrary {
             }
             if let cached = resolved[descriptor.name] { return cached }
             try Task.checkCancellation()
-            let destination = local.appendingPathComponent(kind, isDirectory: true).appendingPathComponent(value)
+            var destination = local.appendingPathComponent(kind, isDirectory: true).appendingPathComponent(value)
             if (try? fingerprint(destination, kind: kind)) != descriptor {
+                if let staging { destination = staging.appendingPathComponent(kind, isDirectory: true).appendingPathComponent(value) }
                 let source = blobs.appendingPathComponent(descriptor.name)
                 if manager.isUbiquitousItem(at: source) { try? manager.startDownloadingUbiquitousItem(at: source) }
                 try coordinate(source, writing: false) { try copyVerified($0, destination, expected: descriptor, staging: local) }
