@@ -1,6 +1,33 @@
 import {test,expect} from '@playwright/test';
 import {settleAnimations} from './support/ui';
 
+for(const [preset,sceneClass] of [['beatPulse','beat-pulse-scene'],['movingIcons','moving-icons-scene']]){
+ test(`${preset} keeps the textured backdrop visible without motion and honors Album colors`,async({page})=>{
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await page.goto(`/visualizer-proof.html?lyrics=timed&${preset}=1`);
+  await page.getByRole('button',{name:'Open visualizer'}).click();
+  await page.mouse.move(400,100);
+  const scene=page.locator(`.${sceneClass}`);
+  await expect(scene).toHaveCSS('background-image',/radial-gradient.*radial-gradient.*linear-gradient/);
+  await expect(scene).toHaveCSS('animation-name','none');
+  await expect(scene).toHaveCSS('transition-duration','0s');
+  const grain=()=>scene.evaluate(el=>{
+   const layer=getComputedStyle(el,'::before');
+   return {image:layer.backgroundImage,animation:layer.animationName,pointerEvents:layer.pointerEvents};
+  });
+  const texture=await grain();
+  expect(texture).toEqual({image:expect.stringMatching(/^url\(/),animation:'none',pointerEvents:'none'});
+  const original=await scene.evaluate(el=>getComputedStyle(el).backgroundImage);
+  await page.getByRole('button',{name:'Visualizer options',exact:true}).click();
+  const albumColors=page.getByRole('switch',{name:'Album colors'});
+  await albumColors.setChecked(true);
+  await expect(scene).not.toHaveCSS('background-image',original);
+  expect(await grain()).toEqual(texture);
+  await albumColors.setChecked(false);
+  await expect(scene).toHaveCSS('background-image',original);
+ });
+}
+
 test('real word timing drives a continuous fill with room for its glow',async({page})=>{
  await page.goto('/visualizer-proof.html?lyrics=timed&lyricsCase=words');await page.getByRole('button',{name:'Open visualizer'}).click();await page.keyboard.press('Meta+b');await page.keyboard.press('Meta+b');
  await page.mouse.move(300,120);const player=page.locator('.expanded-player');await expect(player.locator('.lyric-word')).not.toHaveCount(0);

@@ -101,7 +101,14 @@ export default function VisualizerPlayer({ preferences, onPreferences, ...props 
       ? '#' + dominant.map(channel => Math.round(channel * 255).toString(16).padStart(2, '0')).join('')
       : undefined;
   }
-  const theme = { ...props.theme, '--visualizer-source': chromeColor.current ?? '#858996' } as CSSProperties;
+  const scenePalette = webPreset ? webPalette.current : undefined;
+  const toCssRgb = (rgb: number[]) => `rgb(${rgb.map(channel => Math.round(channel * 255)).join(' ')})`;
+  const theme = {
+    ...props.theme,
+    '--visualizer-source': chromeColor.current ?? '#858996',
+    '--icon-album-key': scenePalette && toCssRgb(scenePalette[0]),
+    '--icon-album-accent': scenePalette && toCssRgb(scenePalette[1]),
+  } as CSSProperties;
 
   const beat = { trackId, bpm, offset, confidence: offset === undefined ? 0 : 0.5 };
   const queueEntry = player.queue_entry_ids?.[player.queue_index ?? -1];
