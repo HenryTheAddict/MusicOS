@@ -1763,8 +1763,11 @@ extension Companion {
                 entry["name"] as? String == name &&
                 (entry["track_ids"] as? [NSNumber])?.map(\.int64Value) == mapped
             }) {
-                // The same songs arriving in a complete copy make a stored partial playlist editable again.
-                if complete && collections[match]["complete"] as? Bool == false { collections[match]["complete"] = true }
+                // The same songs arriving in a complete copy make a stored partial iCloud playlist editable again. Wi-Fi
+                // playlists stay as they are: they sync with the Mac and cannot keep iCloud-only songs.
+                if complete, collections[match]["cloud_source"] != nil, collections[match]["complete"] as? Bool == false {
+                    collections[match]["complete"] = true
+                }
                 continue
             }
             let signature = try CloudLibrary.encoded(["source": source, "id": incoming, "name": name, "songs": mapped])
