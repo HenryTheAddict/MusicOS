@@ -5,7 +5,7 @@ The wrapper affects the builder, never the delivered application.
 from pathlib import Path
 import hashlib,os,shlex,shutil,subprocess,urllib.request
 URL='https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/continuous/linuxdeploy-plugin-appimage-x86_64.AppImage'
-SHA='49d6a17160675a6bd1781699aae6bdf7692d98552e02a3671d2183d10547842e'
+SHA='31e9f25d8f6169cd27cf443facf36232f95a47dd890b007adcda375cacc1b098'
 def main():
  cache=Path(os.environ.get('XDG_CACHE_HOME',str(Path.home()/'.cache')))/'tauri'
  original=cache/'musicos-tools'/f'appimage-plugin-{SHA}.AppImage'
