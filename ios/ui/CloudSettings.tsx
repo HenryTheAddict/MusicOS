@@ -29,7 +29,8 @@ export default function CloudSettings(){
  async function run(action:string,args:Record<string,unknown>={}){
   if(pending)return;
   setPending(true);setError('');
-  try{setState(await request({action,...args}));}catch(e){setError(errorText(e));}
+  try{setState(await request({action,...args}));}
+  catch(e){setError(errorText(e));void request({action:'cloud_status'}).then(setState).catch(()=>{});}
   finally{setPending(false);}
  }
 
@@ -46,7 +47,7 @@ export default function CloudSettings(){
     </div>}
     {state.last_saved!==undefined&&<small>Last saved {new Date(state.last_saved*1000).toLocaleString()}</small>}
     <label className="phone-setting-row"><span><strong>Save in background</strong><small>Refresh this iPhone’s copy when iOS schedules library sync.</small></span>
-     <input type="checkbox" role="switch" checked={state.automatic} disabled={pending||busy} onChange={e=>void run('cloud_auto',{enabled:e.target.checked})}/></label>
+     <input type="checkbox" role="switch" checked={state.automatic} disabled={pending||busy} onChange={e=>{const enabled=e.target.checked;setState({...state,automatic:enabled});void run('cloud_auto',{enabled});}}/></label>
     <div className="phone-cloud-actions">
      <button className="phone-cloud-primary" disabled={pending||busy||!state.song_count} onClick={()=>void run('cloud_upload')}>Save library now</button>
      <button disabled={pending||busy} onClick={()=>void run('cloud_list')}>Find library copies</button>
