@@ -1652,7 +1652,7 @@ extension Companion {
                     UserDefaults.standard.set(saved.timeIntervalSince1970, forKey: "cloud-last-save")
                     let left = catalogueSongs - songs
                     self.cloudMessage = left > 0
-                        ? "Saved \(songs) songs to your Files folder. \(left) streamed songs are in a different iCloud folder and weren't included."
+                        ? "Saved \(songs) songs to your Files folder. \(left) streamed songs are in a different iCloud folder and were left out of the copy and its playlists."
                         : "Saved to your Files folder. iCloud Drive uploads the files when available."
                 } else {
                     self.cloudCopies = copies.map { ["device": $0.device.uuidString, "name": $0.name, "songs": $0.songs,
@@ -1739,5 +1739,14 @@ extension Companion {
         portraits.merge(state["portraits"] as? [String: String] ?? [:]) { current, _ in current }
         do { try persist() }
         catch { (library, collections, portraits) = before; throw error }
+        // Downloads that matched songs already kept on this iPhone are not referenced; reclaim their space.
+        var used = Set(portraits.values)
+        for row in library { for field in ["path", "artwork_path", "lyrics_path"] { if let path = row[field] as? String { used.insert(path) } } }
+        for row in collections { if let path = row["artwork_path"] as? String { used.insert(path) } }
+        for song in state["tracks"] as? [[String: Any]] ?? [] {
+            for field in ["path", "artwork_path", "lyrics_path"] {
+                if let path = song[field] as? String, !used.contains(path) { try? FileManager.default.removeItem(atPath: path) }
+            }
+        }
     }
 }

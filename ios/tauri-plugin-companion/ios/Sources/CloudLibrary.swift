@@ -195,8 +195,11 @@ enum CloudLibrary {
             row["lyrics_sha256"] = try asset(track["lyrics_path"], "lyrics")
             return row
         }
+        // Playlists only list songs this copy contains, so a partial save still imports them.
+        let saved = Set(rows.compactMap { ($0["id"] as? NSNumber)?.int64Value })
         let collections = try (state["collections"] as? [[String: Any]] ?? []).map { collection in
             var row = only(collection, collectionKeys)
+            if let ids = row["track_ids"] as? [NSNumber] { row["track_ids"] = ids.filter { saved.contains($0.int64Value) } }
             row["artwork_sha256"] = try asset(collection["artwork_path"], "artwork")
             return row
         }
