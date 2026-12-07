@@ -211,7 +211,11 @@ fn copy_verified(
         // `fs::copy` clones on APFS, Btrfs, XFS and ReFS, so the library and iCloud Drive
         // share one set of disk blocks instead of holding two copies of each song.
         fs::copy(source, &staged)?;
-        fs::File::open(&staged)?.sync_all()?;
+        // Windows only flushes a handle opened for writing.
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&staged)?
+            .sync_all()?;
         let (hash, bytes) = sha256_file(&staged, cancel)?;
         ensure!(
             hash == expected.hash && bytes as i64 == expected.bytes,
