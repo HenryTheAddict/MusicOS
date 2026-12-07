@@ -1,4 +1,5 @@
 import {expect,test} from 'vitest';import {appearance,themePalette,contrast,readableInk,defaultAppearance} from '../src/appearance';import type {Preferences} from '../src/types';
+import {defaultPreferences} from '../src/bridge';
 test('old appearance migrates to light and keeps artwork choice',()=>{expect(appearance({coverflow_colors:true} as Preferences)).toMatchObject({mode:'light',source:'artwork'});});
 test('artwork supplies distinct full-color surfaces without mutating its source',()=>{
  const art={background:'#c8ded9',blob:'#55937a',accent:'#20574d',text:'#12202a'};
@@ -63,4 +64,24 @@ test('15 percent Light artwork matches the earlier colorful palette',()=>{
   [{background:'#dddddd',blob:'#bbbbbb',accent:'#292929',text:'#12202a'},{background:'#dddddd',blob:'#bbbbbb',accent:'#535965',text:'#12202a'}],
  ];
  for(const [art,expected] of fixtures)expect(themePalette({...defaultAppearance,mode:'light',source:'artwork'},art,false)).toEqual(expected);
+});
+
+test('saved themes use the global appearance and restore the original artwork settings when deselected',()=>{
+ const artwork={...defaultAppearance,source:'artwork',mode:'system',saturation:113,tint:22} as const;
+ const profile={...defaultPreferences,appearance:artwork,custom_themes:[{id:'orchard',name:'Orchard',accent:'#ff007f',saturation:150,tint:40}],active_custom_theme:'orchard'};
+ const resolved=appearance(profile);
+ expect(resolved).toEqual({mode:'system',source:'custom',accent:'#ff007f',saturation:150,tint:40});
+ const art={background:'#c8ded9',blob:'#55937a',accent:'#20574d',text:'#12202a'};
+ const light=themePalette(resolved,art,false)!;
+ const dark=themePalette(resolved,art,true)!;
+ expect(light).toEqual(themePalette(resolved,null,false));
+ expect(dark.background).not.toBe(light.background);
+ for(const palette of [light,dark]){
+  for(const surface of [palette.background,palette.blob]){
+   expect(contrast(palette.text,surface)).toBeGreaterThanOrEqual(4.5);
+   expect(contrast(palette.accent,surface)).toBeGreaterThanOrEqual(4.5);
+  }
+ }
+ expect(appearance({...profile,active_custom_theme:null})).toBe(artwork);
+ expect(appearance({...profile,active_custom_theme:'missing'})).toBe(artwork);
 });

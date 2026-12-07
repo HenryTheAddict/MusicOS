@@ -2,7 +2,7 @@ import {native,errorText} from './bridge';
 import {dragWindow} from './windowDrag';
 import {useEffect,useRef,useState,type CSSProperties} from 'react';
 import {Icon} from './components';
-import {appearance,themePalette,readableInk,secondaryInk} from './appearance';
+import {activeCustomTheme,appearance,baseAppearance,themePalette,readableInk,secondaryInk} from './appearance';
 import {animateOwned} from './presentationMotion';
 import {product} from './product';
 import {Wordmark} from './Wordmark';
@@ -11,7 +11,7 @@ const steps=['Appearance','Music folders'];
 export default function Onboarding({preferences,artPalette,task,songs,onImport,onFinish,onDismiss}:{preferences:Preferences;artPalette?:Palette|null;task:Task;songs:number;onImport:()=>Promise<string[]>;onFinish:(preferences:Preferences,devices:boolean)=>Promise<boolean>;onDismiss:()=>void}){
  const dialog=useRef<HTMLDialogElement>(null),body=useRef<HTMLDivElement>(null),heading=useRef<HTMLHeadingElement>(null),direction=useRef(1);
  const [step,setStep]=useState(0),[draft,setDraft]=useState(preferences),[folders,setFolders]=useState<string[]>([]),[pending,setPending]=useState(false),[picking,setPicking]=useState(false),[error,setError]=useState('');
- const look=appearance(draft),[dark,setDark]=useState(()=>matchMedia('(prefers-color-scheme: dark)').matches);
+ const look=appearance(draft),custom=activeCustomTheme(draft),[dark,setDark]=useState(()=>matchMedia('(prefers-color-scheme: dark)').matches);
  useEffect(()=>{const media=matchMedia('(prefers-color-scheme: dark)'),update=()=>setDark(media.matches);media.addEventListener('change',update);return()=>media.removeEventListener('change',update);},[]);
  const palette=themePalette(look,artPalette??null,dark)??{background:'#cbf1ff',blob:'#54b9ff',accent:'#0064df',text:'#12202a'};
  const style={'--surface-color':palette.background,'--blob-color':palette.blob,'--shell-color':palette.blob,'--accent':palette.accent,'--accent-ink':readableInk(palette.accent),'--ink':palette.text,'--secondary-ink':secondaryInk(palette.text,palette.background,palette.blob,look.mode==='dark'||look.mode==='system'&&dark),'--control-surface':`color-mix(in srgb,${palette.background} 78%,${palette.blob})`,'--control-border':`color-mix(in srgb,${palette.text} 20%,transparent)`} as CSSProperties;
@@ -31,7 +31,7 @@ export default function Onboarding({preferences,artPalette,task,songs,onImport,o
      <div className="setup-preview-art"><div><Icon name="Album"/></div><div><Icon name="Song"/></div><div><Icon name="Sparklist"/></div><div><Icon name="hearted"/></div></div>
      <div className="setup-preview-player"><Icon name="Song"/><span/><Icon name="play"/></div>
     </div>
-    <div className="onboarding-preview-caption"><Icon name="Light Mode"/><span>{look.mode==='system'?'Follows your system':look.mode==='dark'?'Dark appearance':'Light appearance'}<small>{look.source==='artwork'?'Colors from your artwork':`${product.name} blue`}</small></span></div>
+    <div className="onboarding-preview-caption"><Icon name="Light Mode"/><span>{look.mode==='system'?'Follows your system':look.mode==='dark'?'Dark appearance':'Light appearance'}<small>{custom?.name??(look.source==='custom'?'Custom colors':look.source==='artwork'?'Colors from your artwork':`${product.name} blue`)}</small></span></div>
    </aside>
    <div className="onboarding-main">
     <ol className="onboarding-steps" aria-label="Setup progress">{steps.map((name,index)=><li key={name} aria-current={step===index?'step':undefined}><span>{index+1}</span>{name}</li>)}</ol>
@@ -40,8 +40,8 @@ export default function Onboarding({preferences,artPalette,task,songs,onImport,o
      {step===0?<>
       <p className="onboarding-lead">Choose how {product.name} looks. You can change these in Settings.</p>
       <label className="onboarding-name">Your name <small>Optional</small><input value={draft.display_name} maxLength={48} autoComplete="nickname" placeholder={product.defaults.libraryLabel} onChange={event=>setDraft({...draft,display_name:event.target.value.replace(/[\r\n\t]/g,'')})}/></label>
-      <fieldset><legend>Appearance</legend><div className="onboarding-choices appearance-choices">{(['system','light','dark'] as const).map(mode=><button key={mode} data-mode={mode} aria-pressed={look.mode===mode} onClick={()=>setDraft({...draft,appearance:{...look,mode}})}><span className="appearance-sample" aria-hidden="true"><i/><i/><i/></span><span>{mode==='system'?'System':mode==='light'?'Light':'Dark'}</span></button>)}</div></fieldset>
-      <fieldset><legend>Colors</legend><div className="onboarding-choices color-choices">{(['blue','artwork'] as const).map(source=><button key={source} aria-pressed={look.source===source} onClick={()=>setDraft({...draft,appearance:{...look,source}})}><span className={`setup-color-swatch ${source}`} aria-hidden="true"/>{source==='blue'?`${product.name} blue`:'From artwork'}</button>)}</div></fieldset>
+      <fieldset><legend>Appearance</legend><div className="onboarding-choices appearance-choices">{(['system','light','dark'] as const).map(mode=><button key={mode} data-mode={mode} aria-pressed={look.mode===mode} onClick={()=>setDraft({...draft,appearance:{...baseAppearance(draft),mode}})}><span className="appearance-sample" aria-hidden="true"><i/><i/><i/></span><span>{mode==='system'?'System':mode==='light'?'Light':'Dark'}</span></button>)}</div></fieldset>
+      <fieldset><legend>Colors</legend><div className="onboarding-choices color-choices">{(['blue','artwork'] as const).map(source=><button key={source} aria-pressed={look.source===source} onClick={()=>setDraft({...draft,active_custom_theme:null,appearance:{...baseAppearance(draft),source},coverflow_colors:source==='artwork'})}><span className={`setup-color-swatch ${source}`} aria-hidden="true"/>{source==='blue'?`${product.name} blue`:'From artwork'}</button>)}</div></fieldset>
      </>:<>
       <p className="onboarding-lead">Add a music folder. Your original files stay where they are.</p>
       <button className="onboarding-folder" onClick={()=>void add()} disabled={picking||task.running||pending}><Icon name="Open In Folder"/><span><strong>{picking?'Choosing a folder…':'Choose music folders'}</strong><small>Albums, artists, and songs appear in your library.</small></span><Icon name="Plus"/></button>

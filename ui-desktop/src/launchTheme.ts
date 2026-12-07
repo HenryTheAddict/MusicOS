@@ -1,4 +1,4 @@
-import {defaultAppearance,themePalette,readableInk,secondaryInk} from './appearance';
+import {appearance,defaultAppearance,themePalette,readableInk,secondaryInk} from './appearance';
 import type {Appearance,Preferences,Palette} from './types';
 declare global {interface Window {__MUSICOS_LAUNCH_APPEARANCE__?:Appearance;__MUSICOS_LAUNCH_PALETTE__?:LaunchSnapshot|null}}
 type LaunchSnapshot={appearance:Appearance;dark:boolean;palette:Palette};
@@ -12,7 +12,7 @@ export function launchAppearance():Appearance {
  try {
   const fixture=new URLSearchParams(location.search).has('fixture');
   const cached=JSON.parse(localStorage.getItem(fixture?'musicos-fixture-preferences':key)??'null');
-  const a=fixture?cached?.appearance:cached;
+  const a=fixture&&valid(cached?.appearance)?appearance(cached):cached;
   if(valid(a))return a;
   // Old fixture profiles explicitly exercise the legacy Light appearance.
   if(fixture)return {...defaultAppearance,mode:'light'};

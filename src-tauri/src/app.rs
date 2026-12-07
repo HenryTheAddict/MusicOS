@@ -2309,7 +2309,7 @@ pub fn run() {
                 eprintln!("Could not initialize desktop updates: {error:#}");
             }
             let state = AppState::new()?;
-            let launch_appearance=state.preferences.lock().unwrap_or_else(|e|e.into_inner()).appearance.clone();
+            let launch_appearance=state.preferences.lock().unwrap_or_else(|e|e.into_inner()).resolved_appearance();
             let client = state.playback.lock().unwrap_or_else(|e|e.into_inner()).client();
             client.send(LocalPlaybackCommand::SetListening(state.preferences.lock().unwrap_or_else(|e|e.into_inner()).listening.clone()))?;
             crate::activity::recover(&state.config().db_path);
