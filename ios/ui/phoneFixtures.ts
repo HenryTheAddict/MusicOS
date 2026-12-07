@@ -24,7 +24,8 @@ case 'cloud_choose':cloud={...cloud,connected:true,folder:'Music copies'};return
 case 'cloud_list':cloud={...cloud,copies:[iCloudCopy],outcome:'done'};return structuredClone(cloud);
 case 'cloud_auto':cloud.automatic=p.enabled;return structuredClone(cloud);
 case 'cloud_upload':cloud={...cloud,last_saved:1700000000,outcome:'done'};return structuredClone(cloud);
-case 'cloud_import':cloud=p.stream?{...cloud,outcome:'done',streaming_count:iCloudCopy.songs,cache_bytes:48e6,message:'In sync. Songs stream from iCloud Drive and only recent ones are kept on this iPhone.'}:{...cloud,outcome:'done',streaming_count:0,message:'In sync. Songs are available offline.'};return structuredClone(cloud);
+case 'cloud_import':cloud=p.stream?{...cloud,outcome:'done',streaming_count:iCloudCopy.songs,cache_bytes:48e6,message:'In sync. Songs stream from iCloud Drive and only recent ones are kept on this iPhone.'}:{...cloud,outcome:'done',message:'Library copy merged.'};return structuredClone(cloud);
+case 'cloud_offline':cloud={...cloud,outcome:'done',streaming_count:0,message:'In sync. Songs are available offline.'};return structuredClone(cloud);
 case 'cloud_clear_cache':cloud={...cloud,cache_bytes:0};return structuredClone(cloud);
 case 'cloud_disconnect':cloud={...cloud,connected:false,automatic:false,copies:[],message:undefined};return structuredClone(cloud);
 case 'fixture_snapshot_count':return snapshots;

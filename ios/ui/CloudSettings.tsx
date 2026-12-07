@@ -4,7 +4,7 @@ import {request,errorText} from './bridge';
 
 type LibraryCopy={device:string;name:string;songs:number;updated:number;current:boolean};
 type CloudStatus={
- phase:'idle'|'checking'|'saving'|'importing'|'error';
+ phase:'idle'|'checking'|'saving'|'importing'|'downloading'|'error';
  automatic:boolean;connected:boolean;folder?:string;last_saved?:number;
  copies:LibraryCopy[];song_count:number;streaming_count?:number;cache_bytes?:number;message?:string;
  outcome?:'done'|'cancelled'|'error';
@@ -12,7 +12,7 @@ type CloudStatus={
 // The index applied from each device, and whether its songs were left streaming.
 type Applied=Record<string,{updated:number;stream:boolean}>;
 
-const working:Record<string,string>={checking:'Checking iCloud Drive…',saving:'Saving library files…',importing:'Syncing songs from your other devices…'};
+const working:Record<string,string>={checking:'Checking iCloud Drive…',saving:'Saving library files…',importing:'Syncing songs from your other devices…',downloading:'Downloading songs for offline listening…'};
 const APPLIED='musicos-cloud-applied',STREAM='musicos-cloud-stream';
 const readApplied=():Applied=>{
  try{
@@ -60,6 +60,12 @@ export default function CloudSettings(){
     // Only a confirmed import is checkpointed, so a stopped or failed one is tried again next time.
     if(stopped.current||status.outcome!=='done')return;
     applied[copy.device]={updated:copy.updated,stream:mode};localStorage.setItem(APPLIED,JSON.stringify(applied));
+   }
+   // Songs streamed before stay in the library even when no device lists them any more, so download them directly.
+   if(!mode&&status.streaming_count){
+    await request({action:'cloud_offline'});
+    status=await settle();
+    if(stopped.current||status.outcome!=='done')return;
    }
    if(status.song_count){await request({action:'cloud_upload'});await settle();}
   }catch(e){setError(errorText(e));void request({action:'cloud_status'}).then(setState).catch(()=>{});}

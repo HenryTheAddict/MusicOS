@@ -281,6 +281,29 @@ enum CloudLibrary {
         return try encoded(["tracks": rows, "collections": collections, "portraits": portraits])
     }
 
+    /// Copies streamed songs into `staging` for offline listening, each verified against its hash, whether or not any
+    /// device's index still lists them. Songs already on the phone are reused; ones iCloud Drive cannot provide yet are
+    /// counted in `missing` and keep streaming.
+    static func offline(_ folder: URL, local: URL, songs: Set<Asset>, staging: URL) throws -> (paths: [String: String], missing: Int) {
+        let blobs = folder.appendingPathComponent("Files", isDirectory: true)
+        var paths = [String: String](), missing = 0
+        for asset in songs {
+            try Task.checkCancellation()
+            guard asset.valid, asset.kind == "audio" else { missing += 1; continue }
+            let shared = local.appendingPathComponent("audio", isDirectory: true).appendingPathComponent(asset.hash)
+            if (try? fingerprint(shared, kind: "audio")) == asset { paths[asset.hash] = shared.path; continue }
+            let destination = staging.appendingPathComponent("audio", isDirectory: true).appendingPathComponent(asset.hash)
+            let source = blobs.appendingPathComponent(asset.name)
+            if manager.isUbiquitousItem(at: source) { try? manager.startDownloadingUbiquitousItem(at: source) }
+            do {
+                try coordinate(source, writing: false) { try copyVerified($0, destination, expected: asset, staging: local) }
+                paths[asset.hash] = destination.path
+            } catch is CancellationError { throw CancellationError() }
+            catch { missing += 1 }
+        }
+        return (paths, missing)
+    }
+
     static let streamLimit: Int64 = 2 * 1024 * 1024 * 1024
 
     static var streamCache: URL {
