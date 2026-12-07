@@ -12,6 +12,7 @@ import{usePlayerHandoff}from'./usePlayerHandoff';
 import type {MetadataEntry} from './MetadataWorkspace';
 import {captureBackPage,savedBackTheme,useBackSwipe,type BackArtwork,type BackTheme} from './useBackSwipe';
 import Onboarding from './Onboarding';
+import LibraryEmptyState from './LibraryEmptyState';
 import {product} from './product';
 import {Wordmark} from './Wordmark';
 import {dropImportSource} from './importDestination';
@@ -1095,18 +1096,7 @@ export default function App() {
     );
   else if(route.view==='sparklists'||route.view==='playlists') content=<CollectionManager findRequest={findKey===findRoute?findRequest:0} library={library} items={collections} onChange={setCollections} onOpen={openCollection} actionsFor={actionsForCollection} initialTab={route.view==='sparklists'?'audio':'manual'} onCreate={createCollection} onSetup={()=>{sessionStorage.setItem('musicos-audio-page','spark');sessionStorage.setItem('musicos-settings-tab','Audio');setSection('Settings');}}/>;
   else if (!library.tracks.length && route.view!=='playlist')
-    content = (
-      <Empty
-        title="Your library starts here."
-        action={
-          <button className="primary" onClick={() => void chooseFolder()}>
-            Add a music folder
-          </button>
-        }
-      >
-        Bring your albums, artists, and favorite songs into musicOS.
-      </Empty>
-    );
+    content = <LibraryEmptyState onAddFolder={() => void chooseFolder()} />;
   else if(route.view==='playlist') {
     const item=collections.find(c=>c.id===route.id);
     const Detail=item?.kind==='audio'?AudioSparkDetail:PlaylistDetail;
