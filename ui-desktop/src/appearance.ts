@@ -1,7 +1,13 @@
 import {product} from './product';
-import type {Appearance,Palette,Preferences} from './types';
+import type {Appearance,CustomTheme,Palette,Preferences} from './types';
 export const defaultAppearance:Appearance={...product.defaults.appearance};
-export function appearance(p:Preferences):Appearance{return p.appearance??{...defaultAppearance,mode:'light',source:p.coverflow_colors?'artwork':'blue'};}
+export function baseAppearance(p:Preferences):Appearance{return p.appearance??{...defaultAppearance,mode:'light',source:p.coverflow_colors?'artwork':'blue'};}
+export function activeCustomTheme(p:Preferences):CustomTheme|undefined{return p.active_custom_theme?p.custom_themes?.find(theme=>theme.id===p.active_custom_theme):undefined;}
+export function customAppearance(mode:Appearance['mode'],{accent,saturation,tint}:Pick<CustomTheme,'accent'|'saturation'|'tint'>):Appearance{return {mode,source:'custom',accent,saturation,tint};}
+export function appearance(p:Preferences):Appearance{
+ const base=baseAppearance(p),custom=activeCustomTheme(p);
+ return custom?customAppearance(base.mode,custom):base;
+}
 const rgb=(hex:string)=>[1,3,5].map(i=>parseInt(hex.slice(i,i+2),16));
 const hex=(values:number[])=>'#'+values.map(v=>Math.round(Math.max(0,Math.min(255,v))).toString(16).padStart(2,'0')).join('');
 const mix=(a:string,b:string,amount:number)=>hex(rgb(a).map((v,i)=>v*(1-amount)+rgb(b)[i]*amount));
@@ -52,6 +58,9 @@ export function themePalette(a:Appearance,art:Palette|null,systemDark:boolean):P
  for(let n=0;n<30&&contrast(background,ink)<surfaceContrast;n++)background=mix(background,'#ffffff',.03);
  let blob=artSurface?mix('#e6ebf4',artSurface,Math.min(1,a.tint/15)):mix('#e6ebf4',color,Math.min(.6,.2+a.tint/100));
  for(let n=0;n<30&&contrast(blob,ink)<surfaceContrast;n++)blob=mix(blob,'#ffffff',.03);
+ if(a.source==='custom'){
+  for(let n=0;n<30&&Math.min(contrast(accent,background),contrast(accent,blob))<4.5;n++)accent=mix(accent,'#000000',.08);
+ }
  return {background,blob,accent,text:ink};
 }
 

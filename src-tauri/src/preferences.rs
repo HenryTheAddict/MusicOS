@@ -12,6 +12,26 @@ pub struct Appearance {pub mode:String,pub source:String,pub accent:String,pub s
 impl Default for Appearance{fn default()->Self{Self{mode:crate::product::config().defaults.appearance.mode.clone(),source:crate::product::config().defaults.appearance.source.clone(),accent:crate::product::config().defaults.appearance.accent.clone(),saturation:crate::product::config().defaults.appearance.saturation,tint:crate::product::config().defaults.appearance.tint}}}
 impl Appearance{fn normalize(mut self)->Self{if !["system","light","dark"].contains(&self.mode.as_str()){self.mode="system".into();}if !["artwork","blue","custom"].contains(&self.source.as_str()){self.source="blue".into();}if self.accent.len()!=7||!self.accent.starts_with('#')||!self.accent[1..].bytes().all(|c|c.is_ascii_hexdigit()){self.accent="#0064df".into();}self.saturation=self.saturation.min(150);self.tint=self.tint.min(40);self}}
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CustomTheme {
+    pub id: String,
+    pub name: String,
+    pub accent: String,
+    pub saturation: u16,
+    pub tint: u16,
+}
+impl CustomTheme {
+    fn appearance(&self, mode: String) -> Appearance {
+        Appearance {
+            mode,
+            source: "custom".into(),
+            accent: self.accent.clone(),
+            saturation: self.saturation,
+            tint: self.tint,
+        }
+        .normalize()
+    }
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct TrackpadFeedback {pub enabled:bool,pub beat_hover:bool,pub interactions:bool}
 impl Default for TrackpadFeedback{fn default()->Self{Self{enabled:cfg!(target_os="macos"),beat_hover:true,interactions:true}}}
@@ -31,6 +51,8 @@ pub struct Preferences {
     pub interface_percent: u16,
     pub coverflow_colors: bool,
     pub appearance:Appearance,
+    pub custom_themes: Vec<CustomTheme>,
+    pub active_custom_theme: Option<String>,
     pub artists_album_only:bool,
     pub audio_presentation: String,
     pub artwork_parallax:bool,
@@ -63,6 +85,8 @@ impl Default for Preferences {
             interface_percent: crate::product::config().defaults.interface_percent,
             coverflow_colors: false,
             appearance:Default::default(),
+            custom_themes: Vec::new(),
+            active_custom_theme: None,
             artists_album_only:false,
             audio_presentation: "sidebar".into(),
             artwork_parallax:true,
@@ -82,6 +106,13 @@ impl Default for Preferences {
     }
 }
 impl Preferences {
+    pub fn resolved_appearance(&self) -> Appearance {
+        self.active_custom_theme
+            .as_ref()
+            .and_then(|id| self.custom_themes.iter().find(|theme| &theme.id == id))
+            .map(|theme| theme.appearance(self.appearance.mode.clone()))
+            .unwrap_or_else(|| self.appearance.clone())
+    }
     /// Listening for a song: its own settings when it has them, otherwise the all-songs settings.
     pub fn listening_for(&self,track:Option<i64>)->musicos_desktop::local::listening::Listening{track.and_then(|id|self.song_listening.get(&id)).unwrap_or(&self.listening).clone()}
     pub fn normalize(mut self) -> Self {
@@ -97,7 +128,26 @@ impl Preferences {
         self.dj_config.mode = crate::dj_plan::Mode::SmartTransition;
         self.dj_config.preserve_energy = true;
         self.appearance=self.appearance.normalize();
-        self.coverflow_colors=self.appearance.source=="artwork";
+        let mut theme_ids = std::collections::HashSet::new();
+        self.custom_themes.retain_mut(|theme| {
+            theme.name = theme.name.trim().to_owned();
+            if theme.id.is_empty() || theme.name.is_empty() || !theme_ids.insert(theme.id.clone()) {
+                return false;
+            }
+            let normalized = theme.appearance(self.appearance.mode.clone());
+            theme.accent = normalized.accent;
+            theme.saturation = normalized.saturation;
+            theme.tint = normalized.tint;
+            true
+        });
+        if self
+            .active_custom_theme
+            .as_ref()
+            .is_some_and(|id| !theme_ids.contains(id))
+        {
+            self.active_custom_theme = None;
+        }
+        self.coverflow_colors = self.resolved_appearance().source == "artwork";
         if !["recent","title","artist","year_desc","year_asc"].contains(&self.library_filters.sort.as_str()){self.library_filters.sort="recent".into();}
         if !["all","lossless","lossy","mixed"].contains(&self.library_filters.quality.as_str()){self.library_filters.quality="all".into();}
         if !["all","available","unavailable"].contains(&self.library_filters.availability.as_str()){self.library_filters.availability="all".into();}
@@ -187,6 +237,13 @@ pub fn load_from(path: &Path, legacy: Option<&Path>) -> Preferences {
                 }
             }
             p.appearance=v.get("appearance").and_then(|value|serde_json::from_value(value.clone()).ok()).unwrap_or_else(||Appearance{mode:"light".into(),source:if p.coverflow_colors{"artwork"}else{"blue"}.into(),..Default::default()});
+            if let Some(themes) = v["custom_themes"].as_array() {
+                p.custom_themes = themes
+                    .iter()
+                    .filter_map(|theme| serde_json::from_value(theme.clone()).ok())
+                    .collect();
+            }
+            p.active_custom_theme = v["active_custom_theme"].as_str().map(str::to_owned);
             return p.normalize();
         }
         return Preferences::default();
@@ -285,6 +342,38 @@ mod tests {
         prefs.copy_only_non_library_drops = true;
         atomic_write_json(&path, &prefs).unwrap();
         assert!(load_from(&path, None).copy_only_non_library_drops);
+    }
+    #[test]
+    fn custom_theme_round_trip_resolves_for_launch_without_overwriting_artwork() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("prefs.json");
+        std::fs::write(&path, r##"{
+            "appearance":{"mode":"dark","source":"artwork","saturation":120,"tint":20},
+            "custom_themes":[null,{"id":"orchard","name":" Orchard ","accent":"#a63853","saturation":90,"tint":12}],
+            "active_custom_theme":"orchard"
+        }"##).unwrap();
+        let loaded = load_from(&path, None);
+        assert_eq!(loaded.custom_themes.len(), 1);
+        assert_eq!(loaded.custom_themes[0].name, "Orchard");
+        assert_eq!(
+            loaded.resolved_appearance(),
+            Appearance {
+                mode: "dark".into(),
+                source: "custom".into(),
+                accent: "#a63853".into(),
+                saturation: 90,
+                tint: 12,
+            }
+        );
+        assert!(!loaded.coverflow_colors);
+        atomic_write_json(&path, &loaded).unwrap();
+        let mut reloaded = load_from(&path, None);
+        assert_eq!(reloaded, loaded);
+        reloaded.custom_themes.clear();
+        let reloaded = reloaded.normalize();
+        assert_eq!(reloaded.active_custom_theme, None);
+        assert_eq!(reloaded.resolved_appearance(), loaded.appearance);
+        assert!(reloaded.coverflow_colors);
     }
     #[test]
     fn round_trip_and_independent_fallback() {

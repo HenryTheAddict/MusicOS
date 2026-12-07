@@ -69,6 +69,7 @@ export interface LibraryFilters {sort:'recent'|'title'|'artist'|'year_desc'|'yea
 export interface Listening {bands:3|8;gains3:number[];gains8:number[];eq_headroom?:boolean;speed:number;pitch:number;linked:boolean;reverb?:number;reverb_depth?:number;stems?:Stems}
 export type Stems='mix'|'vocals'|'instrumental';
 export interface Appearance {mode:"system"|"light"|"dark";source:"artwork"|"blue"|"custom";accent:string;saturation:number;tint:number}
+export type CustomTheme=Pick<Appearance,'accent'|'saturation'|'tint'>&{id:string;name:string};
 export interface Preferences {
   controller?:import("./controller").ControllerPreferences;
   visualizer?:import('./visualizer').VisualizerPreferences;
@@ -78,6 +79,8 @@ export interface Preferences {
   player_background?:"solid"|"flowing";
   now_playing_artwork_action?:"album"|"mini_player"|"artwork";
   appearance?:Appearance;
+  custom_themes?:CustomTheme[];
+  active_custom_theme?:string|null;
   artists_album_only?:boolean;
   listening?:Listening;
   song_listening?:Record<string,Listening>;
