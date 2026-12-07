@@ -99,7 +99,7 @@ private final class PinnedConnection: NSObject, URLSessionDelegate, URLSessionTa
     private var cloudTask: Task<Void, Never>?
     private var cloudPhase = "idle"
     private var cloudMessage: String?
-    /// How the last iCloud job ended: "done", "cancelled" or "error".
+    /// How the last iCloud job ended: "done", "partial" (some streamed songs could not be downloaded), "cancelled" or "error".
     private var cloudOutcome: String?
     private var cloudCopies: [[String: Any]] = []
     private var cloudBookmark: Data? { UserDefaults.standard.data(forKey: "cloud-folder-bookmark") }
@@ -1663,11 +1663,15 @@ extension Companion {
                 } onCancel: { worker.cancel() }
                 try Task.checkCancellation()
                 guard let self else { return }
+                var outcome = "done"
                 if action == "offline" {
                     let kept = try self.keepOffline(offline)
                     if kept > 0 { self.libraryChanged?() }
-                    if songs > 0 { throw CloudLibrary.Failure("\(kept) songs are now available offline. \(songs) are not in iCloud Drive yet and still stream; sync again later.") }
-                    self.cloudMessage = "Songs are available offline."
+                    // Songs this folder cannot provide keep streaming; the rest of the sync still goes ahead.
+                    if songs > 0 { outcome = "partial" }
+                    self.cloudMessage = songs > 0
+                        ? "\(kept) songs are now available offline. \(songs) are not in this iCloud folder yet and still stream."
+                        : "Songs are available offline."
                 } else if let imported, let device {
                     try self.mergeCloud(imported, from: device)
                     self.cloudMessage = stream ? "Library copy added. Songs stream from iCloud Drive and only recent ones are kept on this iPhone." : "Library copy merged. Songs are available offline."
@@ -1684,7 +1688,7 @@ extension Companion {
                     self.cloudMessage = copies.isEmpty ? "No library copies found in this folder yet." : nil
                 }
                 self.cloudPhase = "idle"
-                self.cloudOutcome = "done"
+                self.cloudOutcome = outcome
                 succeeded = true
             } catch is CancellationError {
                 self?.cloudPhase = "idle"

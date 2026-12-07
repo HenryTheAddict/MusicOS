@@ -7,7 +7,7 @@ type CloudStatus={
  phase:'idle'|'checking'|'saving'|'importing'|'downloading'|'error';
  automatic:boolean;connected:boolean;folder?:string;last_saved?:number;
  copies:LibraryCopy[];song_count:number;streaming_count?:number;cache_bytes?:number;message?:string;
- outcome?:'done'|'cancelled'|'error';
+ outcome?:'done'|'partial'|'cancelled'|'error';
 };
 // The index applied from each device, and whether its songs were left streaming.
 type Applied=Record<string,{updated:number;stream:boolean}>;
@@ -62,12 +62,19 @@ export default function CloudSettings(){
     applied[copy.device]={updated:copy.updated,stream:mode};localStorage.setItem(APPLIED,JSON.stringify(applied));
    }
    // Songs streamed before stay in the library even when no device lists them any more, so download them directly.
+   // Songs this folder cannot provide keep streaming without holding back the upload; the warning stays visible.
+   let warning='';
    if(!mode&&status.streaming_count){
     await request({action:'cloud_offline'});
     status=await settle();
-    if(stopped.current||status.outcome!=='done')return;
+    if(stopped.current||(status.outcome!=='done'&&status.outcome!=='partial'))return;
+    if(status.outcome==='partial')warning=status.message??'';
    }
-   if(status.song_count){await request({action:'cloud_upload'});await settle();}
+   if(status.song_count){
+    await request({action:'cloud_upload'});
+    const saved=await settle();
+    if(warning&&saved.outcome==='done')setState({...saved,message:warning});
+   }
   }catch(e){setError(errorText(e));void request({action:'cloud_status'}).then(setState).catch(()=>{});}
   finally{setPending(false);}
  }
