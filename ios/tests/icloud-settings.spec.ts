@@ -20,6 +20,9 @@ test('iCloud folder syncs one shared library on iPhone without a merge step',asy
  await expect(settings.getByText(/Last synced/)).toBeVisible();
  await settings.getByRole('button',{name:'Clear streaming cache'}).click();
  await expect(settings.getByRole('button',{name:'Clear streaming cache'})).toBeDisabled();
+ await settings.getByRole('switch',{name:/Stream from iCloud/}).uncheck();
+ await expect(settings.getByText('In sync. Songs are available offline.')).toBeVisible();
+ await expect(settings.getByText(/streaming from iCloud/)).toHaveCount(0);
  await settings.getByRole('button',{name:'Disconnect folder'}).click();
  await expect(settings.getByRole('button',{name:'Choose iCloud Drive folder'})).toBeVisible();
  expect(await settings.evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThan(2);

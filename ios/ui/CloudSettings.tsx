@@ -7,18 +7,31 @@ type CloudStatus={
  phase:'idle'|'checking'|'saving'|'importing'|'error';
  automatic:boolean;connected:boolean;folder?:string;last_saved?:number;
  copies:LibraryCopy[];song_count:number;streaming_count?:number;cache_bytes?:number;message?:string;
+ outcome?:'done'|'cancelled'|'error';
 };
+// The index applied from each device, and whether its songs were left streaming.
+type Applied=Record<string,{updated:number;stream:boolean}>;
 
 const working:Record<string,string>={checking:'Checking iCloud Drive…',saving:'Saving library files…',importing:'Syncing songs from your other devices…'};
 const APPLIED='musicos-cloud-applied',STREAM='musicos-cloud-stream';
-const readApplied=():Record<string,number>=>{try{return JSON.parse(localStorage.getItem(APPLIED)??'{}')??{};}catch{return {};}};
+const readApplied=():Applied=>{
+ try{
+  const saved=JSON.parse(localStorage.getItem(APPLIED)??'{}')??{};
+  return Object.fromEntries(Object.entries(saved).map(([device,v])=>[device,typeof v==='number'?{updated:v,stream:true}:v as Applied[string]]));
+ }catch{return {};}
+};
+// A copy needs importing when it changed, or when its songs were streamed and are now wanted offline.
+const needsImport=(copy:LibraryCopy,applied:Applied,stream:boolean)=>{
+ const seen=applied[copy.device];
+ return !copy.current&&(!seen||seen.updated!==copy.updated||(seen.stream&&!stream));
+};
 const pause=(ms:number)=>new Promise(done=>setTimeout(done,ms));
 const megabytes=(bytes:number)=>bytes<1e9?`${Math.round(bytes/1e6)} MB`:`${(bytes/1e9).toFixed(1)} GB`;
 
 export default function CloudSettings(){
  const [open,setOpen]=useState(false),[state,setState]=useState<CloudStatus>(),[pending,setPending]=useState(false);
  const [error,setError]=useState(''),[stream,setStream]=useState(()=>localStorage.getItem(STREAM)!=='false');
- const busy=!!state&&!!working[state.phase];
+ const busy=!!state&&!!working[state.phase],stopped=useRef(false);
  useEffect(()=>{
   if(!open)return;
   let active=true;
@@ -33,18 +46,20 @@ export default function CloudSettings(){
   for(;;){const status:CloudStatus=await request({action:'cloud_status'});setState(status);if(!working[status.phase])return status;await pause(900);}
  }
  // One shared library: every other device's changes are applied as they appear, then this iPhone publishes its own.
- async function sync(){
+ async function sync(mode=stream){
   if(pending)return;
-  setPending(true);setError('');
+  setPending(true);setError('');stopped.current=false;
   try{
    await request({action:'cloud_list'});
    let status=await settle();
+   if(stopped.current||status.outcome!=='done')return;
    const applied=readApplied();
-   for(const copy of status.copies.filter(c=>!c.current&&applied[c.device]!==c.updated)){
-    await request({action:'cloud_import',device:copy.device,updated:copy.updated,stream});
+   for(const copy of status.copies.filter(c=>needsImport(c,applied,mode))){
+    await request({action:'cloud_import',device:copy.device,updated:copy.updated,stream:mode});
     status=await settle();
-    if(status.phase==='error')return;
-    applied[copy.device]=copy.updated;localStorage.setItem(APPLIED,JSON.stringify(applied));
+    // Only a confirmed import is checkpointed, so a stopped or failed one is tried again next time.
+    if(stopped.current||status.outcome!=='done')return;
+    applied[copy.device]={updated:copy.updated,stream:mode};localStorage.setItem(APPLIED,JSON.stringify(applied));
    }
    if(status.song_count){await request({action:'cloud_upload'});await settle();}
   }catch(e){setError(errorText(e));void request({action:'cloud_status'}).then(setState).catch(()=>{});}
@@ -79,10 +94,10 @@ export default function CloudSettings(){
     <label className="phone-setting-row"><span><strong>Save in background</strong><small>Refresh this iPhone’s copy when iOS schedules library sync.</small></span>
      <input type="checkbox" role="switch" checked={state.automatic} disabled={pending||busy} onChange={e=>{const enabled=e.target.checked;setState({...state,automatic:enabled});void run('cloud_auto',{enabled});}}/></label>
     <label className="phone-setting-row"><span><strong>Stream from iCloud</strong><small>Songs from your other devices play from iCloud Drive instead of being stored again on this iPhone. Turn off to keep them for offline listening.</small></span>
-     <input type="checkbox" role="switch" checked={stream} disabled={pending||busy} onChange={e=>{setStream(e.target.checked);localStorage.setItem(STREAM,String(e.target.checked));}}/></label>
+     <input type="checkbox" role="switch" checked={stream} disabled={pending||busy} onChange={e=>{const on=e.target.checked;setStream(on);localStorage.setItem(STREAM,String(on));if(!on)void sync(false);}}/></label>
     <div className="phone-cloud-actions">
      <button className="phone-cloud-primary" disabled={pending||busy} onClick={()=>void sync()}>Sync now</button>
-     {busy&&<button onClick={()=>void request({action:'cloud_cancel'}).then(setState).catch(()=>{})}>Stop syncing</button>}
+     {busy&&<button onClick={()=>{stopped.current=true;void request({action:'cloud_cancel'}).then(setState).catch(()=>{});}}>Stop syncing</button>}
     </div>
     {state.copies.some(c=>!c.current)&&<ul aria-label="Devices in this library">{state.copies.filter(c=>!c.current).map(copy=><li key={copy.device}>
      <span><strong>{copy.name}</strong><small>{copy.songs} songs · Updated {new Date(copy.updated*1000).toLocaleString()}</small></span>

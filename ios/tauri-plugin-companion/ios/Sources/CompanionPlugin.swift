@@ -99,6 +99,8 @@ private final class PinnedConnection: NSObject, URLSessionDelegate, URLSessionTa
     private var cloudTask: Task<Void, Never>?
     private var cloudPhase = "idle"
     private var cloudMessage: String?
+    /// How the last iCloud job ended: "done", "cancelled" or "error".
+    private var cloudOutcome: String?
     private var cloudCopies: [[String: Any]] = []
     private var cloudBookmark: Data? { UserDefaults.standard.data(forKey: "cloud-folder-bookmark") }
     private var cloudAutomatic: Bool { UserDefaults.standard.bool(forKey: "cloud-auto-sync") }
@@ -1595,6 +1597,7 @@ extension Companion {
         result["folder"] = UserDefaults.standard.string(forKey: "cloud-folder-name")
         result["last_saved"] = UserDefaults.standard.object(forKey: "cloud-last-save")
         result["message"] = cloudMessage
+        result["outcome"] = cloudOutcome
         return result
     }
 
@@ -1602,12 +1605,14 @@ extension Companion {
         guard cloudTask == nil, let bookmark = cloudBookmark else { background?.setTaskCompleted(success: false); return }
         if action == "upload" && library.isEmpty {
             cloudPhase = "error"
+            cloudOutcome = "error"
             cloudMessage = "Download music before saving an iCloud library copy."
             background?.setTaskCompleted(success: false)
             return
         }
         cloudPhase = action == "upload" ? "saving" : action == "import" ? "importing" : "checking"
         cloudMessage = nil
+        cloudOutcome = nil
         let own = cloudDevice, name = UIDevice.current.name, local = root, catalogueSongs = library.count
         let importing = cloudImportStaging
         let catalogue: Data
@@ -1615,6 +1620,7 @@ extension Companion {
             catalogue = action == "upload" ? try CloudLibrary.encoded(["tracks": library, "collections": collections, "portraits": portraits]) : Data()
         } catch {
             cloudPhase = "error"
+            cloudOutcome = "error"
             cloudMessage = error.localizedDescription
             background?.setTaskCompleted(success: false)
             return
@@ -1664,12 +1670,15 @@ extension Companion {
                     self.cloudMessage = copies.isEmpty ? "No library copies found in this folder yet." : nil
                 }
                 self.cloudPhase = "idle"
+                self.cloudOutcome = "done"
                 succeeded = true
             } catch is CancellationError {
                 self?.cloudPhase = "idle"
+                self?.cloudOutcome = "cancelled"
                 self?.cloudMessage = "iCloud transfer cancelled."
             } catch {
                 self?.cloudPhase = "error"
+                self?.cloudOutcome = "error"
                 self?.cloudMessage = error.localizedDescription
             }
         }

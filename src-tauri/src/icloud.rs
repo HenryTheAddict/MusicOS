@@ -15,7 +15,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
     },
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 pub const LIBRARY_FOLDER: &str = "musicOS Library";
@@ -688,6 +688,9 @@ struct Inner {
     total: usize,
     /// Size and modification time of every index seen at the last sync.
     remote: Vec<(String, u64, u128)>,
+    /// Failed syncs in a row, and when the next automatic retry may start.
+    failures: u32,
+    retry_at: Option<Instant>,
 }
 
 /// Lists the device indexes in the folder cheaply, so a change on another device is noticed
@@ -824,6 +827,8 @@ impl Service {
                 inner.settings = settings;
                 inner.copies.clear();
                 inner.remote.clear();
+                inner.failures = 0;
+                inner.retry_at = None;
                 inner.message = None;
                 Some(Job::Sync)
             }
@@ -949,6 +954,8 @@ impl Service {
             Ok(message) => {
                 inner.phase = "idle".into();
                 inner.message = (!message.is_empty()).then_some(message);
+                inner.failures = 0;
+                inner.retry_at = None;
             }
             Err(_) if cancelled => {
                 inner.phase = "idle".into();
@@ -957,6 +964,13 @@ impl Service {
             Err(error) => {
                 inner.phase = "error".into();
                 inner.message = Some(format!("{error:#}"));
+                // iCloud Drive often delivers an index before its songs: forget what was seen and
+                // retry later, backing off from one minute to half an hour.
+                inner.remote.clear();
+                self.dirty.store(true, Ordering::Relaxed);
+                let wait = Duration::from_secs(60) * 2u32.pow(inner.failures.min(5));
+                inner.failures += 1;
+                inner.retry_at = Some(Instant::now() + wait);
             }
         }
     }
@@ -967,7 +981,10 @@ impl Service {
     pub fn automatic_job(&self) -> Option<Job> {
         let inner = self.lock();
         let folder = inner.settings.folder.as_ref()?.join(LIBRARY_FOLDER);
-        if !inner.settings.automatic || Self::busy(&inner) {
+        if !inner.settings.automatic
+            || Self::busy(&inner)
+            || inner.retry_at.is_some_and(|at| Instant::now() < at)
+        {
             return None;
         }
         let remote_changed = index_signature(&folder) != inner.remote;
@@ -1290,7 +1307,18 @@ mod tests {
             vec![(newer.device.clone(), unix_time(&newer))],
             "applied indexes are remembered and a newer one is applied again"
         );
+        service.finish(Err(anyhow::anyhow!("An iCloud file is still downloading.")));
+        assert!(
+            service.automatic_job().is_none(),
+            "a failed sync waits before retrying"
+        );
+        service.lock().retry_at = Some(Instant::now());
+        assert!(
+            matches!(service.automatic_job(), Some(Job::Sync)),
+            "a failed sync is retried even though no index changed"
+        );
         service.finish(Ok(String::new()));
+        assert!(service.automatic_job().is_none());
         assert_eq!(Service::open(temp.clone()).device(), device);
         service.handle(Request::Disconnect).unwrap();
         assert!(!service.status().connected && Service::open(temp.clone()).device() == device);
