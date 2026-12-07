@@ -1,5 +1,5 @@
-//! iCloud Drive library copies. The folder layout and index match the musicOS
-//! iPhone app, so a Mac or PC and an iPhone can merge each other's copies.
+//! One musicOS library shared through iCloud Drive. Each device publishes its index in the
+//! format the iPhone app reads, and every device applies the others' changes automatically.
 //! Credentials, playback state and device settings never enter the folder.
 use anyhow::{ensure, Context, Result};
 use rand::RngCore;
@@ -208,12 +208,10 @@ fn copy_verified(
             meta.is_file() && meta.len() as i64 == expected.bytes,
             "An iCloud file did not match its library index. Wait for iCloud Drive to finish and try again."
         );
-        // Never write more than the index declares, even if the file grows while copying.
-        let mut input = fs::File::open(source)?.take(expected.bytes as u64 + 1);
-        let mut output = fs::File::create(&staged)?;
-        std::io::copy(&mut input, &mut output)?;
-        output.sync_all()?;
-        drop(output);
+        // `fs::copy` clones on APFS, Btrfs, XFS and ReFS, so the library and iCloud Drive
+        // share one set of disk blocks instead of holding two copies of each song.
+        fs::copy(source, &staged)?;
+        fs::File::open(&staged)?.sync_all()?;
         let (hash, bytes) = sha256_file(&staged, cancel)?;
         ensure!(
             hash == expected.hash && bytes as i64 == expected.bytes,
@@ -521,11 +519,14 @@ pub fn download(
     cancel: &AtomicBool,
     progress: &dyn Fn(usize, usize),
 ) -> Result<Incoming> {
-    ensure!(valid_device(device), "Choose an iCloud library copy.");
+    ensure!(
+        valid_device(device),
+        "This iCloud library index is invalid."
+    );
     let manifest = read_manifest(&folder.join(format!("{device}.json")), device)?;
     ensure!(
         (unix_time(&manifest) - updated).abs() < 0.001,
-        "The library copy changed. Refresh the list before merging."
+        "Another device changed the iCloud library during this sync. It will sync again shortly."
     );
     let state: Value = serde_json::from_slice(&manifest.catalogue)
         .context("The iCloud library data is invalid.")?;
@@ -629,6 +630,8 @@ struct Settings {
     automatic: bool,
     device: String,
     last_saved: Option<f64>,
+    /// The newest index from each other device already applied here.
+    applied: BTreeMap<String, f64>,
 }
 
 #[derive(Clone, Serialize)]
@@ -660,18 +663,15 @@ pub enum Request {
     Status,
     Connect { folder: Option<PathBuf> },
     Automatic { enabled: bool },
-    Save,
-    Find,
-    Merge { device: String, updated: f64 },
+    Sync,
     Cancel,
     Disconnect,
 }
 
 /// Work the app runs off the main thread once the service accepts it.
 pub enum Job {
-    Save,
-    Find,
-    Merge { device: String, updated: f64 },
+    /// Applies other devices' changes, then publishes this library.
+    Sync,
 }
 
 #[derive(Default)]
@@ -682,6 +682,32 @@ struct Inner {
     copies: Vec<Copy>,
     completed: usize,
     total: usize,
+    /// Size and modification time of every index seen at the last sync.
+    remote: Vec<(String, u64, u128)>,
+}
+
+/// Lists the device indexes in the folder cheaply, so a change on another device is noticed
+/// without reading every index.
+fn index_signature(folder: &Path) -> Vec<(String, u64, u128)> {
+    let mut out: Vec<_> = fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let device = name.strip_suffix(".json")?;
+            let meta = entry.metadata().ok()?;
+            let modified = meta
+                .modified()
+                .ok()?
+                .duration_since(UNIX_EPOCH)
+                .ok()?
+                .as_nanos();
+            (valid_device(device) && meta.is_file()).then(|| (name, meta.len(), modified))
+        })
+        .collect();
+    out.sort();
+    out
 }
 
 #[derive(Clone)]
@@ -765,7 +791,7 @@ impl Service {
         }
     }
     fn busy(inner: &Inner) -> bool {
-        matches!(inner.phase.as_str(), "saving" | "checking" | "merging")
+        inner.phase == "syncing"
     }
     /// Applies a request and returns the background job it starts, if any.
     pub fn handle(&self, request: Request) -> Result<Option<Job>> {
@@ -787,12 +813,15 @@ impl Service {
                 ensure!(folder.is_dir(), "This folder is unavailable.");
                 let mut settings = inner.settings.clone();
                 settings.folder = Some(folder.canonicalize().unwrap_or(folder));
+                settings.automatic = true;
                 settings.last_saved = None;
+                settings.applied.clear();
                 self.persist(&settings)?;
                 inner.settings = settings;
                 inner.copies.clear();
+                inner.remote.clear();
                 inner.message = None;
-                Some(Job::Find)
+                Some(Job::Sync)
             }
             Request::Automatic { enabled } => {
                 let mut settings = inner.settings.clone();
@@ -818,18 +847,15 @@ impl Service {
             _ if inner.settings.folder.is_none() => {
                 anyhow::bail!("Choose an iCloud Drive folder first.")
             }
-            Request::Save => Some(Job::Save),
-            Request::Find => Some(Job::Find),
-            Request::Merge { device, updated } => Some(Job::Merge { device, updated }),
+            Request::Sync => Some(Job::Sync),
         };
-        if let Some(job) = &job {
-            self.cancel.store(false, Ordering::Relaxed);
-            inner.phase = match job {
-                Job::Save => "saving",
-                Job::Find => "checking",
-                Job::Merge { .. } => "merging",
+        if job.is_some() {
+            if let Some(folder) = &inner.settings.folder {
+                inner.remote = index_signature(&folder.join(LIBRARY_FOLDER));
             }
-            .into();
+            self.cancel.store(false, Ordering::Relaxed);
+            self.dirty.store(false, Ordering::Relaxed);
+            inner.phase = "syncing".into();
             inner.message = None;
             inner.completed = 0;
             inner.total = 0;
@@ -841,23 +867,8 @@ impl Service {
         inner.completed = completed;
         inner.total = total;
     }
-    pub fn saved(&self, manifest: &Manifest) {
-        let mut inner = self.lock();
-        let mut settings = inner.settings.clone();
-        settings.last_saved = Some(unix_time(manifest));
-        let _ = self.persist(&settings);
-        inner.settings = settings;
-        let copy = Copy {
-            device: manifest.device.clone(),
-            name: manifest.name.clone(),
-            songs: manifest.songs,
-            updated: unix_time(manifest),
-            current: true,
-        };
-        inner.copies.retain(|c| !c.current);
-        inner.copies.insert(0, copy);
-    }
-    pub fn found(&self, copies: &[Manifest]) {
+    /// Lists the other devices whose index changed since it was last applied here, oldest first.
+    pub fn found(&self, copies: &[Manifest]) -> Vec<(String, f64)> {
         let mut inner = self.lock();
         let own = inner.settings.device.clone();
         inner.copies = copies
@@ -870,6 +881,62 @@ impl Service {
                 current: m.device.eq_ignore_ascii_case(&own),
             })
             .collect();
+        let mut pending: Vec<_> = inner
+            .copies
+            .iter()
+            .filter(|c| !c.current)
+            .filter(|c| {
+                inner
+                    .settings
+                    .applied
+                    .get(&c.device.to_ascii_uppercase())
+                    .is_none_or(|seen| (c.updated - seen).abs() >= 0.001)
+            })
+            .map(|c| (c.device.clone(), c.updated))
+            .collect();
+        pending.sort_by(|a, b| a.1.total_cmp(&b.1));
+        pending
+    }
+    /// Records that a device's index is now part of this library.
+    pub fn applied(&self, device: &str, updated: f64) {
+        let mut inner = self.lock();
+        let mut settings = inner.settings.clone();
+        settings
+            .applied
+            .insert(device.to_ascii_uppercase(), updated);
+        let _ = self.persist(&settings);
+        inner.settings = settings;
+    }
+    pub fn saved(&self, manifest: &Manifest) {
+        let mut inner = self.lock();
+        let mut settings = inner.settings.clone();
+        settings.last_saved = Some(now_unix());
+        let _ = self.persist(&settings);
+        inner.settings = settings;
+        let copy = Copy {
+            device: manifest.device.clone(),
+            name: manifest.name.clone(),
+            songs: manifest.songs,
+            updated: unix_time(manifest),
+            current: true,
+        };
+        inner.copies.retain(|c| !c.current);
+        inner.copies.insert(0, copy);
+        // This device's own save is not a remote change.
+        let own = format!("{}.json", manifest.device);
+        if let Some(folder) = inner
+            .settings
+            .folder
+            .as_ref()
+            .map(|f| f.join(LIBRARY_FOLDER))
+        {
+            let fresh = index_signature(&folder)
+                .into_iter()
+                .find(|entry| entry.0 == own);
+            inner.remote.retain(|entry| entry.0 != own);
+            inner.remote.extend(fresh);
+            inner.remote.sort();
+        }
     }
     pub fn finish(&self, result: Result<String>) {
         let mut inner = self.lock();
@@ -881,7 +948,7 @@ impl Service {
             }
             Err(_) if cancelled => {
                 inner.phase = "idle".into();
-                inner.message = Some("iCloud transfer cancelled.".into());
+                inner.message = Some("iCloud sync stopped.".into());
             }
             Err(error) => {
                 inner.phase = "error".into();
@@ -892,19 +959,19 @@ impl Service {
     pub fn mark_dirty(&self) {
         self.dirty.store(true, Ordering::Relaxed);
     }
-    /// Takes a pending automatic save once the library has changed and nothing else runs.
+    /// Takes a pending sync once this library or another device's index has changed.
     pub fn automatic_job(&self) -> Option<Job> {
         let inner = self.lock();
-        if !inner.settings.automatic
-            || inner.settings.folder.is_none()
-            || Self::busy(&inner)
-            || !self.dirty.load(Ordering::Relaxed)
-        {
+        let folder = inner.settings.folder.as_ref()?.join(LIBRARY_FOLDER);
+        if !inner.settings.automatic || Self::busy(&inner) {
+            return None;
+        }
+        let remote_changed = index_signature(&folder) != inner.remote;
+        if !remote_changed && !self.dirty.load(Ordering::Relaxed) {
             return None;
         }
         drop(inner);
-        self.dirty.store(false, Ordering::Relaxed);
-        self.handle(Request::Save).ok().flatten()
+        self.handle(Request::Sync).ok().flatten()
     }
 }
 
@@ -1145,14 +1212,15 @@ mod tests {
     }
 
     #[test]
-    fn service_runs_one_transfer_at_a_time_and_keeps_its_device_identity() {
+    fn service_syncs_one_job_at_a_time_and_keeps_its_device_identity() {
         let temp = std::env::temp_dir().join(format!("musicos-icloud-{}", new_device_id()));
-        fs::create_dir_all(temp.join("drive")).unwrap();
+        let library = temp.join("drive").join(LIBRARY_FOLDER);
+        fs::create_dir_all(&library).unwrap();
         let service = Service::open(temp.clone());
         let device = service.device();
         assert!(
-            service.handle(Request::Save).is_err(),
-            "saving needs a folder"
+            service.handle(Request::Sync).is_err(),
+            "syncing needs a folder"
         );
         assert!(matches!(
             service
@@ -1160,24 +1228,66 @@ mod tests {
                     folder: Some(temp.join("drive"))
                 })
                 .unwrap(),
-            Some(Job::Find)
+            Some(Job::Sync)
         ));
         assert!(
-            service.handle(Request::Save).unwrap().is_none(),
-            "a transfer is already running"
+            service.status().automatic,
+            "connecting keeps the library in sync"
+        );
+        assert!(
+            service.handle(Request::Sync).unwrap().is_none(),
+            "a sync is already running"
         );
         service.finish(Ok(String::new()));
-        service
-            .handle(Request::Automatic { enabled: true })
-            .unwrap();
-        assert!(matches!(service.automatic_job(), Some(Job::Save)));
-        service.finish(Ok("Saved".into()));
         assert!(
             service.automatic_job().is_none(),
-            "nothing changed since the last save"
+            "nothing changed since the last sync"
         );
+        service.mark_dirty();
+        assert!(matches!(service.automatic_job(), Some(Job::Sync)));
+        service.finish(Ok("Synced".into()));
+        assert!(service.automatic_job().is_none());
+        let phone = Manifest {
+            version: 1,
+            device: "3F2504E0-4F89-41D3-9A0C-0305E82C3301".into(),
+            name: "Henry’s iPhone".into(),
+            updated: 100.,
+            songs: 0,
+            assets: vec![],
+            catalogue: b"{}".to_vec(),
+        };
+        fs::write(
+            library.join(format!("{}.json", phone.device)),
+            serde_json::to_vec(&phone).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            matches!(service.automatic_job(), Some(Job::Sync)),
+            "a change on another device starts a sync"
+        );
+        let own = Manifest {
+            device: device.clone(),
+            name: "This Mac".into(),
+            ..phone.clone()
+        };
+        assert_eq!(
+            service.found(&[phone.clone(), own.clone()]),
+            vec![(phone.device.clone(), unix_time(&phone))],
+            "only other devices are applied"
+        );
+        service.applied(&phone.device, unix_time(&phone));
+        assert!(service.found(&[phone.clone(), own]).is_empty());
+        let newer = Manifest {
+            updated: 200.,
+            ..phone.clone()
+        };
+        assert_eq!(
+            Service::open(temp.clone()).found(&[newer.clone()]),
+            vec![(newer.device.clone(), unix_time(&newer))],
+            "applied indexes are remembered and a newer one is applied again"
+        );
+        service.finish(Ok(String::new()));
         assert_eq!(Service::open(temp.clone()).device(), device);
-        assert!(Service::open(temp.clone()).status().automatic);
         service.handle(Request::Disconnect).unwrap();
         assert!(!service.status().connected && Service::open(temp.clone()).device() == device);
         let _ = fs::remove_dir_all(temp);

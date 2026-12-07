@@ -264,10 +264,10 @@ export type IntegrationRequest =
   | { action: "disconnect_lastfm" };
 
 export interface ICloudCopy {device:string;name:string;songs:number;updated:number;current:boolean}
-export interface ICloudStatus {phase:'idle'|'saving'|'checking'|'merging'|'error';automatic:boolean;connected:boolean;detected:boolean;folder:string|null;last_saved:number|null;copies:ICloudCopy[];completed:number;total:number;message:string|null}
+export interface ICloudStatus {phase:'idle'|'syncing'|'error';automatic:boolean;connected:boolean;detected:boolean;folder:string|null;last_saved:number|null;copies:ICloudCopy[];completed:number;total:number;message:string|null}
 export type ICloudRequest =
   | {action:'status'} | {action:'connect';folder?:string} | {action:'automatic';enabled:boolean}
-  | {action:'save'} | {action:'find'} | {action:'merge';device:string;updated:number}
+  | {action:'sync'}
   | {action:'cancel'} | {action:'disconnect'};
 
 export interface SparkDefinition {name:string;match_mode:'all'|'any';rules:{field:string;op:string;value:string}[];limit:number|null}

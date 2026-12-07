@@ -11,26 +11,27 @@ const idle:ICloudStatus={phase:'idle',automatic:false,connected:false,detected:t
 const phone={device:'3F2504E0-4F89-41D3-9A0C-0305E82C3301',name:'Henry’s iPhone',songs:42,updated:1_790_000_000,current:false};
 const connected:ICloudStatus={...idle,connected:true,folder:'iCloud Drive',copies:[phone,{...phone,device:'A',name:'This Mac',current:true}]};
 afterEach(()=>{cleanup();mocks.call.mockReset();mocks.open.mockReset();});
-it('connects to the detected iCloud Drive and merges a reviewed iPhone copy',async()=>{
- mocks.call.mockImplementation((_:string,args:{request:{action:string}})=>Promise.resolve(args.request.action==='status'?idle:connected));
+it('connects to the detected iCloud Drive and syncs one shared library without a merge step',async()=>{
+ mocks.call.mockImplementation((_:string,args:{request:{action:string}})=>Promise.resolve(args.request.action==='status'?idle:{...connected,automatic:true}));
  render(<ICloudSync/>);
  fireEvent.click(await screen.findByRole('button',{name:'Use iCloud Drive'}));
  await waitFor(()=>expect(mocks.call).toHaveBeenCalledWith('icloud_sync',{request:{action:'connect'}}));
- const copies=await screen.findByRole('list',{name:'Library copies'});
- expect(screen.getByRole('button',{name:'Transfer library to iCloud'})).toBeInTheDocument();expect(screen.getByText(/Lossless: original files are copied bit-for-bit/)).toBeInTheDocument();
- expect(copies.textContent).toContain('Henry’s iPhone');expect(copies.textContent).not.toContain('This Mac');
- fireEvent.click(screen.getByRole('button',{name:'Review'}));
- fireEvent.click(screen.getByRole('button',{name:'Merge into this library'}));
- await waitFor(()=>expect(mocks.call).toHaveBeenCalledWith('icloud_sync',{request:{action:'merge',device:phone.device,updated:phone.updated}}));
+ const devices=await screen.findByRole('list',{name:'Devices in this library'});
+ expect(screen.getByText(/Songs already in iCloud Drive are not copied again/)).toBeInTheDocument();
+ expect(devices.textContent).toContain('Henry’s iPhone');expect(devices.textContent).not.toContain('This Mac');
+ expect(screen.queryByRole('button',{name:'Review'})).toBeNull();expect(screen.queryByText(/Merge/)).toBeNull();
+ expect(screen.getByRole('switch',{name:'Keep in sync'})).toBeChecked();
+ fireEvent.click(screen.getByRole('button',{name:'Sync now'}));
+ await waitFor(()=>expect(mocks.call).toHaveBeenCalledWith('icloud_sync',{request:{action:'sync'}}));
 });
 it('chooses another folder and shows transfer progress with a stop control',async()=>{
  mocks.open.mockResolvedValue('/Volumes/Cloud/Music');
- mocks.call.mockImplementation((_:string,args:{request:{action:string}})=>Promise.resolve(args.request.action==='status'?{...idle,detected:false}:{...connected,phase:'saving',completed:3,total:10}));
+ mocks.call.mockImplementation((_:string,args:{request:{action:string}})=>Promise.resolve(args.request.action==='status'?{...idle,detected:false}:{...connected,phase:'syncing',completed:3,total:10}));
  render(<ICloudSync/>);
  fireEvent.click(await screen.findByRole('button',{name:'Choose iCloud Drive folder…'}));
  await waitFor(()=>expect(mocks.call).toHaveBeenCalledWith('icloud_sync',{request:{action:'connect',folder:'/Volumes/Cloud/Music'}}));
  expect(await screen.findByText(/3 of 10 songs/)).toBeInTheDocument();
- expect(screen.getByText(/Transferring to iCloud Drive/)).toBeInTheDocument();
+ expect(screen.getByText(/Syncing with iCloud Drive/)).toBeInTheDocument();
  fireEvent.click(screen.getByRole('button',{name:'Stop'}));
  await waitFor(()=>expect(mocks.call).toHaveBeenCalledWith('icloud_sync',{request:{action:'cancel'}}));
 });
