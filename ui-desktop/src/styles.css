@@ -1056,6 +1056,50 @@ strong {
   max-width: 24rem;
   color: #285773;
 }
+.library-empty {
+  display: grid;
+  justify-items: start;
+  gap: 0.5rem;
+  max-inline-size: 26rem;
+  padding: 1rem;
+  border: 1px solid var(--control-border);
+  border-radius: 1rem;
+  background: var(--surface-color);
+  color: var(--ink);
+  text-align: left;
+}
+.library-empty > .icon {
+  width: 2.5rem;
+  height: 2.5rem;
+  color: var(--secondary-ink);
+}
+.library-empty h2 {
+  font-size: 1.25rem;
+  line-height: 1.2;
+  font-weight: 700;
+}
+.library-empty p {
+  color: var(--secondary-ink);
+  font-size: 0.875rem;
+  line-height: 1.4;
+}
+.library-empty > .primary {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 44px;
+  margin-top: 0.25rem;
+  font-weight: 650;
+  text-align: left;
+}
+.library-empty > .primary > .icon {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+}
+.library-empty > .primary:focus-visible {
+  outline-color: var(--accent);
+}
 .loading {
   padding: 3rem 1rem;
   text-align: center;

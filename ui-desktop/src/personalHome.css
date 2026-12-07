@@ -28,7 +28,7 @@
 .home-section { min-width:0; }
 .home-section>header { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:.5rem; margin-bottom:.5rem; }
 .home-section h2 { margin:0; font-size:1rem; line-height:1.25; font-weight:700; letter-spacing:-.02em; }
-.home-section>header>button,.home-collection-actions>button,.home-view-all,.home-create>.menu-trigger,.home-empty>button {
+.home-section>header>button,.home-collection-actions>button,.home-view-all,.home-create>.menu-trigger {
   display:inline-flex; align-items:center; justify-content:center; gap:.375rem; flex:none;
   min-height:44px; padding:.5rem .75rem; border:1px solid var(--control-border); border-radius:.75rem;
   background:var(--control-surface); color:var(--ink); font-size:.75rem;
@@ -42,7 +42,7 @@
 .home-favorites small { color:var(--secondary-ink); font-size:.6875rem; font-weight:400; font-variant-numeric:tabular-nums; }
 .home-create { display:flex; flex:none; }
 .home-create>.menu-trigger { background:var(--accent); color:var(--accent-ink); border-color:transparent; }
-.home-create .icon,.home-empty>button>.icon { width:1.125rem; height:1.125rem; }
+.home-create .icon { width:1.125rem; height:1.125rem; }
 .home-collection-toolbar { display:flex; min-width:0; margin-bottom:.625rem; }
 .home-tabs { display:inline-flex; flex-wrap:wrap; gap:.125rem; max-width:100%; padding:.25rem; border-radius:.875rem; background:var(--control-surface); }
 .home-tabs>button { min-height:44px; padding:.375rem .75rem; border:0; border-radius:.625rem; background:transparent; color:var(--secondary-ink); font-size:.75rem; font-weight:600; white-space:nowrap; }
@@ -108,10 +108,6 @@
 .home-recent>[data-action-surface]>.menu-trigger { position:static; opacity:1; flex:none; }
 .personal-home .icon-button { display:grid; place-items:center; flex:0 0 2.75rem; width:2.75rem; height:2.75rem; padding:.375rem; border-radius:.65rem; background:transparent; }
 .personal-home .icon-button>.icon { width:1.75rem; height:1.75rem; }
-.home-empty { padding:1rem 0; }
-.home-empty>.icon { width:3rem; height:3rem; color:var(--secondary-ink); }
-.home-empty h2 { font-size:1.25rem; }
-.home-empty p { color:var(--secondary-ink); font-size:.8125rem; }
 .personal-home button { transition:background-color 140ms ease-out,opacity 140ms ease-out; box-shadow:none; }
 .personal-home button:hover:not(:disabled) { filter:none; }
 .home-tabs>button:hover,.home-section>header>button:hover,.home-collection-actions>button:hover,.home-favorites:hover,.home-view-all:hover { background:var(--control-hover,var(--control-surface)); }

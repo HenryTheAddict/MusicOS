@@ -2,6 +2,34 @@ import {test,expect} from '@playwright/test';
 import {setPlayerView} from './support/ui';
 const collections=[{id:'playlist/1',name:'Road home',track_ids:[1,2,3],kind:'manual',spark:null,artwork_choice:'collage'},{id:'audio/1',name:'Late evening',track_ids:[13,14,15],kind:'audio',spark:null,artwork_choice:'auto/2'},{id:'spark/1',name:'Always favorites',track_ids:[1,13],kind:'rule',spark:{name:'Always favorites',rules:[]},artwork_choice:'auto/1'}];
 async function seed(page:import('@playwright/test').Page){await page.addInitScript(items=>{localStorage.setItem('musicos-fixture-collections',JSON.stringify(items));localStorage.setItem('musicos-fixture-home-activity',JSON.stringify({frequent:[{id:13,plays:18},{id:1,plays:5}],recent:[13,1,2]}));},collections);}
+for(const mode of ['light','dark'])test(`Home and Albums share a readable empty library and folder action in ${mode} mode`,async({page})=>{
+ await page.addInitScript(mode=>{
+  localStorage.setItem('musicos-fixture-setup-version','1');
+  localStorage.setItem('musicos-fixture-preferences',JSON.stringify({appearance:{mode,source:'blue',accent:'#0064df',saturation:100,tint:15}}));
+ },mode);
+ await page.goto('/?fixture=1&newUser=1');
+ await expect(page.locator('.app-shell')).toHaveAttribute('data-theme-mode',mode);
+ const empty=page.getByRole('region',{name:'Your library is empty',exact:true});
+ const subtitle=empty.getByText('Add a folder to browse your albums, artists, and songs.',{exact:true});
+ for(const route of ['home','albums']){
+  if(route==='albums')await page.getByRole('navigation',{name:'Library',exact:true}).getByRole('button',{name:'Albums',exact:true}).click();
+  await expect(page.locator('.personal-home')).toHaveCount(route==='home'?1:0);
+  await expect(subtitle).toBeVisible();
+  expect(await subtitle.evaluate(element=>{
+   const luminance=(color:string)=>color.match(/[\d.]+/g)!.slice(0,3).map(channel=>{
+    const value=Number(channel)/255;
+    return value<=0.04045?value/12.92:((value+0.055)/1.055)**2.4;
+   }).reduce((sum,value,index)=>sum+value*[0.2126,0.7152,0.0722][index],0);
+   const colors=[getComputedStyle(element).color,getComputedStyle(element.parentElement!).backgroundColor];
+   if(!colors.every(color=>color.startsWith('rgb(')))return 0;
+   const [dark,light]=colors.map(luminance).sort((a,b)=>a-b);
+   return (light+0.05)/(dark+0.05);
+  })).toBeGreaterThanOrEqual(4.5);
+  await empty.getByRole('button',{name:'Add a music folder',exact:true}).click();
+  await expect(page.getByRole('alert')).toHaveText(/Open the musicOS desktop app to add your music\./);
+  await page.getByRole('button',{name:'Dismiss error',exact:true}).click();
+ }
+});
 test('personal home is the first destination and connects listening, albums and saved collections',async({page})=>{
  await seed(page);await page.goto('/?fixture=1');const home=page.locator('.personal-home');await expect(home.getByRole('heading',{name:"Henry",exact:true,level:1})).toBeVisible();await expect(home.getByRole('heading',{name:'In rotation',exact:true})).toBeVisible();await expect(home.getByRole('region',{name:'Frequently played albums'}).getByRole('button').nth(1)).toHaveAttribute('aria-label','Open Cardboard Carnivals');await expect(home.getByRole('region',{name:'Recently played'}).getByRole('button',{name:/Play/})).toHaveCount(3);await expect(home.getByRole('region',{name:'Recommended Sparklists'})).toContainText('Late evening');await page.screenshot({path:'out/rebuild-qa/personal-home-top.png',animations:'disabled'});
  const original=await page.evaluate(()=>localStorage.getItem('musicos-fixture-collections'));await home.getByRole('button',{name:'Show Sparklists',exact:true}).click();const saved=home.locator('.home-collection-grid');await expect(saved.getByRole('button',{name:/Late evening/})).toHaveCount(2);await expect(saved.getByRole('button',{name:/Road home/})).toHaveCount(0);await saved.getByRole('button',{name:/Late evening Sparklist/}).click();await expect(page.getByRole('heading',{name:'Late evening',exact:true})).toBeVisible();await page.getByRole('button',{name:'Back to Home',exact:true}).click();await expect(home.getByRole('button',{name:'Show Sparklists',exact:true})).toHaveAttribute('aria-pressed','true');expect(await page.evaluate(()=>localStorage.getItem('musicos-fixture-collections'))).toBe(original);
