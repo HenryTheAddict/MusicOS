@@ -89,6 +89,20 @@ impl Default for StemSeparator {
 }
 
 impl StemSeparator {
+    pub(super) fn with_delay(stems: Stems) -> Self {
+        Self {
+            target: stems,
+            mode: if stems == Stems::Mix {
+                Stems::Vocals
+            } else {
+                stems
+            },
+            mix: if stems == Stems::Mix { 0. } else { 1. },
+            delayed: true,
+            ..Self::default()
+        }
+    }
+
     pub fn set(&mut self, stems: Stems) {
         if stems == self.target {
             return;

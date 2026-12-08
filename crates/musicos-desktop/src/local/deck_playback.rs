@@ -1,13 +1,13 @@
 //! One desktop output, two streaming decoder workers, and a sample-clocked mixer.
 use super::dj_audio::{self, Command, Frame, Schedule, Tail, RATE};
-use super::{ai_stems::Render, decoded_audio, resample::ResampledFrames, stems::Stems};
+use super::{ai_stems::progressive::{Cache, PlayableCaches, Source as StemSource}, decoded_audio, resample::ResampledFrames, stems::Stems};
 use anyhow::{Context, Result};
 use musicos_init::{audio::LoopMode, database::Track};
 use rodio::Source;
 use std::{
     sync::{
         atomic::{AtomicU64, Ordering},
-        mpsc, Arc, Mutex, Weak,
+        mpsc, Arc, Mutex,
     },
     thread,
     time::Duration,
@@ -45,7 +45,6 @@ struct Load {
     transpose: f32,
     generation: u64,
     skip_silence: bool,
-    stem_render: Option<(Arc<Render>, Stems)>,
 }
 struct Deck {
     load: mpsc::Sender<Load>,
@@ -55,7 +54,7 @@ struct Deck {
     skip_silence: bool,
     decode_progress: Arc<AtomicU64>,
     source_origin: Arc<Mutex<(u64, f32)>>,
-    stem_render: Option<(Weak<Render>, Stems)>,
+    stem_mode: Arc<Mutex<Stems>>,
 }
 
 const SILENCE_PEAK: f32 = 0.001;
@@ -68,8 +67,8 @@ struct SilenceFilter {
 }
 
 impl SilenceFilter {
-    fn push(&mut self, frame: Frame, step: f64, mut emit: impl FnMut(Frame) -> bool) -> bool {
-        if frame.samples.iter().all(|sample| sample.abs() <= SILENCE_PEAK) {
+    fn push(&mut self, frame: Frame, silent: bool, step: f64, mut emit: impl FnMut(Frame) -> bool) -> bool {
+        if silent {
             if self.skipped_tail.is_some()
                 || self.pending.first().is_some_and(|first| {
                     frame.source_frame - first.source_frame + step >= MIN_SILENCE_FRAMES
@@ -128,7 +127,7 @@ pub struct DesktopPlayer {
     control: dj_audio::Control,
     decks: Vec<Deck>,
     decoder_active: Arc<std::sync::atomic::AtomicBool>,
-    stem_render: Option<Arc<Render>>,
+    stem_caches: PlayableCaches,
     errors: Arc<Mutex<Option<String>>>,
     queue: Vec<Entry>,
     current: Option<usize>,
@@ -164,6 +163,7 @@ pub struct DesktopPlayer {
     pub pins: std::collections::BTreeSet<u64>,
     pub arranged: std::collections::BTreeSet<u64>,
     pub plan_revision: u64,
+    pub last_seek: (u64, f32),
 }
 impl DesktopPlayer {
     pub fn new() -> Self {
@@ -175,6 +175,7 @@ impl DesktopPlayer {
         let errors = Arc::new(Mutex::new(None));
         let mut decks = Vec::new();
         let decoder_active = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stem_caches = PlayableCaches::default();
         for (index, mut producer) in producers.into_iter().enumerate() {
             let (tx, rx) = mpsc::channel::<Load>();
             let generation = Arc::new(AtomicU64::new(0));
@@ -188,14 +189,16 @@ impl DesktopPlayer {
             let worker_progress = decode_progress.clone();
             let source_origin = Arc::new(Mutex::new((0, 0.)));
             let worker_origin = source_origin.clone();
+            let caches = stem_caches.clone();
+            let stem_mode = Arc::new(Mutex::new(Stems::Mix));
+            let worker_stem_mode = stem_mode.clone();
             let worker = thread::Builder::new()
                 .name(format!("musicos-deck-{index}"))
                 .spawn(move || {
                     while let Ok(load) = rx.recv() {
                         if token.load(Ordering::Acquire)!=load.generation {continue;}
                         let result = (|| -> Result<()> {
-                            let render_path = load.stem_render.as_ref().and_then(|(render, mode)| render.path(*mode));
-                            let path = render_path.as_deref().unwrap_or_else(|| std::path::Path::new(&load.path));
+                            let path = std::path::Path::new(&load.path);
                             let mut decoder = decoded_audio::open(path)?;
                             let mut skip = 0;
                             if load.start > 0.
@@ -206,18 +209,31 @@ impl DesktopPlayer {
                                 decoder=decoded_audio::open(path)?;
                                 skip = (load.start * RATE as f32) as usize;
                             }
-                            let mut source = deck_frames(decoder).skip(skip);
+                            let source = deck_frames(decoder).skip(skip);
+                            let mode = *worker_stem_mode.lock().unwrap_or_else(|e|e.into_inner());
+                            let (mut source, mut audition) = if load.entry_key == 0 {
+                                (None, Some(source.map(|frame| (frame, false, frame))))
+                            } else {
+                                (Some(StemSource::new(source, caches.clone(), path.into(), mode, load.start, RATE)), None)
+                            };
                             let mut stretch = signalsmith_stretch::Stretch::preset_default(2, RATE);
                             stretch.set_transpose_factor(load.transpose, None);
                             let mut tempo = (worker_parameters.lock().unwrap_or_else(|e|e.into_inner()).0).clamp(0.47, 2.12);
                             let mut transpose=load.transpose;
                             let mut processing=(tempo-1.).abs()>0.0001||(transpose-1.).abs()>0.0001;
                             let mut position = load.start as f64 * RATE as f64;
+                            let mut input_position = position;
+                            let transitions = std::cell::RefCell::new(std::collections::VecDeque::<(f64, bool)>::new());
+                            let mut input_ai = false;
+                            let mut output_ai = false;
+                            let mix_silence = std::cell::RefCell::new(std::collections::VecDeque::new());
+                            let mut last_mix_silent = true;
                             let delay=stretch.output_latency();
                             let mut dry=vec![[0_f32;2];delay.max(1)];
                             let mut dry_at=0;
                             let mut wet=if processing {1_f32}else{0_f32};
                             let mut latency=delay;
+                            let output_steps = std::cell::RefCell::new(std::collections::VecDeque::new());
                             let mut silence = load.skip_silence.then(SilenceFilter::default);
                             let mut capture_origin = load.skip_silence && load.start == 0.;
                             let mut emit = |mut frame: Frame| -> bool {
@@ -256,15 +272,31 @@ impl DesktopPlayer {
                                         latency -= 1;
                                         continue;
                                     }
+                                    let step = output_steps.borrow_mut().pop_front().unwrap_or(f64::from(rate));
+                                    let mut transitions = transitions.borrow_mut();
+                                    while transitions.front().is_some_and(|(at, _)| *at <= position) {
+                                        output_ai = transitions.pop_front().unwrap().1;
+                                    }
                                     let frame = Frame {
                                         samples: [pair[0], pair[1]],
                                         source_frame: position,
                                         generation: load.generation,
                                         listening_revision:revision,
+                                        ai_stems:output_ai,
                                     };
-                                    position += rate as f64;
+                                    position += step;
                                     let sent = match &mut silence {
-                                        Some(filter) => filter.push(frame, rate as f64, &mut emit),
+                                        Some(filter) => {
+                                            let mut samples = mix_silence.borrow_mut();
+                                            let mut silent = None;
+                                            while samples.front().is_some_and(|&(at, _)| at < position) {
+                                                last_mix_silent = samples.pop_front().unwrap().1;
+                                                silent = Some(silent.unwrap_or(true) && last_mix_silent);
+                                            }
+                                            let silent = silent.unwrap_or(last_mix_silent)
+                                                && frame.samples.iter().all(|sample| sample.abs() <= SILENCE_PEAK);
+                                            filter.push(frame, silent, step, &mut emit)
+                                        }
                                         None => emit(frame),
                                     };
                                     if !sent { return false; }
@@ -289,13 +321,29 @@ impl DesktopPlayer {
                                 // Some decoders report a zero size_hint halfway through a frame.
                                 // Read the samples themselves before calling it finished.
                                 input.clear();
-                                for frame in source.by_ref().take(512) {
+                                if let Some(source) = &mut source {
+                                    source.set_mode(*worker_stem_mode.lock().unwrap_or_else(|e|e.into_inner()));
+                                }
+                                let frames = std::iter::from_fn(|| match &mut source {
+                                    Some(source) => source.next(),
+                                    None => audition.as_mut()?.next(),
+                                });
+                                for (frame, ai, mix) in frames.take(512) {
+                                    if ai != input_ai {
+                                        transitions.borrow_mut().push_back((input_position, ai));
+                                        input_ai = ai;
+                                    }
+                                    if load.skip_silence {
+                                        mix_silence.borrow_mut().push_back((input_position, mix.iter().all(|sample| sample.abs() <= SILENCE_PEAK)));
+                                    }
+                                    input_position += 1.;
                                     input.extend_from_slice(&frame);
                                 }
                                 if input.is_empty() {
                                     break;
                                 }
-                                let frames=((input.len()/2) as f32/tempo).round() as usize;
+                                let (frames, step) = stretch_timing(input.len() / 2, tempo);
+                                output_steps.borrow_mut().extend(std::iter::repeat_n(step, frames));
                                 output.resize(frames * 2, 0.);
                                 // Keep the stretch processor warm during PCM bypass too.
                                 // The first speed change should not wake it up from scratch.
@@ -341,7 +389,7 @@ impl DesktopPlayer {
                 skip_silence: false,
                 decode_progress,
                 source_origin,
-                stem_render: None,
+                stem_mode,
             });
         }
         let output = super::audio_output::AudioOutput::new(mixer);
@@ -351,7 +399,7 @@ impl DesktopPlayer {
             control,
             decks,
             decoder_active,
-            stem_render: None,
+            stem_caches,
             errors,
             queue: vec![],
             current: None,
@@ -384,6 +432,7 @@ impl DesktopPlayer {
             pins: Default::default(),
             arranged: Default::default(),
             plan_revision: 0,
+            last_seek: (0, 0.),
         }
     }
     fn wake_decoders(&self) {
@@ -446,37 +495,29 @@ impl DesktopPlayer {
     }
     fn load(&mut self, deck: usize, track: Track, start: f32, tempo: f32, key: u64)->Result<()> {
         anyhow::ensure!(self.control.commands.slots()>=2,"Audio controls are busy; retry preparation");
-        let stem_render = self.render_for(&track, key).map(|(render, mode)| (render.clone(), mode));
+        let stems = if key == 0 { Stems::Mix } else { self.listening.stems };
         self.account();
         let generation=self.decks[deck].generation.fetch_add(1,Ordering::AcqRel)+1;
-        self.control.commands.push(Command::Reset{deck,generation,source_frame:start as f64*RATE as f64, separated:stem_render.is_some()}).map_err(|_|anyhow::anyhow!("Audio reset could not be delivered"))?;
+        self.control.commands.push(Command::Reset{deck,generation,source_frame:start as f64*RATE as f64, separated:key!=0}).map_err(|_|anyhow::anyhow!("Audio reset could not be delivered"))?;
         self.loaded[deck]=Some(key);
         self.control.clock.ready[deck].store(false,Ordering::Release);
         *self.decks[deck].parameters.lock().unwrap_or_else(|e|e.into_inner())=(tempo*self.listening.speed,self.listening.transpose(),self.rate_revision);
         self.output.service_parked();
         let skip_silence = key != 0 && self.should_skip_silence();
-        let loaded_render = stem_render.as_ref().map(|(render, mode)| (Arc::downgrade(render), *mode));
-        self.decks[deck].load.send(Load{entry_key:key,path:track.path,start,transpose:self.listening.transpose(),generation,skip_silence,stem_render}).context("Audio decoder stopped")?;
+        *self.decks[deck].stem_mode.lock().unwrap_or_else(|e|e.into_inner()) = stems;
+        self.decks[deck].load.send(Load{entry_key:key,path:track.path,start,transpose:self.listening.transpose(),generation,skip_silence}).context("Audio decoder stopped")?;
         self.decks[deck].skip_silence = skip_silence;
-        self.decks[deck].stem_render = loaded_render;
         if let Some(worker)=&self.decks[deck].worker { worker.thread().unpark(); }
         Ok(())
     }
-    pub fn set_stem_render(&mut self, render: Option<Arc<Render>>) {
-        self.stem_render = render;
+    pub fn set_stem_caches(&mut self, caches: Arc<[Arc<Cache>]>) {
+        self.stem_caches.replace(caches);
     }
     pub fn ai_stems_active(&self) -> bool {
         let (index, deck) = self.presentation();
-        index.is_some() && self.audition.is_none() && self.decks[deck].stem_render.is_some()
+        index.is_some() && self.audition.is_none() && self.listening.stems != Stems::Mix
             && self.control.clock.generations[deck].load(Ordering::Acquire) == self.decks[deck].generation.load(Ordering::Acquire)
-    }
-    fn render_for(&self, track: &Track, key: u64) -> Option<(&Arc<Render>, Stems)> {
-        let mode = self.listening.stems;
-        if key == 0 || mode == Stems::Mix {
-            return None;
-        }
-        self.stem_render.as_ref().filter(|render| render.matches(std::path::Path::new(&track.path)))
-            .map(|render| (render, mode))
+            && self.control.clock.ai_stems[deck].load(Ordering::Acquire)
     }
     fn outcome(&mut self,status:&str,reason:impl Into<String>){
         if let Some(plan)=&self.transition {let reason=reason.into();super::dj_diagnostics::record(status,Some(plan.outgoing),Some(plan.incoming),format!("request {}: {reason}",plan.request_id));self.transition_outcome=Some(TransitionOutcome{request_id:plan.request_id,outgoing_entry:plan.outgoing,incoming_entry:plan.incoming,status:status.into(),reason});}
@@ -731,13 +772,7 @@ impl DesktopPlayer {
         if let Some(index)=self.current {let generation=self.decks[self.active].generation.load(Ordering::Acquire);if generation>0&&self.control.clock.failed[self.active].load(Ordering::Acquire)==generation {self.failed_entries.insert(self.queue[index].key);if self.repeat==LoopMode::One{self.pause();}}}
         if let Some(index) = self.current {
             let deck = &self.decks[self.active];
-            let entry = &self.queue[index];
-            let render_changed = match (deck.stem_render.as_ref(), self.render_for(&entry.track, entry.key)) {
-                (Some((old, old_mode)), Some((new, new_mode))) => old.as_ptr() != Arc::as_ptr(new) || *old_mode != new_mode,
-                (None, None) => false,
-                _ => true,
-            };
-            if (deck.skip_silence != self.should_skip_silence() || render_changed)
+            if deck.skip_silence != self.should_skip_silence()
                 && !mixing
                 && self.control.commands.slots() >= 4
                 && self.control.clock.generations[self.active].load(Ordering::Acquire)
@@ -875,15 +910,13 @@ impl DesktopPlayer {
     pub fn seek(&mut self, position: f32) {
         if let Some(i) = self.presentation().0 {
             let duration = self.queue[i].track.duration as f32;
-            self.start(
-                i,
-                if position.is_finite() {
-                    position.clamp(0., duration.max(0.))
-                } else {
-                    0.
-                },
-                self.paused,
-            );
+            let position = if position.is_finite() {
+                position.clamp(0., duration.max(0.))
+            } else {
+                0.
+            };
+            self.last_seek = (self.last_seek.0.wrapping_add(1), position);
+            self.start(i, position, self.paused);
         }
     }
     pub fn next(&mut self) {
@@ -924,6 +957,9 @@ impl DesktopPlayer {
         self.listening=value;self.listening_revision=revision;
         if changed {self.rate_revision=revision;self.cancel_reason("listening speed or pitch changed");}
         for deck in &self.decks {let mut p=deck.parameters.lock().unwrap_or_else(|e|e.into_inner());*p=(if changed {self.listening.speed}else{p.0},self.listening.transpose(),self.rate_revision);}
+        for deck in &self.decks {
+            *deck.stem_mode.lock().unwrap_or_else(|e|e.into_inner()) = self.listening.stems;
+        }
 
         Ok(())
     }
@@ -1138,10 +1174,28 @@ impl Drop for DesktopPlayer {
 
 // Approximately 45 ms of parameter smoothing, snapped exactly to the baseline.
 fn smooth_parameter(current:f32,target:f32)->f32 {if (target-current).abs()<0.0001 {target} else {current+(target-current)*0.25}}
+
+fn stretch_timing(input_frames: usize, tempo: f32) -> (usize, f64) {
+    let frames = (input_frames as f32 / tempo).round().max(1.) as usize;
+    (frames, input_frames as f64 / frames as f64)
+}
 #[cfg(test)]
 mod deck_decode_tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn rounded_stretch_blocks_keep_silence_metadata_on_the_source_clock() {
+        let mut source = 0.;
+        for input in std::iter::repeat_n(512, 2400).chain([233]) {
+            let (frames, step) = stretch_timing(input, 1.5);
+            let end = source + input as f64;
+            for _ in 0..frames {
+                source += step;
+            }
+            assert!((source - end).abs() < 0.001);
+        }
+    }
 
     #[test]
     fn long_intro_middle_and_outro_are_skipped_at_source_speed() {
@@ -1160,10 +1214,37 @@ mod deck_decode_tests {
                 [0.0005, -0.0005]
             };
             let frame = Frame { samples, source_frame: index as f64 * step, ..Frame::default() };
-            assert!(filter.push(frame, step, &mut emit));
+            assert!(filter.push(frame, samples.iter().all(|sample| sample.abs() <= SILENCE_PEAK), step, &mut emit));
         }
         assert!(filter.finish(&mut emit));
         assert_eq!(positions, [MIN_SILENCE_FRAMES, 2. * MIN_SILENCE_FRAMES + step, 3. * MIN_SILENCE_FRAMES + step]);
+    }
+
+    #[test]
+    fn skip_silence_keeps_music_removed_by_stem_isolation() {
+        let frames = MIN_SILENCE_FRAMES as usize + RATE as usize;
+        let source = StemSource::new(
+            std::iter::repeat_n([0.5, 0.], frames),
+            PlayableCaches::default(),
+            Default::default(),
+            Stems::Vocals,
+            0.,
+            RATE,
+        );
+        let mut filter = SilenceFilter::default();
+        let mut count = 0;
+        let mut emit = |frame: Frame| {
+            assert_eq!(frame.source_frame, count as f64);
+            assert!(frame.samples.iter().all(|sample| sample.abs() <= SILENCE_PEAK));
+            count += 1;
+            true
+        };
+        for (index, (samples, _, mix)) in source.enumerate() {
+            let frame = Frame { samples, source_frame: index as f64, ..Frame::default() };
+            assert!(filter.push(frame, mix.iter().all(|sample| sample.abs() <= SILENCE_PEAK), 1., &mut emit));
+        }
+        assert!(filter.finish(&mut emit));
+        assert_eq!(count, frames);
     }
 
     #[test]
@@ -1181,7 +1262,7 @@ mod deck_decode_tests {
                 source_frame: index as f64,
                 ..Frame::default()
             };
-            assert!(filter.push(frame, 1., &mut emit));
+            assert!(filter.push(frame, index != 0, 1., &mut emit));
         }
         assert!(filter.finish(&mut emit));
         assert_eq!(count as f64, MIN_SILENCE_FRAMES);
@@ -1271,6 +1352,18 @@ pub fn next_request_id()->u64{static IDS:AtomicU64=AtomicU64::new(1_000_000);IDS
  #[test]fn dominant_presentation_and_explicit_controls_keep_incoming_identity(){let mut p=pending();p.queue[1].track.id=2;p.control.clock.mixing.store(true,Ordering::Release);p.control.clock.dominant.store(1,Ordering::Release);p.control.clock.source_frames[1].store(3*RATE as u64,Ordering::Release);p.listens.insert(2,3.);let shown=p.get_status();assert_eq!(shown.queue_index,Some(1));assert_eq!(shown.track.unwrap().id,2);assert_eq!(shown.position,3.);assert_eq!(p.listened(),3.);assert_eq!(p.current,Some(0));p.settle_audible().unwrap();assert_eq!(p.current,Some(1));assert_eq!(p.active,1);assert!(p.transition.is_none());assert_eq!(p.entry_ids(),vec![1,2]);}
  fn pending()->DesktopPlayer {
   let track=Track{id:1,path:String::new(),title:String::new(),artist:String::new(),album:String::new(),track_number:1,duration:100,file_size:0,modified_at:0,indexed_at:0,cover_art_path:None,cover_art_updated_at:None,cover_art_source_modified_at:None,favorited:false,play_count:0,last_played:None,rating:0};let mut p=DesktopPlayer::new();p.queue=vec![Entry{key:1,track:track.clone()},Entry{key:2,track}];p.current=Some(0);p.paused=false;p.prepared=Some((2,1));p.transition=Some(Transition{request_id:42,outgoing:1,incoming:2,outgoing_cue:98.,incoming_cue:0.,duration:2.,tempo:1.,effect:String::new()});p.schedule_id=42;p.decks[1].generation.store(1,Ordering::Release);p
+ }
+ #[test]
+ fn stem_mode_changes_keep_the_prepared_transition() {
+     let mut player = pending();
+     player.paused = true;
+     let generation = player.decks[1].generation.load(Ordering::Acquire);
+     player.set_listening(super::super::listening::Listening{ stems: Stems::Instrumental, ..Default::default() }).unwrap();
+     player.tick();
+     assert_eq!(player.prepared, Some((2, 1)));
+     assert_eq!(player.transition.as_ref().unwrap().request_id, 42);
+     assert_eq!(player.decks[1].generation.load(Ordering::Acquire), generation);
+     assert!(player.decks.iter().all(|deck| *deck.stem_mode.lock().unwrap() == Stems::Instrumental));
  }
  #[test]fn dj_fallback_must_not_preempt_the_smart_planner_at_track_start(){
   let mut p=pending();p.prepared=None;p.transition=None;p.schedule_id=0;p.dj_mode=true;p.tick();

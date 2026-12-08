@@ -20,6 +20,17 @@ export default function QuickAudio({player,preferences,onChange,onVolume,error,t
  const pending=player.listening_applied===false||(player.applied_reverb!==undefined&&Math.abs(player.applied_reverb-(value.reverb??0))>.001)||(player.applied_reverb_depth!==undefined&&Math.abs(player.applied_reverb_depth-(value.reverb_depth??.5))>.001);
  useEffect(()=>{setApplicationLate(false);if(!pending)return;const timer=setTimeout(()=>setApplicationLate(true),2500);return()=>clearTimeout(timer);},[pending,value.reverb,value.reverb_depth,value.speed,value.pitch]);
  const track=player.track??context;
+ const render=player.stem_render;
+ const stemStatus=player.ai_stems_active?'AI separation'
+  :render?.state==='preparing'?'Quick · Preparing AI…'
+  :render?.state==='rendering'?`Quick · AI rendered ${render.seconds}s`
+  :render?.state==='ready'?'Quick · Switching to AI…'
+  :render?.state==='failed'?'Quick · AI failed'
+  :'Quick separation';
+ const stemHelp=render?.state==='unavailable'?render.reason
+  :render?.state==='failed'?`${render.reason} Switch to Full mix, then select a stem to retry.`
+  :render?.state==='preparing'||render?.state==='rendering'?'Pause to let AI finish this song without skipping to the next.'
+  :null;
  const update=(patch:Partial<Listening>)=>onChange(own&&playingId!==undefined?{...preferences,song_listening:{...preferences.song_listening,[playingId]:{...value,...patch}}}:{...preferences,listening:{...value,...patch}});
  function scope(song:boolean){if(playingId===undefined||song===!!own)return;const songs={...preferences.song_listening};if(song)songs[playingId]=value;else delete songs[playingId];onChange({...preferences,song_listening:songs});}
  useEffect(()=>{const open=(e:Event)=>{const detail=(e as CustomEvent<{anchor:HTMLElement;track:Track|null}>).detail;opener.current=detail.anchor;setContext(detail.track);setOpened(true);};window.addEventListener('musicos-quick-audio',open);return()=>window.removeEventListener('musicos-quick-audio',open);},[]);
@@ -37,7 +48,7 @@ export default function QuickAudio({player,preferences,onChange,onVolume,error,t
  <section className="audio-card audio-rate"><label className="audio-adjustment"><span>Speed</span><input aria-label="Playback speed" style={{'--range-fill':`${(value.speed-.5)/1.5*100}%`} as CSSProperties} type="range" min="0.5" max="2" step="0.01" value={value.speed} onChange={e=>speed(Number(e.target.value))}/><output>{value.speed.toFixed(2)}×</output></label>
  <label className="audio-adjustment"><span>Pitch</span><input aria-label="Playback pitch" style={{'--range-fill':`${(value.pitch+12)/24*100}%`} as CSSProperties} type="range" min="-12" max="12" step="0.1" value={value.pitch} onChange={e=>pitch(Number(e.target.value))}/><output>{value.pitch.toFixed(1)} st</output></label>
  <div className="audio-link"><ThemedSwitch label="Link pitch & speed" checked={value.linked} onChange={linked=>update({linked,...linked?{pitch:12*Math.log2(value.speed)}:{}})}/></div></section>
- <section className="audio-card audio-stems"><span>Stems {value.stems&&value.stems!=='mix'&&<small>{player.ai_stems_active?'AI separation':'Quick separation'}</small>}</span><SegmentedControl label="Stems" value={value.stems??'mix'} onChange={stems=>update({stems})} options={stemOptions}/></section>
+ <section className="audio-card audio-stems"><span>Stems {value.stems&&value.stems!=='mix'&&<small>{stemStatus}</small>}</span><SegmentedControl label="Stems" value={value.stems??'mix'} onChange={stems=>update({stems})} options={stemOptions}/>{value.stems&&value.stems!=='mix'&&!player.ai_stems_active&&stemHelp&&<small>{stemHelp}</small>}</section>
  </div>
  <footer><div className="audio-footer-actions"><button onClick={()=>{update({...defaultListening,stems:undefined,bands:value.bands});onVolume(1);}}>Reset audio</button><SegmentedControl className="audio-scope" label="Apply audio controls to" value={own?'song':'all'} onChange={v=>scope(v==='song')} options={[{value:'all',label:'All songs'},{value:'song',label:'This song',disabled:playingId===undefined}]}/></div><small role="status">{error?'Could not apply controls':applicationLate?'Audio controls have not applied.':pending?'Applying audio controls…':''}</small></footer>{applicationLate&&<p role="alert">{player.error??'Playback has not confirmed these settings.'} <button onClick={()=>update({})}>Retry audio controls</button></p>}{error&&<p role="alert">{error}</p>}
  <details className="audio-application-details"><summary><svg className="disclosure-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>Playback details</summary><dl><div><dt>Audio controls</dt><dd>{pending?'Waiting to apply':'Up to date'}</dd></div><div><dt>Reverb</dt><dd>{Math.round((player.applied_reverb??0)*100)}% room · {Math.round((player.applied_reverb_depth??.5)*100)}% depth</dd></div><div><dt>Revision</dt><dd>{player.applied_listening_revision??'—'} / {player.requested_listening_revision??'—'}</dd></div><div><dt>Processed frames</dt><dd><ReverbFrames fallback={player.reverb_processed_frames??0}/></dd></div></dl></details>

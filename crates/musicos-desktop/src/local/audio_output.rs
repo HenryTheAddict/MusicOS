@@ -184,7 +184,7 @@ impl Drop for AudioOutput {fn drop(&mut self){self.disconnect();}}
         let mixer=rx.try_recv().expect("Mixer is returned by value");
         let mut source=OutputSource{mixer:Some(mixer),returned:tx,heartbeat:beat.clone(),samples:0};
         for _ in 0..4096{source.next();}assert_eq!(control.clock.source_frames[0].load(Ordering::Acquire),position);assert!(beat.load(Ordering::Relaxed)>0);
-        control.decks[0].push(Frame{samples:[0.1,0.1],source_frame:48001.,generation:1,listening_revision:0}).unwrap();
+        control.decks[0].push(Frame{samples:[0.1,0.1],source_frame:48001.,generation:1,listening_revision:0,ai_stems:false}).unwrap();
         control.commands.push(Command::Pause(false)).unwrap();source.next();source.next();
         assert_eq!(control.clock.source_frames[0].load(Ordering::Acquire),48001);
     }

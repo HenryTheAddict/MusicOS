@@ -116,6 +116,7 @@ export interface Playback {
   listening?:Listening;
   listening_applied?:boolean;applied_reverb?:number;applied_reverb_depth?:number;reverb_processed_frames?:number;applied_listening_revision?:number;requested_listening_revision?:number;transition_outcome?:{request_id:number;outgoing_entry:number;incoming_entry:number;status:string;reason:string}|null;failed_entries?:number[];
   ai_stems_active?:boolean;
+  stem_render?:{state:'idle'|'preparing'|'ready'}|{state:'rendering';seconds:number}|{state:'unavailable'|'failed';reason:string};
   audio_levels?:number[];
   dj_transition?:{plan_id?:number;outgoing_entry:number;incoming_entry:number;status?:"preparing"|"scheduled"|"active";active:boolean;outgoing_cue:number;incoming_cue:number;seconds:number;source_seconds?:number;tempo:number}|null;
   queue_entry_ids?:number[];

@@ -29,7 +29,7 @@ pub enum LocalPlaybackCommand {
     SeekRelative(f32),
     SetVolume(f32),
     SetListening(super::listening::Listening),
-    SetStemRender(Option<Arc<super::ai_stems::Render>>),
+    SetStemCaches(Arc<[Arc<super::ai_stems::progressive::Cache>]>),
     SetSkipSilence(bool),
     SetDjMode(bool),
     PlanTransition(Transition),
@@ -121,6 +121,7 @@ pub struct LocalPlaybackSnapshot {
     pub pinned_entries: Vec<u64>,
     pub arranged_entries: Vec<u64>,
     pub plan_revision: u64,
+    pub last_seek: (u64, f32),
     pub listened: Option<f32>,
     pub repeat_iteration: u64,
     pub completed_repeat: Option<Arc<CompletedRepeat>>,
@@ -159,6 +160,7 @@ impl Default for LocalPlaybackSnapshot {
             pinned_entries: vec![],
             arranged_entries: vec![],
             plan_revision: 0,
+            last_seek: (0, 0.),
             listened: None,
             repeat_iteration: 0,
             completed_repeat: None,
@@ -552,7 +554,7 @@ fn apply_command(db: &Db, player: &mut AudioPlayer, command: LocalPlaybackComman
         }
         LocalPlaybackCommand::SetVolume(value) => player.set_volume(value),
         LocalPlaybackCommand::SetListening(value) => player.set_listening(value)?,
-        LocalPlaybackCommand::SetStemRender(render) => player.set_stem_render(render),
+        LocalPlaybackCommand::SetStemCaches(caches) => player.set_stem_caches(caches),
         LocalPlaybackCommand::SetSkipSilence(enabled) => player.set_skip_silence(enabled),
         LocalPlaybackCommand::SetDjMode(enabled) => {
             player.set_dj_mode(enabled);
@@ -648,6 +650,7 @@ fn publish(
             pinned_entries: player.pins.iter().copied().collect(),
             arranged_entries: player.arranged.iter().copied().collect(),
             plan_revision: player.plan_revision,
+            last_seek: player.last_seek,
             listened: Some(player.listened()),
             repeat_iteration: player.repeat_iteration,
             completed_repeat: player.completed_repeat.clone(),
