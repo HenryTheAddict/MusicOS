@@ -10,7 +10,10 @@ use std::{
     fs::{self, File},
     io::{BufWriter, Write},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, RwLock,
+    },
     time::{Duration, SystemTime},
 };
 
@@ -18,6 +21,27 @@ const CHUNK_SECONDS: usize = 6;
 const CHUNK: usize = SAMPLE_RATE as usize * CHUNK_SECONDS;
 const FRAME_BYTES: usize = 16;
 const LEAD: usize = SAMPLE_RATE as usize / 2;
+const FADE_SECONDS: f32 = 0.025;
+
+type CacheList = Arc<[Arc<Cache>]>;
+
+#[derive(Clone, Default)]
+pub struct PlayableCaches(Arc<RwLock<CacheList>>);
+
+impl PlayableCaches {
+    pub fn replace(&self, caches: CacheList) {
+        *self.0.write().unwrap_or_else(|error| error.into_inner()) = caches;
+    }
+
+    fn find(&self, source: &Path) -> Option<Arc<Cache>> {
+        self.0
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .iter()
+            .find(|cache| cache.matches(source))
+            .cloned()
+    }
+}
 
 #[derive(Debug)]
 pub struct Cache {
@@ -30,6 +54,8 @@ pub struct Cache {
 #[derive(Default)]
 pub struct Reader {
     block: Option<(usize, Vec<u8>)>,
+    next: Option<Vec<u8>>,
+    checked_next: bool,
     retry_at: usize,
 }
 
@@ -207,31 +233,69 @@ impl Reader {
         let frame = position as usize;
         let (block, offset) = (frame / CHUNK, frame % CHUNK);
         if self.block.as_ref().is_none_or(|(index, _)| *index != block) {
-            if frame < self.retry_at {
-                return None;
-            }
-            self.retry_at = (frame + LEAD / 4).min((block + 1) * CHUNK);
-            let bytes = fs::read(cache.path(block)).ok()?;
-            let frames = bytes.len() / FRAME_BYTES;
-            if offset >= frames || (frames == CHUNK && frames - offset < LEAD) {
-                return None;
-            }
+            let next = self
+                .block
+                .as_ref()
+                .filter(|(index, _)| *index + 1 == block)
+                .and_then(|_| self.next.take());
+            let bytes = if let Some(bytes) = next {
+                bytes
+            } else {
+                if frame < self.retry_at {
+                    return None;
+                }
+                self.retry_at = (frame + LEAD / 4).min((block + 1) * CHUNK);
+                let bytes = Self::read_block(cache, block)?;
+                let frames = bytes.len() / FRAME_BYTES;
+                if offset >= frames || (frames == CHUNK && frames - offset < LEAD) {
+                    return None;
+                }
+                bytes
+            };
             self.block = Some((block, bytes));
+            self.checked_next = false;
         }
         let bytes = &self.block.as_ref()?.1;
-        let read = |frame: usize, channel: usize| {
+        let remaining = (bytes.len() / FRAME_BYTES).checked_sub(offset)?;
+        if remaining == 0 {
+            return None;
+        }
+        let fade_frames = SAMPLE_RATE as f32 * FADE_SECONDS;
+        if remaining as f32 <= fade_frames && !self.checked_next {
+            self.next = if bytes.len() / FRAME_BYTES == CHUNK {
+                Self::read_block(cache, block + 1)
+            } else {
+                None
+            };
+            self.checked_next = true;
+        }
+        let read = |bytes: &[u8], frame: usize, channel: usize| {
             let i = frame * FRAME_BYTES + channel * 4;
             Some(f32::from_le_bytes(bytes.get(i..i + 4)?.try_into().ok()?))
         };
         let fraction = (position - frame as f64) as f32;
         let sample = |channel| {
-            let a = read(offset, channel)?;
-            let b = read(offset + 1, channel).unwrap_or(a);
+            let a = read(bytes, offset, channel)?;
+            let b = read(bytes, offset + 1, channel)
+                .or_else(|| self.next.as_deref().and_then(|next| read(next, 0, channel)))
+                .unwrap_or(a);
             Some(a + (b - a) * fraction)
         };
-        let remaining = bytes.len() / FRAME_BYTES - offset;
-        let fade_out = (remaining as f32 / (SAMPLE_RATE as f32 * 0.025)).min(1.);
+        let fade_out = if self.next.is_some() {
+            1.
+        } else {
+            (remaining as f32 / fade_frames).min(1.)
+        };
         Some(([sample(channel)?, sample(channel + 1)?], fade_out))
+    }
+
+    fn read_block(cache: &Cache, block: usize) -> Option<Vec<u8>> {
+        let frames = cache.frames(block)?;
+        if frames == 0 {
+            return None;
+        }
+        let bytes = fs::read(cache.path(block)).ok()?;
+        (bytes.len() == frames * FRAME_BYTES).then_some(bytes)
     }
 }
 
@@ -244,17 +308,30 @@ pub struct Source<I> {
     rate: f64,
     mix: f32,
     mode: Stems,
-    cache: std::sync::Arc<Cache>,
+    caches: PlayableCaches,
+    path: PathBuf,
+    cache: Option<Arc<Cache>>,
+    refresh_in: usize,
 }
 
 impl<I: Iterator<Item = Stereo>> Source<I> {
-    pub fn new(input: I, cache: std::sync::Arc<Cache>, mode: Stems, start: f32, rate: u32) -> Self {
+    pub fn new(
+        input: I,
+        caches: PlayableCaches,
+        path: PathBuf,
+        mode: Stems,
+        start: f32,
+        rate: u32,
+    ) -> Self {
         let mut fallback = crate::local::stems::StemSeparator::default();
         fallback.set_standby(mode);
         let latency = fallback.latency();
         Self {
             input,
-            cache,
+            caches,
+            path,
+            cache: None,
+            refresh_in: 0,
             mode,
             fallback,
             reader: Reader::default(),
@@ -272,9 +349,19 @@ impl<I: Iterator<Item = Stereo>> Iterator for Source<I> {
     fn next(&mut self) -> Option<Self::Item> {
         loop {
             let (quick, ai) = if let Some(samples) = self.input.next() {
+                if self.refresh_in == 0 {
+                    let cache = self.caches.find(&self.path);
+                    if self.cache.as_ref().map(Arc::as_ptr) != cache.as_ref().map(Arc::as_ptr) {
+                        self.cache = cache;
+                        self.reader = Reader::default();
+                    }
+                    self.refresh_in = (self.rate / 8.) as usize;
+                }
+                self.refresh_in = self.refresh_in.saturating_sub(1);
                 let ai = self
-                    .reader
-                    .sample(&self.cache, self.mode, self.frame / self.rate);
+                    .cache
+                    .as_ref()
+                    .and_then(|cache| self.reader.sample(cache, self.mode, self.frame / self.rate));
                 self.frame += 1.;
                 self.pending.push_back(Some(ai.unwrap_or_default()));
                 (self.fallback.process(samples), self.pending.pop_front()?)
@@ -283,11 +370,11 @@ impl<I: Iterator<Item = Stereo>> Iterator for Source<I> {
             };
             if let Some((ai, fade)) = ai {
                 self.mix = if fade > 0. {
-                    (self.mix + 1. / (0.025 * self.rate as f32)).min(1.)
+                    (self.mix + 1. / (FADE_SECONDS * self.rate as f32)).min(fade)
                 } else {
                     0.
                 };
-                let mix = self.mix.min(fade);
+                let mix = self.mix;
                 return Some((
                     [
                         quick[0] + (ai[0] - quick[0]) * mix,
@@ -353,21 +440,60 @@ mod tests {
         );
         let start = (CHUNK_SECONDS - 1) as f32;
         let count = CHUNK + SAMPLE_RATE as usize * 2;
+        let caches = PlayableCaches::default();
         let mut playback = Source::new(
             std::iter::repeat_n([0.; 2], count),
-            cache.clone(),
+            caches.clone(),
+            song.clone(),
             Stems::Vocals,
             start,
             SAMPLE_RATE,
         );
         assert_eq!(playback.next(), Some(([0.; 2], false)));
+        caches.replace(Arc::new([cache.clone()]));
+        assert_eq!(playback.next(), Some(([0.; 2], false)));
         cache
             .store(1, std::iter::repeat_n([0.25, -0.25, 0., 0.], CHUNK))
             .unwrap();
         let frames: Vec<_> = playback.collect();
-        assert_eq!(frames.len(), count - 1);
+        assert_eq!(frames.len(), count - 2);
         assert_eq!(frames[SAMPLE_RATE as usize / 2], ([0.; 2], false));
         assert_eq!(frames[SAMPLE_RATE as usize * 2], ([0.25, -0.25], true));
         assert_eq!(frames.last(), Some(&([0.; 2], false)));
+    }
+
+    #[test]
+    fn prepared_source_uses_its_cache_and_keeps_ai_gain_between_adjacent_chunks() {
+        let root = tempfile::tempdir().unwrap();
+        let outgoing_path = root.path().join("outgoing");
+        let incoming_path = root.path().join("incoming");
+        fs::write(&outgoing_path, b"outgoing").unwrap();
+        fs::write(&incoming_path, b"incoming").unwrap();
+        let open =
+            |path| Arc::new(Cache::open(root.path(), path, Variant::default(), || true).unwrap());
+        let (outgoing, incoming) = (open(outgoing_path.as_path()), open(incoming_path.as_path()));
+        let caches = PlayableCaches::default();
+        caches.replace(Arc::new([outgoing.clone()]));
+        let rate = SAMPLE_RATE as usize;
+        let mut prepared = Source::new(
+            std::iter::repeat_n([0.; 2], rate * 2),
+            caches.clone(),
+            incoming_path,
+            Stems::Vocals,
+            (CHUNK_SECONDS - 1) as f32,
+            SAMPLE_RATE,
+        );
+        assert_eq!(prepared.next(), Some(([0.; 2], false)));
+        for block in 0..2 {
+            incoming
+                .store(block, std::iter::repeat_n([0.25; 4], CHUNK))
+                .unwrap();
+        }
+        caches.replace(Arc::new([outgoing, incoming]));
+        let frames: Vec<_> = prepared.collect();
+        assert_eq!(frames.len(), rate * 2 - 1);
+        assert!(frames[rate - rate / 20..rate + rate / 20]
+            .iter()
+            .all(|frame| *frame == ([0.25; 2], true)));
     }
 }

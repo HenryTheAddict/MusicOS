@@ -1,7 +1,7 @@
 use anyhow::{ensure, Result};
 use musicos_desktop::local::{
     ai_stems::{
-        progressive::{block_at, block_seconds, Cache, Source},
+        progressive::{block_at, block_seconds, Cache, PlayableCaches, Source},
         Model, Variant, MAX_DURATION,
     },
     decoded_audio, dj_audio,
@@ -22,6 +22,8 @@ fn main() -> Result<()> {
     let start = Instant::now();
     let mut model = Model::load(variant, model, runtime)?;
     let cache = Arc::new(Cache::open(scratch.path(), input, variant, || true)?);
+    let caches = PlayableCaches::default();
+    caches.replace(Arc::new([cache.clone()]));
     for block in 0..block_at(MAX_DURATION.as_secs_f32()) {
         if cache.eof_before(block) {
             break;
@@ -46,7 +48,14 @@ fn main() -> Result<()> {
         let frames: Box<dyn Iterator<Item = ([f32; 2], bool)>> = if mode == Stems::Mix {
             Box::new(frames.map(|frame| (frame, false)))
         } else {
-            Box::new(Source::new(frames, cache.clone(), mode, 0., dj_audio::RATE))
+            Box::new(Source::new(
+                frames,
+                caches.clone(),
+                input.clone(),
+                mode,
+                0.,
+                dj_audio::RATE,
+            ))
         };
         let mut wav = hound::WavWriter::create(
             output.join(format!("{name}.wav")),

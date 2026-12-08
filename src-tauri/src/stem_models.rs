@@ -276,6 +276,7 @@ pub struct PlaybackRenderer {
     active: Option<RenderKey>,
     failed: Option<RenderKey>,
     caches: Vec<(RenderKey, Arc<Cache>)>,
+    published: Arc<[Arc<Cache>]>,
     model: Option<(Variant, Identity, Model)>,
     current: Option<Job>,
     seek_revision: u64,
@@ -303,6 +304,7 @@ impl PlaybackRenderer {
             active: None,
             failed: None,
             caches: Vec::new(),
+            published: Arc::new([]),
             model: None,
             current: None,
             seek_revision: 0,
@@ -335,8 +337,6 @@ impl PlaybackRenderer {
         if changed {
             self.active = key.cloned();
             self.failed = None;
-            let cache = key.and_then(|key| self.cache(key));
-            let _ = player.send(LocalPlaybackCommand::SetStemRender(cache));
         }
         let position = snapshot.position;
         let (seek_revision, seek_position) = snapshot.last_seek;
@@ -365,9 +365,6 @@ impl PlaybackRenderer {
                         self.caches.push((job.key.clone(), cache.clone()));
                         if self.caches.len() > 8 {
                             self.caches.remove(0);
-                        }
-                        if Some(&job.key) == key {
-                            let _ = player.send(LocalPlaybackCommand::SetStemRender(Some(cache)));
                         }
                     }
                     Ok(Update::Complete(Ok((model, frames)))) => {
@@ -409,6 +406,7 @@ impl PlaybackRenderer {
             }
         }
 
+        self.publish_caches(variant, &model_path, player);
         let key = match target {
             Some(Ok(key)) if snapshot.audition.is_none() => key,
             Some(Err(reason)) => return RenderStatus::Unavailable { reason },
@@ -485,6 +483,36 @@ impl PlaybackRenderer {
             .iter()
             .find(|(candidate, _)| key == candidate)
             .map(|(_, cache)| cache.clone())
+    }
+
+    fn publish_caches(
+        &mut self,
+        variant: Variant,
+        model_path: &Path,
+        player: &LocalPlaybackClient,
+    ) {
+        let model = file_identity(model_path).ok();
+        let caches: Vec<_> = self
+            .caches
+            .iter()
+            .filter(|(key, _)| key.variant == variant && Some(key.model) == model)
+            .map(|(_, cache)| cache.clone())
+            .collect();
+        if caches.len() == self.published.len()
+            && caches
+                .iter()
+                .zip(self.published.iter())
+                .all(|(new, old)| Arc::ptr_eq(new, old))
+        {
+            return;
+        }
+        let caches: Arc<[_]> = caches.into();
+        if player
+            .send(LocalPlaybackCommand::SetStemCaches(caches.clone()))
+            .is_ok()
+        {
+            self.published = caches;
+        }
     }
 
     fn start(
