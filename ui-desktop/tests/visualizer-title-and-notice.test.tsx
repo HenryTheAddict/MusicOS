@@ -87,6 +87,7 @@ describe('ExpandedPlayer visualizer title and Now Playing toast',()=>{
   expect(copy()).toHaveAttribute('data-visualizer-title','visible');
   expect(copy()).not.toHaveAttribute('aria-hidden');
   expect(container.querySelector('.song-change-notice')).toBeNull();
+  expect(container.querySelector('.sr-only[role=status]')).toHaveTextContent('Now playing: Cheerleader — Porter Robinson');
 
   act(()=>vi.advanceTimersByTime(3000));
   expect(copy()).toHaveAttribute('data-visualizer-title','hidden');
