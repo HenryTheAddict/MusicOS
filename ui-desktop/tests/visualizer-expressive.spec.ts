@@ -119,10 +119,36 @@ test('real word timing drives a continuous fill with room for its glow',async({p
  await page.screenshot({path:'out/expressive-player-word-glow.png'});
 });
 
-test('acknowledged song notices include bounded artwork and release their handoff',async({page})=>{
- await page.goto('/visualizer-proof.html?lyrics=timed');await page.getByRole('button',{name:'Open visualizer'}).click();await page.mouse.move(300,120);await page.getByRole('button',{name:'Next track',exact:true}).click();
- const notice=page.locator('.song-change-notice');await expect(notice).toContainText('Now playing');await expect(notice).toContainText('The next song');await expect(notice.locator('img')).toBeVisible();
- const box=await notice.locator('img').boundingBox();expect(box!.width).toBeCloseTo(44,2);expect(box!.height).toBeCloseTo(44,2);await page.waitForTimeout(250);expect(await notice.evaluate(el=>el.getAnimations({subtree:true}).filter(a=>a.playState==='running').length)).toBe(0);
+test('acknowledged song notices stay horizontally centered with bounded artwork outside the visualizer',async({page})=>{
+ await page.route('**/src/fixtures.ts*',async route=>{const response=await route.fetch();await route.fulfill({response,body:(await response.text()).replace('let player = { ...emptyPlayback };','let player = {...emptyPlayback,track:tracks[0],queue:[tracks[0],tracks[1],tracks[2]],queue_index:0,queue_entry_ids:[71,72,73],position:30};')});});
+ await page.setViewportSize({width:1280,height:800});
+ await page.goto('/?fixture=1');
+ await page.getByRole('button',{name:'Open lyrics',exact:true}).click();
+ const dialog=page.getByRole('dialog',{name:'Music player'});
+ await expect(dialog).toBeVisible();
+ await page.mouse.move(400,200);
+ await dialog.getByRole('button',{name:'Next track',exact:true}).click();
+ const notice=dialog.locator('.song-change-notice');
+ await expect(notice).toHaveAttribute('data-visible','true');
+ await expect(notice).toContainText('Now playing');
+ await expect(notice.locator('img')).toBeVisible();
+ const box=await notice.locator('img').boundingBox();
+ expect(box!.width).toBeCloseTo(44,2);
+ expect(box!.height).toBeCloseTo(44,2);
+ await expect.poll(async()=>{
+  const p=await dialog.boundingBox(),n=await notice.boundingBox();
+  return Math.abs((n!.x+n!.width/2)-(p!.x+p!.width/2));
+ }).toBeLessThan(1.5);
+ await page.waitForTimeout(250);
+ expect(await notice.evaluate(el=>el.getAnimations({subtree:true}).filter(a=>a.playState==='running').length)).toBe(0);
+ // Verify centering in a compact window as well.
+ await page.setViewportSize({width:480,height:480});
+ await dialog.getByRole('button',{name:'Next track',exact:true}).click();
+ await expect(notice).toHaveAttribute('data-visible','true');
+ await expect.poll(async()=>{
+  const p=await dialog.boundingBox(),n=await notice.boundingBox();
+  return Math.abs((n!.x+n!.width/2)-(p!.x+p!.width/2));
+ }).toBeLessThan(1.5);
 });
 
 test('visualizer options stay compact in a short window',async({page})=>{
