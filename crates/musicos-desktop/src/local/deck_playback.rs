@@ -233,6 +233,7 @@ impl DesktopPlayer {
                             let mut dry_at=0;
                             let mut wet=if processing {1_f32}else{0_f32};
                             let mut latency=delay;
+                            let output_steps = std::cell::RefCell::new(std::collections::VecDeque::new());
                             let mut silence = load.skip_silence.then(SilenceFilter::default);
                             let mut capture_origin = load.skip_silence && load.start == 0.;
                             let mut emit = |mut frame: Frame| -> bool {
@@ -271,6 +272,7 @@ impl DesktopPlayer {
                                         latency -= 1;
                                         continue;
                                     }
+                                    let step = output_steps.borrow_mut().pop_front().unwrap_or(f64::from(rate));
                                     let mut transitions = transitions.borrow_mut();
                                     while transitions.front().is_some_and(|(at, _)| *at <= position) {
                                         output_ai = transitions.pop_front().unwrap().1;
@@ -282,7 +284,7 @@ impl DesktopPlayer {
                                         listening_revision:revision,
                                         ai_stems:output_ai,
                                     };
-                                    position += rate as f64;
+                                    position += step;
                                     let sent = match &mut silence {
                                         Some(filter) => {
                                             let mut samples = mix_silence.borrow_mut();
@@ -291,7 +293,9 @@ impl DesktopPlayer {
                                                 last_mix_silent = samples.pop_front().unwrap().1;
                                                 silent = Some(silent.unwrap_or(true) && last_mix_silent);
                                             }
-                                            filter.push(frame, silent.unwrap_or(last_mix_silent), rate as f64, &mut emit)
+                                            let silent = silent.unwrap_or(last_mix_silent)
+                                                && frame.samples.iter().all(|sample| sample.abs() <= SILENCE_PEAK);
+                                            filter.push(frame, silent, step, &mut emit)
                                         }
                                         None => emit(frame),
                                     };
@@ -338,7 +342,8 @@ impl DesktopPlayer {
                                 if input.is_empty() {
                                     break;
                                 }
-                                let frames=((input.len()/2) as f32/tempo).round() as usize;
+                                let (frames, step) = stretch_timing(input.len() / 2, tempo);
+                                output_steps.borrow_mut().extend(std::iter::repeat_n(step, frames));
                                 output.resize(frames * 2, 0.);
                                 // Keep the stretch processor warm during PCM bypass too.
                                 // The first speed change should not wake it up from scratch.
@@ -1169,10 +1174,28 @@ impl Drop for DesktopPlayer {
 
 // Approximately 45 ms of parameter smoothing, snapped exactly to the baseline.
 fn smooth_parameter(current:f32,target:f32)->f32 {if (target-current).abs()<0.0001 {target} else {current+(target-current)*0.25}}
+
+fn stretch_timing(input_frames: usize, tempo: f32) -> (usize, f64) {
+    let frames = (input_frames as f32 / tempo).round().max(1.) as usize;
+    (frames, input_frames as f64 / frames as f64)
+}
 #[cfg(test)]
 mod deck_decode_tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn rounded_stretch_blocks_keep_silence_metadata_on_the_source_clock() {
+        let mut source = 0.;
+        for input in std::iter::repeat_n(512, 2400).chain([233]) {
+            let (frames, step) = stretch_timing(input, 1.5);
+            let end = source + input as f64;
+            for _ in 0..frames {
+                source += step;
+            }
+            assert!((source - end).abs() < 0.001);
+        }
+    }
 
     #[test]
     fn long_intro_middle_and_outro_are_skipped_at_source_speed() {
