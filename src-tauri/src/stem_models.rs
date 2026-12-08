@@ -1,6 +1,6 @@
 use anyhow::{ensure, Context, Result};
 use musicos_desktop::local::{
-    ai_stems::{file_identity, preflight, Model, Render, Variant, MAX_DURATION},
+    ai_stems::{file_identity, preflight, Model, Render, Variant, MAX_DURATION, SAMPLE_RATE},
     stems::Stems,
     LocalPlaybackClient, LocalPlaybackCommand, LocalPlaybackSnapshot,
 };
@@ -12,7 +12,7 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc, Arc, LazyLock, Mutex,
     },
     time::{Duration, SystemTime},
@@ -228,14 +228,33 @@ struct RenderKey {
 struct Job {
     key: RenderKey,
     cancelled: Arc<AtomicBool>,
-    result: mpsc::Receiver<Result<Render>>,
+    frames: Arc<AtomicUsize>,
+    result: mpsc::Receiver<std::result::Result<Render, &'static str>>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum RenderStatus {
+    #[default]
+    Idle,
+    Preparing,
+    Rendering {
+        seconds: usize,
+    },
+    Ready,
+    Unavailable {
+        reason: &'static str,
+    },
+    Failed {
+        reason: &'static str,
+    },
 }
 
 pub struct PlaybackRenderer {
     runtime: PathBuf,
     scratch: Option<Arc<Scratch>>,
     ready: Option<RenderKey>,
-    attempted: Option<RenderKey>,
+    failed: Option<(RenderKey, &'static str)>,
     current: Option<Job>,
 }
 
@@ -249,7 +268,7 @@ impl PlaybackRenderer {
             runtime,
             scratch,
             ready: None,
-            attempted: None,
+            failed: None,
             current: None,
         }
     }
@@ -260,101 +279,167 @@ impl PlaybackRenderer {
         mode: Stems,
         variant: Variant,
         player: &LocalPlaybackClient,
-    ) {
+    ) -> RenderStatus {
         let Some(scratch) = &self.scratch else {
-            return;
+            return RenderStatus::Unavailable {
+                reason: "Stem storage is unavailable.",
+            };
         };
         let model_path = model_path(variant);
-        let key = snapshot.track.as_ref().and_then(|track| {
-            if i64::from(track.duration) > MAX_DURATION.as_secs() as i64 {
-                return None;
-            }
-            let model = file_identity(&model_path).ok()?;
-            if model.0 != variant.artifact().bytes || !self.runtime.is_file() {
-                return None;
-            }
-            let path = PathBuf::from(&track.path);
-            let audio = file_identity(&path).ok()?;
-            Some(RenderKey {
-                variant,
-                path,
-                audio,
-                model,
-            })
-        });
-        if self.ready.is_some() && self.ready != key {
+        let target = snapshot
+            .track
+            .as_ref()
+            .map(|track| self.render_key(&model_path, track.duration, &track.path, variant));
+        let key = target.as_ref().and_then(|target| target.as_ref().ok());
+        if self.ready.is_some() && self.ready.as_ref() != key {
             self.ready = None;
             let _ = player.send(LocalPlaybackCommand::SetStemRender(None));
         }
-        if self.attempted != key {
-            self.attempted = None;
+        if mode == Stems::Mix || self.failed.as_ref().map(|(key, _)| key) != key {
+            self.failed = None;
         }
         if let Some(job) = &self.current {
-            if mode == Stems::Mix || Some(&job.key) != key.as_ref() {
+            if mode == Stems::Mix || Some(&job.key) != key {
                 job.cancelled.store(true, Ordering::Release);
             }
             let result = match job.result.try_recv() {
                 Ok(result) => result,
-                Err(mpsc::TryRecvError::Empty) => return,
+                Err(mpsc::TryRecvError::Empty) => {
+                    return if mode == Stems::Mix || snapshot.audition.is_some() {
+                        RenderStatus::Idle
+                    } else if let Some(Err(reason)) = target {
+                        RenderStatus::Unavailable { reason }
+                    } else if job.cancelled.load(Ordering::Acquire) {
+                        RenderStatus::Preparing
+                    } else {
+                        match job.frames.load(Ordering::Relaxed) {
+                            0 => RenderStatus::Preparing,
+                            frames => RenderStatus::Rendering {
+                                seconds: frames / SAMPLE_RATE as usize,
+                            },
+                        }
+                    };
+                }
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    Err(anyhow::anyhow!("AI stem worker stopped"))
+                    Err("The AI stem worker stopped unexpectedly.")
                 }
             };
             if !job.cancelled.load(Ordering::Acquire) {
-                self.attempted = Some(job.key.clone());
                 match result {
                     Ok(render) => {
-                        self.ready = Some(job.key.clone());
-                        let _ = player
-                            .send(LocalPlaybackCommand::SetStemRender(Some(Arc::new(render))));
+                        match player
+                            .send(LocalPlaybackCommand::SetStemRender(Some(Arc::new(render))))
+                        {
+                            Ok(()) => self.ready = Some(job.key.clone()),
+                            Err(error) => {
+                                self.failed = Some((
+                                    job.key.clone(),
+                                    "Playback could not load the separated audio.",
+                                ));
+                                eprintln!("Could not deliver AI stem render: {error:#}");
+                            }
+                        }
                     }
-                    Err(error) => eprintln!("AI stem separation unavailable: {error:#}"),
+                    Err(reason) => {
+                        self.failed = Some((job.key.clone(), reason));
+                    }
                 }
             }
             self.current = None;
         }
-        let Some(key) = key else {
-            return;
+        if mode == Stems::Mix || snapshot.audition.is_some() {
+            return RenderStatus::Idle;
+        }
+        let key = match target {
+            Some(Ok(key)) => key,
+            Some(Err(reason)) => return RenderStatus::Unavailable { reason },
+            None => return RenderStatus::Idle,
         };
-        if mode == Stems::Mix
-            || snapshot.audition.is_some()
-            || self.attempted.as_ref() == Some(&key)
-            || self.ready.as_ref() == Some(&key)
-        {
-            return;
+        if let Some((_, reason)) = &self.failed {
+            return RenderStatus::Failed { reason };
+        }
+        if self.ready.as_ref() == Some(&key) {
+            return RenderStatus::Ready;
         }
         let (send, result) = mpsc::sync_channel(1);
         let cancelled = Arc::new(AtomicBool::new(false));
         let token = cancelled.clone();
+        let frames = Arc::new(AtomicUsize::new(0));
+        let progress = frames.clone();
         let path = key.path.clone();
         let runtime = self.runtime.clone();
         let scratch = scratch.clone();
         match std::thread::Builder::new()
             .name("musicos-stem-render".into())
             .spawn(move || {
-                let result = (|| {
+                let mut reason = "The song could not be prepared for AI separation.";
+                let result = (|| -> Result<Render> {
                     preflight(&path, || !token.load(Ordering::Acquire))?;
+                    reason = "Remove and reinstall the selected stem model in Settings → Models.";
                     verify(variant, &model_path)?;
                     ensure!(!token.load(Ordering::Acquire), "Stem separation cancelled");
+                    reason = "The AI stem model could not be loaded.";
                     let mut model = Model::load(variant, &model_path, &runtime)?;
-                    Render::create(&mut model, &path, &scratch.path, || {
-                        !token.load(Ordering::Acquire)
-                    })
+                    reason = "AI separation could not finish this song.";
+                    Render::create(
+                        &mut model,
+                        &path,
+                        &scratch.path,
+                        || !token.load(Ordering::Acquire),
+                        |written| progress.store(written, Ordering::Relaxed),
+                    )
                 })();
-                let _ = send.send(result);
+                let _ = send.send(result.map_err(|error| {
+                    if !token.load(Ordering::Acquire) {
+                        eprintln!("AI stem separation unavailable: {error:#}");
+                    }
+                    reason
+                }));
             }) {
             Ok(_) => {
                 self.current = Some(Job {
                     key,
                     cancelled,
+                    frames,
                     result,
-                })
+                });
+                RenderStatus::Preparing
             }
             Err(error) => {
-                self.attempted = Some(key);
+                let reason = "The AI stem worker could not start.";
+                self.failed = Some((key, reason));
                 eprintln!("Could not start AI stem separation: {error}");
+                RenderStatus::Failed { reason }
             }
         }
+    }
+
+    fn render_key(
+        &self,
+        model_path: &Path,
+        duration: i32,
+        track_path: &str,
+        variant: Variant,
+    ) -> std::result::Result<RenderKey, &'static str> {
+        if i64::from(duration) > MAX_DURATION.as_secs() as i64 {
+            return Err("AI stems support songs up to 30 minutes.");
+        }
+        if !self.runtime.is_file() {
+            return Err("The bundled AI runtime is unavailable.");
+        }
+        let model = file_identity(model_path)
+            .map_err(|_| "Install the selected stem model in Settings → Models.")?;
+        if model.0 != variant.artifact().bytes {
+            return Err("Remove and reinstall the selected stem model in Settings → Models.");
+        }
+        let path = PathBuf::from(track_path);
+        let audio = file_identity(&path).map_err(|_| "The song file is unavailable.")?;
+        Ok(RenderKey {
+            variant,
+            path,
+            audio,
+            model,
+        })
     }
 }
 
@@ -369,6 +454,35 @@ impl Drop for PlaybackRenderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn render_requirements_explain_missing_and_invalid_files() {
+        let root = tempfile::tempdir().unwrap();
+        let runtime = root.path().join("runtime");
+        let renderer = PlaybackRenderer {
+            runtime: runtime.clone(),
+            scratch: None,
+            ready: None,
+            failed: None,
+            current: None,
+        };
+        let model = root.path().join("model.onnx");
+        let audio = root.path().join("audio.wav");
+        let path = audio.to_str().unwrap();
+        let variant = Variant::default();
+        let reason = || renderer.render_key(&model, 20, path, variant).err();
+        assert_eq!(reason(), Some("The bundled AI runtime is unavailable."));
+        fs::write(runtime, []).unwrap();
+        assert_eq!(
+            reason(),
+            Some("Install the selected stem model in Settings → Models.")
+        );
+        fs::write(&model, []).unwrap();
+        assert_eq!(
+            reason(),
+            Some("Remove and reinstall the selected stem model in Settings → Models.")
+        );
+    }
 
     #[test]
     fn scratch_sweeps_stale_renders_without_touching_live_ones() {

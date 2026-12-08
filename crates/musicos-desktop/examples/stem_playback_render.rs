@@ -19,7 +19,7 @@ fn main() -> Result<()> {
     let start = Instant::now();
     preflight(input, || true)?;
     let mut model = Model::load(variant, model, runtime)?;
-    let render = Render::create(&mut model, input, scratch.path(), || true)?;
+    let render = Render::create(&mut model, input, scratch.path(), || true, |_| {})?;
     println!(
         "{variant:?} playback WAV render in {:.2}s",
         start.elapsed().as_secs_f32()

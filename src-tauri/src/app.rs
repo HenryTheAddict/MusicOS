@@ -85,6 +85,7 @@ pub struct AppState {
     wifi: crate::wifi::Service,
     analysis: crate::analysis::Analysis,
     dj_queue_mixes: Mutex<Vec<QueueMix>>,
+    stem_render_status: Mutex<(Option<i64>, crate::stem_models::RenderStatus)>,
     integrations: IntegrationService,
     icloud: crate::icloud::Service,
     config: Mutex<ControlCenterConfig>,
@@ -149,6 +150,7 @@ impl AppState {
             wifi,
             analysis: Default::default(),
             dj_queue_mixes: Default::default(),
+            stem_render_status: Default::default(),
             integrations,
             icloud,
             config: Mutex::new(config),
@@ -593,6 +595,7 @@ struct PlaybackEvent<'a> {
     listening: &'a Listening,
     listening_applied: bool,
     ai_stems_active: bool,
+    stem_render: crate::stem_models::RenderStatus,
     applied_listening_revision: u64,
     requested_listening_revision: u64,
     applied_reverb: f32,
@@ -611,7 +614,7 @@ struct PlaybackEvent<'a> {
 }
 
 impl<'a> PlaybackEvent<'a> {
-    fn new(snapshot: &'a LocalPlaybackSnapshot, include_queue: bool) -> Self {
+    fn new(snapshot: &'a LocalPlaybackSnapshot, include_queue: bool, stem_render: crate::stem_models::RenderStatus) -> Self {
         Self {
             audition: &snapshot.audition,
             track: &snapshot.track,
@@ -628,6 +631,7 @@ impl<'a> PlaybackEvent<'a> {
             listening: &snapshot.listening,
             listening_applied: snapshot.listening_applied,
             ai_stems_active: snapshot.ai_stems_active,
+            stem_render,
             applied_listening_revision: snapshot.applied_listening_revision,
             requested_listening_revision: snapshot.requested_listening_revision,
             applied_reverb: snapshot.applied_reverb,
@@ -647,7 +651,9 @@ impl<'a> PlaybackEvent<'a> {
 
 fn playback_value(state: &AppState) -> Value {
     let snapshot = state.playback.lock().unwrap_or_else(|e| e.into_inner()).snapshot();
-    let mut payload = json!(PlaybackEvent::new(&snapshot, true));
+    let (track, status) = *state.stem_render_status.lock().unwrap_or_else(|e| e.into_inner());
+    let status = if track == snapshot.track.as_ref().map(|track| track.id) { status } else { Default::default() };
+    let mut payload = json!(PlaybackEvent::new(&snapshot, true, status));
     payload["dj_queue_mixes"] = json!(*state.dj_queue_mixes.lock().unwrap_or_else(|e| e.into_inner()));
     payload
 }
@@ -2391,6 +2397,7 @@ pub fn run() {
             std::thread::spawn(move || {
                 let mut stem_renderer = crate::stem_models::PlaybackRenderer::new(stem_runtime);
                 let mut last_sent: Option<LocalPlaybackSnapshot> = None;
+                let mut last_stem_status = crate::stem_models::RenderStatus::default();
                 let mut planned=None;
                 let mut dj_queue_stamp=None;
                 let mut dj_queue=DjQueue::default();
@@ -2414,7 +2421,10 @@ pub fn run() {
                         let prefs = state.preferences.lock().unwrap_or_else(|e|e.into_inner());
                         (prefs.listening_for(track), prefs.stem_model)
                     };
-                    stem_renderer.update(&s, wanted.stems, stem_model, &client);
+                    let stem_status = stem_renderer.update(&s, wanted.stems, stem_model, &client);
+                    if stem_status != last_stem_status || track != last_sent.as_ref().and_then(|s| s.track.as_ref().map(|track| track.id)) {
+                        *state.stem_render_status.lock().unwrap_or_else(|e| e.into_inner()) = (track, stem_status);
+                    }
                     if let Some(listening)=listening_to_send(&s,wanted,listening_sent.as_ref()) {listening_sent=Some(listening.clone());let _=client.send(LocalPlaybackCommand::SetListening(listening));}
                     #[cfg(target_os="macos")]
                     {
@@ -2498,10 +2508,11 @@ pub fn run() {
 
                     let queue_changed = last_sent.as_ref().is_none_or(|last| last.queue_revision != s.queue_revision);
                     if queue_changed || last_sent.as_ref().is_some_and(|last| {
-                        PlaybackEvent::new(last, false) != PlaybackEvent::new(&s, false)
+                        PlaybackEvent::new(last, false, last_stem_status) != PlaybackEvent::new(&s, false, stem_status)
                     }) {
-                        let _ = handle.emit("playback", PlaybackEvent::new(&s, queue_changed));
+                        let _ = handle.emit("playback", PlaybackEvent::new(&s, queue_changed, stem_status));
                         last_sent = Some(s);
+                        last_stem_status = stem_status;
                     }
                 }
             });

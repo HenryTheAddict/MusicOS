@@ -150,6 +150,7 @@ impl Render {
         source: &Path,
         scratch: &Path,
         checkpoint: impl FnMut() -> bool,
+        mut progress: impl FnMut(usize),
     ) -> Result<Self> {
         let identity = file_identity(source)?;
         let mut builder = tempfile::Builder::new();
@@ -197,6 +198,7 @@ impl Render {
                     )?;
                 }
             }
+            progress(written);
             Ok(())
         })?;
         vocals.finalize()?;
