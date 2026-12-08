@@ -237,9 +237,36 @@ test('lyrics remain mounted through cues and a skip reveals a finite stationary 
  await expect(pane.locator('[data-line="3"]')).toHaveAttribute('data-current','true');expect(await same!.evaluate(el=>el.isConnected)).toBe(true);
  await page.waitForTimeout(280);expect(await pane.locator('.lyrics-lines').evaluate(el=>el.scrollTop)).toBeGreaterThan(0);
  const before=await player.locator('.expanded-transport').boundingBox();await player.getByRole('button',{name:'Next track',exact:true}).click();
- await expect(player.locator('.song-change-notice')).toContainText('The next song');await expect(player.locator('.song-change-notice')).toHaveAttribute('data-visible','true');
+ await expect(player.locator('.song-change-notice')).toHaveCount(0);
  const after=await player.locator('.expanded-transport').boundingBox();expect(after).toEqual(before);
- await page.waitForTimeout(2450);await expect(player.locator('.song-change-notice')).toBeEmpty();
+});
+
+test('visualizer title fades out after song start, re-shows on song change, and respects Reduced Motion',async({page})=>{
+ await page.goto('/visualizer-proof.html?lyrics=timed&movingIcons=1');
+ await page.getByRole('button',{name:'Open visualizer'}).click();
+ const player=page.getByRole('dialog',{name:'Music player'}),copy=player.locator('.expanded-player-copy');
+ await expect(copy).toHaveAttribute('data-visualizer-title','visible');
+ await expect(copy).toHaveCSS('opacity','1');
+ await expect(player.locator('.song-change-notice')).toHaveCount(0);
+ await expect(copy).toHaveAttribute('data-visualizer-title','hidden',{timeout:5000});
+ await expect(copy).toHaveCSS('opacity','0');
+ await page.mouse.move(400,100);
+ await player.getByRole('button',{name:'Next track',exact:true}).click();
+ await expect(copy).toHaveAttribute('data-visualizer-title','visible');
+ await expect(copy).toContainText('The next song');
+ await expect(copy).toHaveCSS('opacity','1');
+ await expect(player.locator('.song-change-notice')).toHaveCount(0);
+ await expect(copy).toHaveAttribute('data-visualizer-title','hidden',{timeout:5000});
+ await expect(copy).toHaveCSS('opacity','0');
+ // Reduced Motion disables fade transitions while preserving the timed hide/re-show.
+ await page.emulateMedia({reducedMotion:'reduce'});
+ await page.mouse.move(420,100);
+ await player.getByRole('button',{name:'Previous track',exact:true}).click();
+ await expect(copy).toHaveAttribute('data-visualizer-title','visible');
+ await expect(copy).toHaveCSS('transition-duration','0s');
+ await expect(copy).toHaveCSS('opacity','1');
+ await expect(copy).toHaveAttribute('data-visualizer-title','hidden',{timeout:5000});
+ await expect(copy).toHaveCSS('opacity','0');
 });
 
 test('retained expanded player and its backdrop do not leak through native visualizer transparency',async({page})=>{
