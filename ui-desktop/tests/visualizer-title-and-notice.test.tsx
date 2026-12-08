@@ -87,13 +87,21 @@ describe('ExpandedPlayer visualizer title and Now Playing toast',()=>{
   expect(copy()).toHaveAttribute('data-visualizer-title','visible');
   expect(copy()).not.toHaveAttribute('aria-hidden');
   expect(container.querySelector('.song-change-notice')).toBeNull();
-  expect(container.querySelector('.sr-only[role=status]')).toHaveTextContent('Now playing: Cheerleader — Porter Robinson');
+  const firstAnnouncement=container.querySelector('.sr-only[role=status] span');
+  expect(firstAnnouncement).toHaveTextContent('Now playing: Cheerleader — Porter Robinson');
+
+  // Advancing to a duplicate queue entry before the previous notice clears replaces the live-region child node.
+  act(()=>vi.advanceTimersByTime(1000));
+  rerender(<ExpandedPlayer {...baseProps({visualizerMode:true,player:playback(trackTwo,12,0,true)})}/>);
+  const secondAnnouncement=container.querySelector('.sr-only[role=status] span');
+  expect(secondAnnouncement).toHaveTextContent('Now playing: Cheerleader — Porter Robinson');
+  expect(secondAnnouncement).not.toBe(firstAnnouncement);
 
   act(()=>vi.advanceTimersByTime(3000));
   expect(copy()).toHaveAttribute('data-visualizer-title','hidden');
 
-  // Playing a duplicate queue entry of the same song also counts as a song change.
-  rerender(<ExpandedPlayer {...baseProps({visualizerMode:true,player:playback(trackTwo,12,0,true)})}/>);
+  // Playing another duplicate queue entry after fade-out also re-shows the title.
+  rerender(<ExpandedPlayer {...baseProps({visualizerMode:true,player:playback(trackTwo,13,0,true)})}/>);
   expect(copy()).toHaveAttribute('data-visualizer-title','visible');
 
   unmount();

@@ -16,6 +16,6 @@ export default function SongChangeNotice({track,cover,entryId,active,visual=true
   return()=>{clearTimeout(hide);clearTimeout(clear);};
  },[identity,active]);
  useLayoutEffect(()=>{if(!visual)return;const node=host.current?.firstElementChild as HTMLElement|null;if(node&&notice)return animateOwned(node,'song-notice-handoff',[{opacity:.2,transform:`translateX(${direction.current*12}px)`},{opacity:1,transform:'none'}],220);},[notice?.identity,visual]);
- if(!visual)return <div className="sr-only" role="status" aria-live="polite">{notice?`Now playing: ${notice.track.title} — ${notice.track.artist}`:''}</div>;
- return <div ref={host} className="song-change-notice" data-visible={visible&&active||undefined} role="status" aria-live="polite">{notice&&<div className="song-change-content"><Cover songArtwork src={notice.cover} trackId={notice.track.id} title={notice.track.album}/><span><small>Now playing</small><strong>{notice.track.title}</strong><small>{notice.track.artist}</small></span></div>}</div>;
+ if(!visual)return <div className="sr-only" role="status" aria-live="polite">{notice&&<span key={notice.identity}>{`Now playing: ${notice.track.title} — ${notice.track.artist}`}</span>}</div>;
+ return <div ref={host} className="song-change-notice" data-visible={visible&&active||undefined} role="status" aria-live="polite">{notice&&<div key={notice.identity} className="song-change-content"><Cover songArtwork src={notice.cover} trackId={notice.track.id} title={notice.track.album}/><span><small>Now playing</small><strong>{notice.track.title}</strong><small>{notice.track.artist}</small></span></div>}</div>;
 }
