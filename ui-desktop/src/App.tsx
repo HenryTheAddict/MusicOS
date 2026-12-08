@@ -635,13 +635,13 @@ export default function App() {
   const run = useCallback(async (action: PlaybackAction) => {
     if(action.type==='next'||action.type==='previous')window.dispatchEvent(new CustomEvent('musicos-transport-intent',{detail:action.type}));
     try {
-      setPlayer(await call("playback", { action }));
+      setPlayer(await call("playback", { action }),action.type==='seek');
       if(action.type==='seek')window.dispatchEvent(new Event('musicos-playback-discontinuity'));
     } catch (e) {
       setError(errorText(e));
     }
   }, []);
-  const runImmersive=useCallback(async(action:PlaybackAction)=>{if(action.type==='next'||action.type==='previous')window.dispatchEvent(new CustomEvent('musicos-transport-intent',{detail:action.type}));setPlayer(await call('playback',{action}));if(action.type==='seek')window.dispatchEvent(new Event('musicos-playback-discontinuity'));},[]);
+  const runImmersive=useCallback(async(action:PlaybackAction)=>{if(action.type==='next'||action.type==='previous')window.dispatchEvent(new CustomEvent('musicos-transport-intent',{detail:action.type}));setPlayer(await call('playback',{action}),action.type==='seek');if(action.type==='seek')window.dispatchEvent(new Event('musicos-playback-discontinuity'));},[]);
   const shortcutDispatch=useRef<(shortcut:PlayerShortcut)=>void>(()=>{});
   shortcutDispatch.current=shortcut=>{if(document.querySelector(".onboarding[open]"))return;if(shortcut==='previous'||shortcut==='next')void run({type:shortcut});else if(shortcut==='visualizer')toggleVisualizer();else if(visualizerOpen){const next=nextPlayerView(visualizerView);setVisualizerView(next);changePreferences({...preferences,visualizer:{...(preferences.visualizer??defaultVisualizer),lyrics:next==='lyrics'}});}else if(expandedOpen)setPlayerView(nextPlayerView(playerView));else if(miniMode!=='normal')window.dispatchEvent(new Event('musicos-cycle-mini-view'));else{const next=nextPlayerView(queueOpen?queueView:'playing');if(next!=='playing')setQueueView(next);setQueueOpen(next!=='playing');}};
   const controllerActions=useRef({play:()=>{},previous:()=>{},next:()=>{},panel:()=>{},visualizer:()=>{},favorite:()=>{},seek:(_delta:number)=>{},back:()=>{},error:(e:unknown)=>setError(errorText(e))});
@@ -1252,7 +1252,7 @@ export default function App() {
       ? `${route.view}s`
       : route.view
   ) as Scope;
-  return (<SongPreviewProvider active={miniMode==='normal'&&!visualizerOpen}><><ViewActivity active={!visualizerOpen}>
+  return (<SongPreviewProvider preferences={preferences} active={miniMode==='normal'&&!visualizerOpen}><><ViewActivity active={!visualizerOpen}>
     {miniMode!=='normal'&&(<div className="app-shell mini-shell" inert={visualizerOpen} style={{...playingStyle,background:"transparent"}} data-theme-mode={look.mode==='system'?(systemDark?'dark':'light'):look.mode}><MiniPlayer onViewChange={view=>{if(view!=='lyrics')changePreferences({...preferences,mini_player_view:view==='queue'?'queue':'artwork'});}} density={preferences.mini_player_density??"standard"} player={player} cover={playingCover} bpm={player.track?tempos.get(player.track.id):undefined} mode={miniMode} onMode={mode=>void changeMini(mode)} onAction={run} onFavorite={()=>{if(player.track)favorite(player.track);}} onAlbum={()=>void showPlaying('album')} onQueue={()=>void changeMini(miniMode==='queue'?'tall':'queue')} onMenuResize={async open=>{if(native)await call('mini_player',{mode:miniMode,menuOpen:open,pinned:miniPinned});}} pinned={miniPinned} onPin={()=>void toggleWindowPin()} onWindowError={setError} items={nowActions}/>{error&&<button className="mini-player-error" onClick={()=>{void changeMini('normal');}}>{error} · Return to musicOS</button>}</div>)}
     <KeepView className="main-view" active={miniMode==='normal'}>{miniMode==='normal'&&<div
       className="app-shell adaptive-shell" inert={visualizerOpen} ref={shell.root} data-layout={shell.layout} data-audio-sidebar={dockedAudio||undefined}
@@ -1318,7 +1318,7 @@ export default function App() {
             <span className="now-playing-credits">{player.track?<><span className="now-playing-artists">{trackCredits(player.track).map((name,index)=><span key={name}>{index>0&&<i aria-hidden="true"> + </i>}<button onClick={()=>void showPlaying('artist',name)} title={name}>{name}</button></span>)}</span><i aria-hidden="true"> · </i><button className="now-playing-album" onClick={()=>void showPlaying('album')} title={player.track.album}><OverflowLabel text={player.track.album}/></button></>:""}</span>
             <PlaybackProgress djMode={!!player.dj_mode} revealTime showTime={!loading&&preferences.show_now_playing_time!==false} transition={player.dj_transition} plannedMix={queuedMixForCurrent(player)} trackId={player.track?.id} entryId={player.queue_entry_ids?.[player.queue_index??-1]} position={player.position}
               duration={player.track?.duration ?? 0}
-              seek={async position => { setPlayer(await call("playback", {action:{type:"seek",position}}));window.dispatchEvent(new Event("musicos-playback-discontinuity")); }} />
+              seek={position=>runImmersive({type:'seek',position})} />
           </div>
           <div className="transport">
             <IconButton

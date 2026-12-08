@@ -722,6 +722,7 @@ test("Sketch smooth corners resize correctly and playback progress fills to seek
   await page.getByRole("button",{name:"Play collection",exact:true}).click();
   const slider=page.getByRole("slider",{name:"Playback position",exact:true});
   await expect(slider).toBeEnabled();
+  await page.getByRole('button',{name:'Pause',exact:true}).click();
   await slider.focus();await slider.press("End");
   await expect.poll(()=>slider.inputValue()).toBe(await slider.getAttribute("max"));
   await expect.poll(()=>page.locator(".progress-rail > span").evaluate(el=>Math.abs(el.getBoundingClientRect().width-el.parentElement!.getBoundingClientRect().width))).toBeLessThan(1);

@@ -3,7 +3,7 @@ import {useCallback,useRef,useState,useSyncExternalStore} from 'react';
 import {useViewActive} from './ViewScope';
 import {mergePlaybackUpdate} from './playbackPresentation';
 import type {Playback} from './types';
-export type Clock={receivedAt:number;playing:boolean;speed:number;trackId:number|undefined;position:number;correction?:number;levels:number[];reverbFrames:number};
+export type Clock={receivedAt:number;playing:boolean;speed:number;trackId:number|undefined;entryId?:number;position:number;correction?:number;levels:number[];reverbFrames:number};
 const listeners=new Set<()=>void>();
 let clock:Clock={receivedAt:0,playing:false,speed:1,trackId:undefined,position:0,levels:[],reverbFrames:0};
 const subscribe=(listener:()=>void)=>{listeners.add(listener);return()=>{listeners.delete(listener);};};
@@ -29,14 +29,16 @@ export function samePlaybackPresentation(a:Playback,b:Playback,updated:Partial<P
 /** Publish fast clock/meter ticks only to their visible consumers. Pages receive state changes. */
 export function usePlaybackFeed(initial:Playback){
  const latest=useRef(initial),shown=useRef(initial),[presentation,setPresentation]=useState(initial);
- const update=useCallback((next:Partial<Playback>|((old:Playback)=>Playback))=>{
+ const update=useCallback((next:Partial<Playback>|((old:Playback)=>Playback),discontinuity=false)=>{
   const patch=typeof next==='function'?next(latest.current):next;
   const value=mergePlaybackUpdate(latest.current,patch);latest.current=value;
-  const incoming=value.dj_transition?.active&&value.queue_index!==null&&value.queue_entry_ids?.[value.queue_index]===value.dj_transition.incoming_entry;
-  const speed=value.listening_applied===false?clock.speed:(value.listening?.speed??1)*(incoming?value.dj_transition!.tempo:1),sameAnchor=clock.trackId===value.track?.id&&clock.playing===value.is_playing&&clock.speed===speed&&clock.position===value.position;
-  const at=performance.now(),anchor={receivedAt:at,playing:value.is_playing,speed,trackId:value.track?.id,position:value.position};
-  const correction=sameAnchor?clock.correction:sourceCorrection(clock,anchor,at);
-  clock={correction,receivedAt:sameAnchor?clock.receivedAt:at,playing:value.is_playing,speed,trackId:value.track?.id,position:value.position,levels:value.audio_levels??[],reverbFrames:value.reverb_processed_frames??0};listeners.forEach(listener=>listener());
+  const entryId=value.queue_entry_ids?.[value.queue_index??-1];
+  const incoming=value.dj_transition?.active&&value.queue_index!==null&&entryId===value.dj_transition.incoming_entry;
+  const speed=value.listening_applied===false?clock.speed:(value.listening?.speed??1)*(incoming?value.dj_transition!.tempo:1);
+  const sameEntry=clock.entryId===entryId,sameAnchor=!discontinuity&&sameEntry&&clock.trackId===value.track?.id&&clock.playing===value.is_playing&&clock.speed===speed&&clock.position===value.position;
+  const at=performance.now(),anchor={receivedAt:sameAnchor?clock.receivedAt:at,playing:value.is_playing,speed,trackId:value.track?.id,entryId,position:value.position};
+  const correction=sameAnchor?clock.correction:discontinuity||!sameEntry?0:sourceCorrection(clock,anchor,at);
+  clock={...anchor,correction,levels:value.audio_levels??[],reverbFrames:value.reverb_processed_frames??0};listeners.forEach(listener=>listener());
   if(!samePlaybackPresentation(shown.current,value,patch)){shown.current=value;setPresentation(value);}
  },[]);
  return [presentation,update] as const;
