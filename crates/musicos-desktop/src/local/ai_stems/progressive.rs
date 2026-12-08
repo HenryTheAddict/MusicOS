@@ -303,7 +303,7 @@ pub struct Source<I> {
     input: I,
     reader: Reader,
     fallback: crate::local::stems::StemSeparator,
-    pending: VecDeque<Option<(Stereo, f32)>>,
+    pending: VecDeque<Option<(Stereo, (Stereo, f32))>>,
     frame: f64,
     rate: f64,
     mix: f32,
@@ -311,6 +311,7 @@ pub struct Source<I> {
     caches: PlayableCaches,
     path: PathBuf,
     cache: Option<Arc<Cache>>,
+    previous: Option<(Arc<Cache>, Reader, Stems, usize)>,
     refresh_in: usize,
 }
 
@@ -323,14 +324,14 @@ impl<I: Iterator<Item = Stereo>> Source<I> {
         start: f32,
         rate: u32,
     ) -> Self {
-        let mut fallback = crate::local::stems::StemSeparator::default();
-        fallback.set_standby(mode);
+        let fallback = crate::local::stems::StemSeparator::with_delay(mode);
         let latency = fallback.latency();
         Self {
             input,
             caches,
             path,
             cache: None,
+            previous: None,
             refresh_in: 0,
             mode,
             fallback,
@@ -341,34 +342,77 @@ impl<I: Iterator<Item = Stereo>> Source<I> {
             mix: 0.,
         }
     }
+
+    pub fn set_mode(&mut self, mode: Stems) {
+        if mode != self.mode {
+            self.replace_cache(None);
+            self.mode = mode;
+            self.fallback.set(mode);
+            self.refresh_in = 0;
+        }
+    }
+
+    fn replace_cache(&mut self, cache: Option<Arc<Cache>>) {
+        if let Some(old) = self.cache.take() {
+            self.previous = Some((
+                old,
+                std::mem::take(&mut self.reader),
+                self.mode,
+                (self.rate * FADE_SECONDS as f64).ceil() as usize,
+            ));
+        }
+        self.cache = cache;
+    }
 }
 
 impl<I: Iterator<Item = Stereo>> Iterator for Source<I> {
-    type Item = (Stereo, bool);
+    type Item = (Stereo, bool, Stereo);
 
     fn next(&mut self) -> Option<Self::Item> {
         loop {
             let (quick, ai) = if let Some(samples) = self.input.next() {
-                if self.refresh_in == 0 {
+                if self.refresh_in == 0 && self.mode != Stems::Mix {
                     let cache = self.caches.find(&self.path);
                     if self.cache.as_ref().map(Arc::as_ptr) != cache.as_ref().map(Arc::as_ptr) {
-                        self.cache = cache;
-                        self.reader = Reader::default();
+                        self.replace_cache(cache);
                     }
                     self.refresh_in = (self.rate / 8.) as usize;
                 }
                 self.refresh_in = self.refresh_in.saturating_sub(1);
-                let ai = self
+                let position = self.frame / self.rate;
+                let next = self
                     .cache
                     .as_ref()
-                    .and_then(|cache| self.reader.sample(cache, self.mode, self.frame / self.rate));
+                    .and_then(|cache| self.reader.sample(cache, self.mode, position))
+                    .unwrap_or_default();
+                let ai = if let Some((cache, reader, mode, remaining)) = &mut self.previous {
+                    let t = (*remaining as f32 / (self.rate as f32 * FADE_SECONDS)).min(1.);
+                    let old = reader.sample(cache, *mode, position).unwrap_or_default();
+                    *remaining -= 1;
+                    if *remaining == 0 {
+                        self.previous = None;
+                    }
+                    let a = old.1 * t;
+                    let b = next.1 * (1. - t);
+                    let gain = a + b;
+                    if gain == 0. {
+                        (next.0, 0.)
+                    } else {
+                        (
+                            std::array::from_fn(|i| (old.0[i] * a + next.0[i] * b) / gain),
+                            gain,
+                        )
+                    }
+                } else {
+                    next
+                };
                 self.frame += 1.;
-                self.pending.push_back(Some(ai.unwrap_or_default()));
+                self.pending.push_back(Some((samples, ai)));
                 (self.fallback.process(samples), self.pending.pop_front()?)
             } else {
                 (self.fallback.process([0.; 2]), self.pending.pop_front()?)
             };
-            if let Some((ai, fade)) = ai {
+            if let Some((original, (ai, fade))) = ai {
                 self.mix = if fade > 0. {
                     (self.mix + 1. / (FADE_SECONDS * self.rate as f32)).min(fade)
                 } else {
@@ -381,6 +425,7 @@ impl<I: Iterator<Item = Stereo>> Iterator for Source<I> {
                         quick[1] + (ai[1] - quick[1]) * mix,
                     ],
                     mix > 0.,
+                    original,
                 ));
             }
         }
@@ -449,17 +494,20 @@ mod tests {
             start,
             SAMPLE_RATE,
         );
-        assert_eq!(playback.next(), Some(([0.; 2], false)));
+        assert_eq!(playback.next(), Some(([0.; 2], false, [0.; 2])));
         caches.replace(Arc::new([cache.clone()]));
-        assert_eq!(playback.next(), Some(([0.; 2], false)));
+        assert_eq!(playback.next(), Some(([0.; 2], false, [0.; 2])));
         cache
             .store(1, std::iter::repeat_n([0.25, -0.25, 0., 0.], CHUNK))
             .unwrap();
         let frames: Vec<_> = playback.collect();
         assert_eq!(frames.len(), count - 2);
-        assert_eq!(frames[SAMPLE_RATE as usize / 2], ([0.; 2], false));
-        assert_eq!(frames[SAMPLE_RATE as usize * 2], ([0.25, -0.25], true));
-        assert_eq!(frames.last(), Some(&([0.; 2], false)));
+        assert_eq!(frames[SAMPLE_RATE as usize / 2], ([0.; 2], false, [0.; 2]));
+        assert_eq!(
+            frames[SAMPLE_RATE as usize * 2],
+            ([0.25, -0.25], true, [0.; 2])
+        );
+        assert_eq!(frames.last(), Some(&([0.; 2], false, [0.; 2])));
     }
 
     #[test]
@@ -483,7 +531,7 @@ mod tests {
             (CHUNK_SECONDS - 1) as f32,
             SAMPLE_RATE,
         );
-        assert_eq!(prepared.next(), Some(([0.; 2], false)));
+        assert_eq!(prepared.next(), Some(([0.; 2], false, [0.; 2])));
         for block in 0..2 {
             incoming
                 .store(block, std::iter::repeat_n([0.25; 4], CHUNK))
@@ -494,6 +542,37 @@ mod tests {
         assert_eq!(frames.len(), rate * 2 - 1);
         assert!(frames[rate - rate / 20..rate + rate / 20]
             .iter()
-            .all(|frame| *frame == ([0.25; 2], true)));
+            .all(|frame| *frame == ([0.25; 2], true, [0.; 2])));
+    }
+
+    #[test]
+    fn removing_the_cache_fades_ai_without_losing_aligned_mix_frames() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("song");
+        fs::write(&path, b"audio").unwrap();
+        let cache = Arc::new(Cache::open(root.path(), &path, Variant::default(), || true).unwrap());
+        cache
+            .store(0, std::iter::repeat_n([0.25; 4], CHUNK))
+            .unwrap();
+        let caches = PlayableCaches::default();
+        caches.replace(Arc::new([cache]));
+        let rate = SAMPLE_RATE as usize;
+        let original = [0.5, -0.5];
+        let mut source = Source::new(
+            std::iter::repeat_n(original, rate),
+            caches.clone(),
+            path,
+            Stems::Vocals,
+            0.,
+            SAMPLE_RATE,
+        );
+        assert_eq!(source.nth(rate / 4 - 1), Some(([0.25; 2], true, original)));
+        caches.replace(Arc::new([]));
+        let frames: Vec<_> = source.collect();
+        assert_eq!(frames.len(), rate * 3 / 4);
+        assert!(frames.iter().all(|frame| frame.2 == original));
+        let transition = frames.iter().position(|frame| frame.0[0] < 0.25).unwrap();
+        assert!((frames[transition].0[0] - 0.25).abs() < 0.001);
+        assert_eq!(frames.last(), Some(&([0.; 2], false, original)));
     }
 }

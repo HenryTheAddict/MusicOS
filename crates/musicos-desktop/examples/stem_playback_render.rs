@@ -45,18 +45,14 @@ fn main() -> Result<()> {
         ("instrumental", Stems::Instrumental),
     ] {
         let frames = ResampledFrames::<_, 2>::new(decoded_audio::open(input)?, dj_audio::RATE);
-        let frames: Box<dyn Iterator<Item = ([f32; 2], bool)>> = if mode == Stems::Mix {
-            Box::new(frames.map(|frame| (frame, false)))
-        } else {
-            Box::new(Source::new(
-                frames,
-                caches.clone(),
-                input.clone(),
-                mode,
-                0.,
-                dj_audio::RATE,
-            ))
-        };
+        let frames = Source::new(
+            frames,
+            caches.clone(),
+            input.clone(),
+            mode,
+            0.,
+            dj_audio::RATE,
+        );
         let mut wav = hound::WavWriter::create(
             output.join(format!("{name}.wav")),
             hound::WavSpec {
@@ -68,7 +64,7 @@ fn main() -> Result<()> {
         )?;
         let mut count = 0;
         let mut ai = 0;
-        for (frame, separated) in frames {
+        for (frame, separated, _) in frames {
             for sample in frame {
                 wav.write_sample(sample)?;
             }
