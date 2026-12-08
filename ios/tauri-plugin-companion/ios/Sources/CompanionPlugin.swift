@@ -99,6 +99,8 @@ private final class PinnedConnection: NSObject, URLSessionDelegate, URLSessionTa
     private var cloudTask: Task<Void, Never>?
     private var cloudPhase = "idle"
     private var cloudMessage: String?
+    /// How the last iCloud job ended: "done", "partial" (some streamed songs could not be downloaded), "cancelled" or "error".
+    private var cloudOutcome: String?
     private var cloudCopies: [[String: Any]] = []
     private var cloudBookmark: Data? { UserDefaults.standard.data(forKey: "cloud-folder-bookmark") }
     private var cloudAutomatic: Bool { UserDefaults.standard.bool(forKey: "cloud-auto-sync") }
@@ -813,6 +815,7 @@ private final class PinnedConnection: NSObject, URLSessionDelegate, URLSessionTa
                   let update = payload["updated"] as? Double else { throw CloudLibrary.Failure("Choose an iCloud library copy.") }
             beginCloud("import", device: device, updated: Date(timeIntervalSince1970: update), stream: payload["stream"] as? Bool == true)
             return cloudStatus()
+        case "cloud_offline": beginCloud("offline"); return cloudStatus()
         case "cloud_clear_cache":
             try? FileManager.default.removeItem(at: CloudLibrary.streamCache)
             return cloudStatus()
@@ -1595,6 +1598,7 @@ extension Companion {
         result["folder"] = UserDefaults.standard.string(forKey: "cloud-folder-name")
         result["last_saved"] = UserDefaults.standard.object(forKey: "cloud-last-save")
         result["message"] = cloudMessage
+        result["outcome"] = cloudOutcome
         return result
     }
 
@@ -1602,35 +1606,46 @@ extension Companion {
         guard cloudTask == nil, let bookmark = cloudBookmark else { background?.setTaskCompleted(success: false); return }
         if action == "upload" && library.isEmpty {
             cloudPhase = "error"
+            cloudOutcome = "error"
             cloudMessage = "Download music before saving an iCloud library copy."
             background?.setTaskCompleted(success: false)
             return
         }
-        cloudPhase = action == "upload" ? "saving" : action == "import" ? "importing" : "checking"
+        cloudPhase = action == "upload" ? "saving" : action == "import" ? "importing" : action == "offline" ? "downloading" : "checking"
         cloudMessage = nil
+        cloudOutcome = nil
         let own = cloudDevice, name = UIDevice.current.name, local = root, catalogueSongs = library.count
         let importing = cloudImportStaging
+        let streamed = Set(library.compactMap { row -> CloudLibrary.Asset? in
+            guard row["path"] == nil, let hash = row["cloud_audio"] as? String else { return nil }
+            return CloudLibrary.Asset(kind: "audio", hash: hash, bytes: number(row["size"]))
+        })
         let catalogue: Data
         do {
             catalogue = action == "upload" ? try CloudLibrary.encoded(["tracks": library, "collections": collections, "portraits": portraits]) : Data()
         } catch {
             cloudPhase = "error"
+            cloudOutcome = "error"
             cloudMessage = error.localizedDescription
             background?.setTaskCompleted(success: false)
             return
         }
-        let worker = Task.detached(priority: .utility) { () throws -> (Date?, Data?, [CloudLibrary.Manifest], Int) in
+        let worker = Task.detached(priority: .utility) { () throws -> (Date?, Data?, [CloudLibrary.Manifest], Int, [String: String]) in
             try CloudLibrary.withFolder(bookmark) { folder in
                 switch action {
                 case "upload":
                     let saved = try CloudLibrary.upload(local: local, catalogue: catalogue, to: folder, device: own, name: name)
-                    return (saved.updated, nil, [], saved.songs)
+                    return (saved.updated, nil, [], saved.songs, [:])
                 case "import":
                     guard let device, let updated else { throw CloudLibrary.Failure("Choose a library copy first.") }
                     try? FileManager.default.removeItem(at: importing)
-                    return (nil, try CloudLibrary.download(folder, local: local, device: device, updated: updated, stream: stream, staging: importing), [], 0)
+                    return (nil, try CloudLibrary.download(folder, local: local, device: device, updated: updated, stream: stream, staging: importing), [], 0, [:])
+                case "offline":
+                    try? FileManager.default.removeItem(at: importing)
+                    let result = try CloudLibrary.offline(folder, local: local, songs: streamed, staging: importing)
+                    return (nil, nil, [], result.missing, result.paths)
                 default:
-                    return (nil, nil, try CloudLibrary.index(folder), 0)
+                    return (nil, nil, try CloudLibrary.index(folder), 0, [:])
                 }
             }
         }
@@ -1638,17 +1653,26 @@ extension Companion {
             var succeeded = false
             defer {
                 // Staged files the merge did not adopt are discarded; shared offline files are never deleted here.
-                if action == "import" { try? FileManager.default.removeItem(at: importing) }
+                if action == "import" || action == "offline" { try? FileManager.default.removeItem(at: importing) }
                 self?.cloudTask = nil
                 background?.setTaskCompleted(success: succeeded)
             }
             do {
-                let (saved, imported, copies, songs) = try await withTaskCancellationHandler {
+                let (saved, imported, copies, songs, offline) = try await withTaskCancellationHandler {
                     try await worker.value
                 } onCancel: { worker.cancel() }
                 try Task.checkCancellation()
                 guard let self else { return }
-                if let imported, let device {
+                var outcome = "done"
+                if action == "offline" {
+                    let kept = try self.keepOffline(offline)
+                    if kept > 0 { self.libraryChanged?() }
+                    // Songs this folder cannot provide keep streaming; the rest of the sync still goes ahead.
+                    if songs > 0 { outcome = "partial" }
+                    self.cloudMessage = songs > 0
+                        ? "\(kept) songs are now available offline. \(songs) are not in this iCloud folder yet and still stream."
+                        : "Songs are available offline."
+                } else if let imported, let device {
                     try self.mergeCloud(imported, from: device)
                     self.cloudMessage = stream ? "Library copy added. Songs stream from iCloud Drive and only recent ones are kept on this iPhone." : "Library copy merged. Songs are available offline."
                     self.libraryChanged?()
@@ -1664,12 +1688,15 @@ extension Companion {
                     self.cloudMessage = copies.isEmpty ? "No library copies found in this folder yet." : nil
                 }
                 self.cloudPhase = "idle"
+                self.cloudOutcome = outcome
                 succeeded = true
             } catch is CancellationError {
                 self?.cloudPhase = "idle"
+                self?.cloudOutcome = "cancelled"
                 self?.cloudMessage = "iCloud transfer cancelled."
             } catch {
                 self?.cloudPhase = "error"
+                self?.cloudOutcome = "error"
                 self?.cloudMessage = error.localizedDescription
             }
         }
@@ -1677,6 +1704,42 @@ extension Companion {
     }
 
     private var cloudImportStaging: URL { root.appendingPathComponent("cloud-import", isDirectory: true) }
+
+    /// Moves a staged import file into shared offline storage once a library entry uses it.
+    private func adoptStaged(_ value: Any?) throws -> Any? {
+        let staging = cloudImportStaging.path + "/"
+        guard let path = value as? String, path.hasPrefix(staging) else { return value }
+        let shared = root.appendingPathComponent(String(path.dropFirst(staging.count)))
+        // A staged file was verified because the shared copy was missing or damaged. Names are content hashes, so it
+        // always replaces the shared file; once moved, later rows that use the same asset just point at the shared copy.
+        if FileManager.default.fileExists(atPath: path) {
+            let staged = URL(fileURLWithPath: path)
+            try FileManager.default.createDirectory(at: shared.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if FileManager.default.fileExists(atPath: shared.path) {
+                _ = try FileManager.default.replaceItemAt(shared, withItemAt: staged)
+            } else {
+                do { try FileManager.default.moveItem(at: staged, to: shared) }
+                catch where FileManager.default.fileExists(atPath: shared.path) { _ = try FileManager.default.replaceItemAt(shared, withItemAt: staged) }
+            }
+        }
+        return shared.path
+    }
+
+    /// Points streamed library rows at their downloaded files, so they play offline.
+    private func keepOffline(_ paths: [String: String]) throws -> Int {
+        let before = library
+        var kept = 0
+        do {
+            for i in library.indices {
+                guard library[i]["path"] == nil, let hash = library[i]["cloud_audio"] as? String, let path = paths[hash] else { continue }
+                library[i]["path"] = try adoptStaged(path)
+                library[i].removeValue(forKey: "cloud_audio")
+                kept += 1
+            }
+            try persist()
+        } catch { library = before; throw error }
+        return kept
+    }
 
     private func mergeCloud(_ data: Data, from device: UUID) throws {
         let before = (library, collections, portraits)
@@ -1688,25 +1751,7 @@ extension Companion {
         let state = try CloudLibrary.decoded(data)
         let before = (library, collections, portraits)
         let source = device.uuidString
-        let staging = cloudImportStaging.path + "/"
-        // Moves a staged import file into shared offline storage once a library entry uses it.
-        func adopt(_ value: Any?) throws -> Any? {
-            guard let path = value as? String, path.hasPrefix(staging) else { return value }
-            let shared = root.appendingPathComponent(String(path.dropFirst(staging.count)))
-            // A staged file was verified because the shared copy was missing or damaged. Names are content hashes, so it
-            // always replaces the shared file; once moved, later rows that use the same asset just point at the shared copy.
-            if FileManager.default.fileExists(atPath: path) {
-                let staged = URL(fileURLWithPath: path)
-                try FileManager.default.createDirectory(at: shared.deletingLastPathComponent(), withIntermediateDirectories: true)
-                if FileManager.default.fileExists(atPath: shared.path) {
-                    _ = try FileManager.default.replaceItemAt(shared, withItemAt: staged)
-                } else {
-                    do { try FileManager.default.moveItem(at: staged, to: shared) }
-                    catch where FileManager.default.fileExists(atPath: shared.path) { _ = try FileManager.default.replaceItemAt(shared, withItemAt: staged) }
-                }
-            }
-            return shared.path
-        }
+        let adopt = adoptStaged
         func identity(_ row: [String: Any], fallback: String) -> String {
             let origin = row["cloud_origin"] as? String ?? row["server_id"] as? String ?? fallback
             return "\(origin):\(number(row["cloud_id"] ?? row["id"]))"

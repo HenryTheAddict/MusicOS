@@ -1691,6 +1691,12 @@ fn icloud_device_name(display: &str) -> String {
         name => format!("{name}’s {kind}"),
     }
 }
+struct ICloudApplied {
+    added: usize,
+    favorites: usize,
+    playlists: usize,
+    skipped: usize,
+}
 fn icloud_job(app: &tauri::AppHandle, service: &crate::icloud::Service, job: crate::icloud::Job) -> Result<String> {
     use crate::icloud::{HashCache, Job};
     let folder = service.library_folder().context("Choose an iCloud Drive folder first.")?;
@@ -1698,102 +1704,125 @@ fn icloud_job(app: &tauri::AppHandle, service: &crate::icloud::Service, job: cra
     let config = state.config();
     let repo = LocalLibraryRepository::new(&config.db_path, &config.media_dir);
     let progress = |done, total| service.progress(done, total);
-    match job {
-        Job::Find => {
-            let copies = crate::icloud::index(&folder)?;
-            service.found(&copies);
-            Ok(if copies.is_empty() { "No library copies in this folder yet.".into() } else { String::new() })
-        }
-        Job::Save => {
-            let library = load_library(app)?;
-            let collections = crate::collections::list(&repo)?;
-            let name = icloud_device_name(&state.preferences.lock().unwrap_or_else(|e| e.into_inner()).display_name);
-            let device = service.device();
-            let cache = service.hash_cache_path();
-            let mut hashes = HashCache::load(&cache);
-            let server = state.wifi.server_id();
-            let request = crate::icloud::Upload { library: &library, collections: &collections, device: &device, name: &name, server: server.as_deref() };
-            let result = crate::icloud::upload(&folder, request, &mut hashes, &service.cancel, &progress);
-            let _ = hashes.save(&cache);
-            let manifest = result?;
-            service.saved(&manifest);
-            let lossless = crate::icloud::lossless_songs(&library);
-            Ok(format!(
-                "Transferred {} songs to iCloud Drive in their original quality{}.",
-                manifest.songs,
-                if lossless > 0 { format!(", {lossless} lossless") } else { String::new() }
-            ))
-        }
-        Job::Merge { device, updated } => {
-            anyhow::ensure!(!device.eq_ignore_ascii_case(&service.device()), "This copy came from this computer.");
-            anyhow::ensure!(!state.task.lock().unwrap_or_else(|e| e.into_inner()).running, "Wait for the current library task to finish.");
-            let before = repo.snapshot(&LibraryQuery::default())?;
-            let hashes = HashCache::load(&service.hash_cache_path());
-            let mut by_hash = std::collections::HashMap::<String, i64>::new();
-            for track in before.tracks.iter().filter(|track| track.available && Path::new(&track.path).is_file()) {
-                if let Some(hash) = track.content_hash.clone().or_else(|| hashes.known(Path::new(&track.path))) {
-                    by_hash.entry(hash).or_insert(track.id);
-                }
-            }
-            let known = by_hash.keys().cloned().collect();
-            let incoming = crate::icloud::download(&folder, &device, updated, &config.media_dir.join("iCloud"), &known, &service.cancel, &progress)?;
-            let added = incoming.tracks.iter().filter(|t| t.path.is_some()).count();
-            let after = if added > 0 {
-                repo.scan(musicos_init::media::ScanMode::Changed, &service.cancel, |_| {})?;
-                repo.snapshot(&LibraryQuery::default())?
-            } else {
-                before
-            };
-            let by_path: std::collections::HashMap<_, _> =
-                after.tracks.iter().filter_map(|t| Path::new(&t.path).canonicalize().ok().map(|p| (p, t.id))).collect();
-            let local: std::collections::HashMap<i64, i64> = incoming
-                .tracks
-                .iter()
-                .filter_map(|t| {
-                    let id = match &t.path {
-                        Some(path) => path.canonicalize().ok().and_then(|p| by_path.get(&p).copied()),
-                        None => by_hash.get(&t.sha256).copied(),
-                    };
-                    id.map(|id| (t.id, id))
-                })
-                .collect();
-            let unfavorited: HashSet<i64> = after.tracks.iter().filter(|t| !t.favorited).map(|t| t.id).collect();
-            let favorites: HashSet<i64> =
-                incoming.tracks.iter().filter(|t| t.favorited).filter_map(|t| local.get(&t.id).copied()).filter(|id| unfavorited.contains(id)).collect();
-            if !favorites.is_empty() {
-                let db = musicos_init::database::Db::open(&config.db_path.to_string_lossy())?;
-                for id in &favorites {
-                    db.toggle_favorite(*id)?;
-                }
-            }
-            let existing = crate::collections::list(&repo)?;
-            let mut playlists = 0;
-            for collection in &incoming.collections {
-                let ids: Vec<i64> = collection.track_ids.iter().filter_map(|id| local.get(id).copied()).collect();
-                if ids.len() != collection.track_ids.len() || existing.iter().any(|e| e.name == collection.name && e.track_ids == ids) {
-                    continue;
-                }
-                let name = if existing.iter().any(|e| e.name == collection.name) {
-                    format!("{} · {}", collection.name, incoming.name)
-                } else {
-                    collection.name.clone()
-                };
-                if existing.iter().any(|e| e.name == name) {
-                    continue;
-                }
-                let request = crate::collections::Request { action: "create".into(), name: Some(name), track_ids: Some(ids), ..Default::default() };
-                crate::collections::change(&repo, request)?;
-                playlists += 1;
-            }
-            let _ = app.emit("library-changed", json!({"reason":"icloud"}));
-            let skipped = if incoming.skipped > 0 { format!(" {} songs could not be read.", incoming.skipped) } else { String::new() };
-            Ok(format!(
-                "Merged {}: {added} new songs, {} favorites, {playlists} playlists.{skipped}",
-                incoming.name,
-                favorites.len()
-            ))
+    let Job::Sync = job;
+    let copies = crate::icloud::index(&folder)?;
+    let mut applied = ICloudApplied { added: 0, favorites: 0, playlists: 0, skipped: 0 };
+    for (device, updated) in service.found(&copies) {
+        let one = icloud_apply(app, service, &repo, &folder, &device, updated)?;
+        service.applied(&device, updated);
+        applied.added += one.added;
+        applied.favorites += one.favorites;
+        applied.playlists += one.playlists;
+        applied.skipped += one.skipped;
+    }
+    let library = load_library(app)?;
+    let collections = crate::collections::list(&repo)?;
+    let name = icloud_device_name(&state.preferences.lock().unwrap_or_else(|e| e.into_inner()).display_name);
+    let device = service.device();
+    let cache = service.hash_cache_path();
+    let mut hashes = HashCache::load(&cache);
+    let server = state.wifi.server_id();
+    let request = crate::icloud::Upload { library: &library, collections: &collections, device: &device, name: &name, server: server.as_deref() };
+    let result = crate::icloud::upload(&folder, request, &mut hashes, &service.cancel, &progress);
+    let _ = hashes.save(&cache);
+    let manifest = result?;
+    service.saved(&manifest);
+    if applied.added + applied.favorites + applied.playlists > 0 {
+        let _ = app.emit("library-changed", json!({"reason":"icloud"}));
+    }
+    let lossless = crate::icloud::lossless_songs(&library);
+    let mut message = format!(
+        "{} songs in sync in their original quality{}.",
+        manifest.songs,
+        if lossless > 0 { format!(", {lossless} lossless") } else { String::new() }
+    );
+    if applied.added + applied.favorites + applied.playlists > 0 {
+        message.push_str(&format!(" From your other devices: {} songs, {} favorites, {} playlists.", applied.added, applied.favorites, applied.playlists));
+    }
+    if applied.skipped > 0 {
+        message.push_str(&format!(" {} songs are still downloading in iCloud Drive.", applied.skipped));
+    }
+    Ok(message)
+}
+/// Brings another device's changes into this library: new songs, favorites and playlist songs.
+/// Songs this library already holds are matched by content hash and never fetched again.
+fn icloud_apply(
+    app: &tauri::AppHandle,
+    service: &crate::icloud::Service,
+    repo: &LocalLibraryRepository,
+    folder: &Path,
+    device: &str,
+    updated: f64,
+) -> Result<ICloudApplied> {
+    use crate::icloud::HashCache;
+    let state = app.state::<AppState>();
+    let config = state.config();
+    let progress = |done, total| service.progress(done, total);
+    anyhow::ensure!(!state.task.lock().unwrap_or_else(|e| e.into_inner()).running, "Wait for the current library task to finish.");
+    let before = repo.snapshot(&LibraryQuery::default())?;
+    let hashes = HashCache::load(&service.hash_cache_path());
+    let mut by_hash = std::collections::HashMap::<String, i64>::new();
+    for track in before.tracks.iter().filter(|track| track.available && Path::new(&track.path).is_file()) {
+        if let Some(hash) = track.content_hash.clone().or_else(|| hashes.known(Path::new(&track.path))) {
+            by_hash.entry(hash).or_insert(track.id);
         }
     }
+    let known = by_hash.keys().cloned().collect();
+    let incoming = crate::icloud::download(folder, device, updated, &config.media_dir.join("iCloud"), &known, &service.cancel, &progress)?;
+    let added = incoming.tracks.iter().filter(|t| t.path.is_some()).count();
+    let after = if added > 0 {
+        repo.scan(musicos_init::media::ScanMode::Changed, &service.cancel, |_| {})?;
+        repo.snapshot(&LibraryQuery::default())?
+    } else {
+        before
+    };
+    let by_path: std::collections::HashMap<_, _> =
+        after.tracks.iter().filter_map(|t| Path::new(&t.path).canonicalize().ok().map(|p| (p, t.id))).collect();
+    let local: std::collections::HashMap<i64, i64> = incoming
+        .tracks
+        .iter()
+        .filter_map(|t| {
+            let id = match &t.path {
+                Some(path) => path.canonicalize().ok().and_then(|p| by_path.get(&p).copied()),
+                None => by_hash.get(&t.sha256).copied(),
+            };
+            id.map(|id| (t.id, id))
+        })
+        .collect();
+    let unfavorited: HashSet<i64> = after.tracks.iter().filter(|t| !t.favorited).map(|t| t.id).collect();
+    let favorites: HashSet<i64> =
+        incoming.tracks.iter().filter(|t| t.favorited).filter_map(|t| local.get(&t.id).copied()).filter(|id| unfavorited.contains(id)).collect();
+    if !favorites.is_empty() {
+        let db = musicos_init::database::Db::open(&config.db_path.to_string_lossy())?;
+        for id in &favorites {
+            db.toggle_favorite(*id)?;
+        }
+    }
+    // A playlist is the same playlist on every device: one with the same name gets the songs it
+    // is missing rather than a second copy.
+    let existing = crate::collections::list(repo)?;
+    let mut playlists = 0;
+    for collection in &incoming.collections {
+        let ids: Vec<i64> = collection.track_ids.iter().filter_map(|id| local.get(id).copied()).collect();
+        if ids.is_empty() {
+            continue;
+        }
+        let request = match existing.iter().find(|e| e.name == collection.name) {
+            Some(e) if e.spark.is_some() || e.kind != "manual" => continue,
+            Some(e) => {
+                let mut missing: Vec<i64> = ids.iter().copied().filter(|id| !e.track_ids.contains(id)).collect();
+                missing.dedup();
+                if missing.is_empty() {
+                    continue;
+                }
+                crate::collections::Request { action: "add".into(), id: Some(e.id.clone()), track_ids: Some(missing), ..Default::default() }
+            }
+            None => crate::collections::Request { action: "create".into(), name: Some(collection.name.clone()), track_ids: Some(ids), ..Default::default() },
+        };
+        crate::collections::change(repo, request)?;
+        playlists += 1;
+    }
+    Ok(ICloudApplied { added, favorites: favorites.len(), playlists, skipped: incoming.skipped })
 }
 #[tauri::command]
 async fn toggle_favorite(app: tauri::AppHandle, track_id: i64) -> ApiResult<bool> {
