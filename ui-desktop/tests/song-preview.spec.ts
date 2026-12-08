@@ -9,6 +9,12 @@ test('a recommendation excerpt leaves the playing queue unchanged and stops expl
  const before=await page.evaluate(()=>(window as any).__musicosCalls.filter((c:any)=>c.command==='playback').length);
  await preview.click();await expect(page.getByRole('complementary',{name:'Song preview'})).toBeVisible();await expect(page.locator('.song-preview-tray progress')).toHaveAttribute('max','30');
  await expect.poll(()=>page.locator('.song-preview-tray progress').getAttribute('value')).not.toBe('0');
+ const positions=await page.locator('.song-preview-tray progress').evaluate(async(progress:HTMLProgressElement)=>{
+  const samples:number[]=[];
+  for(let i=0;i<6;i++){await new Promise(requestAnimationFrame);samples.push(progress.value);}
+  return samples;
+ });
+ expect(new Set(positions).size).toBeGreaterThan(2);
  expect(await page.evaluate(()=>(window as any).__musicosCalls.filter((c:any)=>c.command==='playback').length)).toBe(before);
  await page.getByRole('button',{name:'Stop song preview',exact:true}).click();await expect(page.getByRole('complementary',{name:'Song preview'})).toHaveCount(0);
  const calls=await page.evaluate(()=>(window as any).__musicosCalls.filter((c:any)=>c.command==='audition').map((c:any)=>c.args.action));expect(calls).toContain('start');expect(calls).toContain('stop');

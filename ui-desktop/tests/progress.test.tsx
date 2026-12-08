@@ -1,7 +1,10 @@
-import { fireEvent, render, screen, waitFor, cleanup } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, waitFor, cleanup } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import PlaybackProgress from "../src/PlaybackProgress";
 import { smoothPath } from "../src/smoothCorners";
+import { emptyPlayback } from "../src/bridge";
+import { usePlaybackFeed } from "../src/playbackFeed";
+import type { Track } from "../src/types";
 afterEach(cleanup);
 test("progress fill follows real time, clamps, and resets for a new track", () => {
   const seek=vi.fn().mockResolvedValue(undefined);
@@ -10,6 +13,35 @@ test("progress fill follows real time, clamps, and resets for a new track", () =
   expect(screen.getByRole("slider")).toHaveAttribute("aria-valuetext","0:50 of 3:20");
   rerender(<PlaybackProgress trackId={2} position={300} duration={100} seek={seek}/>);
   expect(container.querySelector(".progress-rail > span")).toHaveStyle({transform:"scaleX(1)"});
+});
+test('live progress glides at source speed, clamps, and stops on pause or Reduced Motion',()=>{
+ const callbacks=new Map<number,FrameRequestCallback>();
+ let nextId=0,now=1000;
+ vi.spyOn(window,'requestAnimationFrame').mockImplementation(callback=>{callbacks.set(++nextId,callback);return nextId;});
+ vi.spyOn(window,'cancelAnimationFrame').mockImplementation(id=>{callbacks.delete(id);});
+ vi.spyOn(performance,'now').mockImplementation(()=>now);
+ const media=Object.assign(new EventTarget(),{media:'(prefers-reduced-motion: reduce)',matches:false,onchange:null,addListener(){},removeListener(){}});
+ vi.spyOn(window,'matchMedia').mockReturnValue(media);
+ const frame=(at:number)=>act(()=>{now=at;const pending=[...callbacks.values()];callbacks.clear();pending.forEach(fn=>fn(at));});
+ try{
+  const feed=renderHook(()=>usePlaybackFeed(emptyPlayback));const update=feed.result.current[1];
+  act(()=>update({track:{id:909} as Track,is_playing:true,position:9.5,listening:{speed:2} as never}));
+  const seek=vi.fn(),props={trackId:909,position:0,duration:10,seek};
+  const progress=render(<PlaybackProgress {...props}/>);
+  const fill=()=>progress.container.querySelector('.progress-rail > span');
+  const slider=screen.getByRole('slider');
+  frame(1100);expect(fill()).toHaveStyle({transform:'scaleX(0.97)'});
+  frame(1300);expect(fill()).toHaveStyle({transform:'scaleX(1)'});expect(callbacks.size).toBe(0);
+  act(()=>update({position:4,is_playing:false}));expect(slider).toHaveValue('4');expect(callbacks.size).toBe(0);
+  act(()=>update({is_playing:true}));frame(1400);expect(slider).toHaveValue('4.2');
+  act(()=>update({position:1},true));expect(slider).toHaveValue('1');
+  act(()=>{media.matches=true;media.dispatchEvent(new Event('change'));});expect(callbacks.size).toBe(0);
+  act(()=>update({position:2}));frame(1500);expect(slider).toHaveValue('2');
+  act(()=>{media.matches=false;media.dispatchEvent(new Event('change'));});expect(callbacks.size).toBe(1);
+  progress.rerender(<PlaybackProgress {...props} trackId={910} position={0.5}/>);
+  expect(slider).toHaveValue('0.5');expect(callbacks.size).toBe(0);
+  act(()=>update(emptyPlayback));
+ }finally{cleanup();vi.restoreAllMocks();}
 });
 test('pointer scrubbing uses frozen geometry even when hover changes the visible rail',async()=>{
  const seek=vi.fn().mockResolvedValue(undefined);render(<PlaybackProgress revealTime trackId={55} live={false} position={20} duration={200} seek={seek}/>);

@@ -10,3 +10,12 @@ test('meter-only updates retain source receipt time while seek and speed reancho
  at=1300;act(()=>hook.result.current[1]({...initial,position:30}));expect(clockPosition(currentPlaybackClock())).toBe(30);
  at=1350;act(()=>hook.result.current[1]({...initial,position:30,listening:{speed:2}}));at=1450;expect(clockPosition(currentPlaybackClock())).toBeCloseTo(30.2);hook.unmount();
 });
+test('a small acknowledged seek and a repeated track on a new queue entry snap to source time',()=>{
+ let at=1000;vi.spyOn(performance,'now').mockImplementation(()=>at);
+ const initial={track:{id:81},position:10,is_playing:true,queue:[],queue_index:0,queue_entry_ids:[1]} as any;
+ const hook=renderHook(()=>usePlaybackFeed(initial));const update=hook.result.current[1];
+ act(()=>update(initial));
+ at=1080;act(()=>update({position:10},true));expect(clockPosition(currentPlaybackClock())).toBe(10);
+ at=1150;act(()=>update({queue_entry_ids:[2]}));expect(clockPosition(currentPlaybackClock())).toBe(10);
+ hook.unmount();
+});
