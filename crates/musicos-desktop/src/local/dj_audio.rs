@@ -14,6 +14,7 @@ pub struct Frame {
     pub source_frame: f64,
     pub generation: u64,
     pub listening_revision: u64,
+    pub ai_stems: bool,
 }
 #[derive(Clone, Copy, Debug)]
 pub enum Tail {
@@ -70,6 +71,7 @@ pub struct Clock {
     pub dominant: AtomicU64,
     pub mixing: AtomicBool,
     pub ready: [AtomicBool; 2],
+    pub ai_stems: [AtomicBool; 2],
     pub underruns: AtomicU64,
 }
 struct Effects {
@@ -315,6 +317,7 @@ impl Mixer {
                         self.clock.generations[deck].store(generation, Ordering::Release);
                         self.clock.drained[deck].store(false, Ordering::Relaxed);
                         self.clock.ready[deck].store(false, Ordering::Release);
+                        self.clock.ai_stems[deck].store(false, Ordering::Release);
                         self.positions[deck] = source_frame.max(0.);
                         self.clock.source_frames[deck]
                             .store(self.positions[deck] as u64, Ordering::Relaxed);
@@ -447,6 +450,7 @@ impl Mixer {
         };
         self.clock.parameter_revision[self.active]
             .store(outgoing.listening_revision, Ordering::Release);
+        self.clock.ai_stems[self.active].store(outgoing.ai_stems, Ordering::Release);
         self.positions[self.active] = outgoing.source_frame;
         self.clock.source_frames[self.active]
             .store(outgoing.source_frame.max(0.) as u64, Ordering::Relaxed);
@@ -475,6 +479,7 @@ impl Mixer {
     fn mix_overlap(&mut self, mut output: [f32; 2]) -> [f32; 2] {
         if let (Some(plan), Some(elapsed)) = (self.plan, self.elapsed) {
             if let Some(incoming) = self.read(plan.incoming) {
+                self.clock.ai_stems[plan.incoming].store(incoming.ai_stems, Ordering::Release);
                 self.positions[plan.incoming] = incoming.source_frame;
                 self.clock.source_frames[plan.incoming]
                     .store(incoming.source_frame.max(0.) as u64, Ordering::Relaxed);
@@ -694,6 +699,7 @@ mod tests {
                         source_frame: start + n as f64,
                         generation: 1,
                         listening_revision: 0,
+                        ai_stems: false,
                     })
                     .unwrap();
             }
@@ -1017,6 +1023,7 @@ mod tests {
                     source_frame: n as f64,
                     generation: 1,
                     listening_revision: 0,
+                    ai_stems: false,
                 })
                 .unwrap();
         }
@@ -1054,6 +1061,7 @@ mod tests {
                     source_frame: (start + i) as f64,
                     generation: 0,
                     listening_revision: 0,
+                    ai_stems: false,
                 })
                 .unwrap();
         }
@@ -1072,6 +1080,7 @@ mod tests {
                         source_frame: i as f64,
                         generation: 0,
                         listening_revision: 0,
+                        ai_stems: false,
                     })
                     .unwrap();
             }
@@ -1269,6 +1278,7 @@ pub fn capture(
                 source_frame: i as f64,
                 generation: 0,
                 listening_revision: 0,
+                ai_stems: false,
             })
             .unwrap();
         output.push([mixer.next().unwrap(), mixer.next().unwrap()]);

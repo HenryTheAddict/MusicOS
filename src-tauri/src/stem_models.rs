@@ -1,6 +1,10 @@
 use anyhow::{ensure, Context, Result};
 use musicos_desktop::local::{
-    ai_stems::{file_identity, preflight, Model, Render, Variant, MAX_DURATION, SAMPLE_RATE},
+    ai_stems::{
+        file_identity,
+        progressive::{block_at, block_seconds, Cache},
+        Model, Variant, MAX_DURATION, SAMPLE_RATE,
+    },
     stems::Stems,
     LocalPlaybackClient, LocalPlaybackCommand, LocalPlaybackSnapshot,
 };
@@ -12,10 +16,10 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, Ordering},
         mpsc, Arc, LazyLock, Mutex,
     },
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 #[derive(Clone, Default, Serialize)]
@@ -73,8 +77,19 @@ impl Scratch {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
         }
-        fs::create_dir(&path)?;
-        Ok(Self { path, _lock: lock })
+        let cache = root.join("chunks-v1");
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&cache)?;
+        Ok(Self {
+            path: cache,
+            _lock: lock,
+        })
     }
 }
 
@@ -225,11 +240,16 @@ struct RenderKey {
     model: Identity,
 }
 
+enum Update {
+    Cache(Arc<Cache>),
+    Complete(Result<(Option<Model>, usize)>),
+}
+
 struct Job {
     key: RenderKey,
     cancelled: Arc<AtomicBool>,
-    frames: Arc<AtomicUsize>,
-    result: mpsc::Receiver<std::result::Result<Render, &'static str>>,
+    started: Instant,
+    updates: mpsc::Receiver<Update>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -253,23 +273,42 @@ pub enum RenderStatus {
 pub struct PlaybackRenderer {
     runtime: PathBuf,
     scratch: Option<Arc<Scratch>>,
-    ready: Option<RenderKey>,
-    failed: Option<(RenderKey, &'static str)>,
+    active: Option<RenderKey>,
+    failed: Option<RenderKey>,
+    caches: Vec<(RenderKey, Arc<Cache>)>,
+    model: Option<(Variant, Identity, Model)>,
     current: Option<Job>,
+    seek_revision: u64,
+    priority: Option<usize>,
+    prefetch_failed: Option<RenderKey>,
+    chunk_time: f32,
 }
 
 impl PlaybackRenderer {
     pub fn new(runtime: PathBuf) -> Self {
-        let scratch = Scratch::open(&musicos_desktop::storage::desktop_data_dir().join("stems-v1"))
-            .map_err(|error| eprintln!("AI stem scratch unavailable: {error:#}"))
+        Self::open(
+            runtime,
+            &musicos_desktop::storage::desktop_data_dir().join("stems-v1"),
+        )
+    }
+
+    fn open(runtime: PathBuf, cache_root: &Path) -> Self {
+        let scratch = Scratch::open(cache_root)
+            .map_err(|error| eprintln!("AI stem cache unavailable: {error:#}"))
             .ok()
             .map(Arc::new);
         Self {
             runtime,
             scratch,
-            ready: None,
+            active: None,
             failed: None,
+            caches: Vec::new(),
+            model: None,
             current: None,
+            seek_revision: 0,
+            priority: None,
+            prefetch_failed: None,
+            chunk_time: 0.,
         }
     }
 
@@ -280,7 +319,7 @@ impl PlaybackRenderer {
         variant: Variant,
         player: &LocalPlaybackClient,
     ) -> RenderStatus {
-        let Some(scratch) = &self.scratch else {
+        let Some(scratch) = self.scratch.clone() else {
             return RenderStatus::Unavailable {
                 reason: "Stem storage is unavailable.",
             };
@@ -289,127 +328,235 @@ impl PlaybackRenderer {
         let target = snapshot
             .track
             .as_ref()
+            .filter(|_| mode != Stems::Mix)
             .map(|track| self.render_key(&model_path, track.duration, &track.path, variant));
         let key = target.as_ref().and_then(|target| target.as_ref().ok());
-        if self.ready.is_some() && self.ready.as_ref() != key {
-            self.ready = None;
-            let _ = player.send(LocalPlaybackCommand::SetStemRender(None));
-        }
-        if mode == Stems::Mix || self.failed.as_ref().map(|(key, _)| key) != key {
+        let changed = self.active.as_ref() != key;
+        if changed {
+            self.active = key.cloned();
             self.failed = None;
+            let cache = key.and_then(|key| self.cache(key));
+            let _ = player.send(LocalPlaybackCommand::SetStemRender(cache));
         }
-        if let Some(job) = &self.current {
-            if mode == Stems::Mix || Some(&job.key) != key {
+        let position = snapshot.position;
+        let (seek_revision, seek_position) = snapshot.last_seek;
+        let seek = self.seek_revision != seek_revision;
+        self.seek_revision = seek_revision;
+        if changed || seek {
+            self.priority = key.map(|_| block_at(if seek { seek_position } else { position }));
+        }
+        let next = snapshot
+            .queue_index
+            .filter(|_| snapshot.repeat != "one")
+            .and_then(|index| snapshot.queue.get(index + 1))
+            .and_then(|track| {
+                self.render_key(&model_path, track.duration, &track.path, variant)
+                    .ok()
+            });
+
+        if let Some(job) = self.current.take() {
+            if changed || seek || (Some(&job.key) != key && next.as_ref() != Some(&job.key)) {
                 job.cancelled.store(true, Ordering::Release);
             }
-            let result = match job.result.try_recv() {
-                Ok(result) => result,
-                Err(mpsc::TryRecvError::Empty) => {
-                    return if mode == Stems::Mix || snapshot.audition.is_some() {
-                        RenderStatus::Idle
-                    } else if let Some(Err(reason)) = target {
-                        RenderStatus::Unavailable { reason }
-                    } else if job.cancelled.load(Ordering::Acquire) {
-                        RenderStatus::Preparing
-                    } else {
-                        match job.frames.load(Ordering::Relaxed) {
-                            0 => RenderStatus::Preparing,
-                            frames => RenderStatus::Rendering {
-                                seconds: frames / SAMPLE_RATE as usize,
-                            },
+            loop {
+                match job.updates.try_recv() {
+                    Ok(Update::Cache(cache)) => {
+                        self.caches.retain(|(key, _)| key != &job.key);
+                        self.caches.push((job.key.clone(), cache.clone()));
+                        if self.caches.len() > 8 {
+                            self.caches.remove(0);
                         }
-                    };
-                }
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    Err("The AI stem worker stopped unexpectedly.")
-                }
-            };
-            if !job.cancelled.load(Ordering::Acquire) {
-                match result {
-                    Ok(render) => {
-                        match player
-                            .send(LocalPlaybackCommand::SetStemRender(Some(Arc::new(render))))
-                        {
-                            Ok(()) => self.ready = Some(job.key.clone()),
-                            Err(error) => {
-                                self.failed = Some((
-                                    job.key.clone(),
-                                    "Playback could not load the separated audio.",
-                                ));
-                                eprintln!("Could not deliver AI stem render: {error:#}");
-                            }
+                        if Some(&job.key) == key {
+                            let _ = player.send(LocalPlaybackCommand::SetStemRender(Some(cache)));
                         }
                     }
-                    Err(reason) => {
-                        self.failed = Some((job.key.clone(), reason));
+                    Ok(Update::Complete(Ok((model, frames)))) => {
+                        if let Some(model) = model {
+                            self.model = Some((job.key.variant, job.key.model, model));
+                            if frames != 0 {
+                                let elapsed = job.started.elapsed().as_secs_f32();
+                                self.chunk_time = if self.chunk_time == 0. {
+                                    elapsed
+                                } else {
+                                    self.chunk_time * 0.75 + elapsed * 0.25
+                                };
+                            }
+                        }
+                        break;
+                    }
+                    Ok(Update::Complete(Err(error))) => {
+                        if !job.cancelled.load(Ordering::Acquire) {
+                            if Some(&job.key) == key {
+                                self.failed = Some(job.key.clone());
+                            } else {
+                                self.prefetch_failed = Some(job.key.clone());
+                            }
+                            eprintln!("AI stem separation unavailable: {error:#}");
+                        }
+                        break;
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        if Some(&job.key) == key && !job.cancelled.load(Ordering::Acquire) {
+                            self.failed = Some(job.key.clone());
+                        }
+                        break;
+                    }
+                    Err(mpsc::TryRecvError::Empty) => {
+                        self.current = Some(job);
+                        break;
                     }
                 }
             }
-            self.current = None;
         }
-        if mode == Stems::Mix || snapshot.audition.is_some() {
-            return RenderStatus::Idle;
-        }
+
         let key = match target {
-            Some(Ok(key)) => key,
+            Some(Ok(key)) if snapshot.audition.is_none() => key,
             Some(Err(reason)) => return RenderStatus::Unavailable { reason },
-            None => return RenderStatus::Idle,
+            _ => return RenderStatus::Idle,
         };
-        if let Some((_, reason)) = &self.failed {
-            return RenderStatus::Failed { reason };
+        if self.failed.as_ref() == Some(&key) {
+            return RenderStatus::Failed {
+                reason: "The selected model could not separate this song.",
+            };
         }
-        if self.ready.as_ref() == Some(&key) {
-            return RenderStatus::Ready;
+        let cache = self.cache(&key);
+        let start = block_at(position);
+        let duration = snapshot.track.as_ref().unwrap().duration.max(0) as f32;
+        let limit = block_at(MAX_DURATION.as_secs_f32()).saturating_sub(1);
+        let end = if duration == 0. {
+            limit
+        } else {
+            block_at(duration).min(limit)
+        };
+        let ready = cache.as_ref().map_or(0, |cache| {
+            (start..=end)
+                .take(8)
+                .map_while(|block| cache.frames(block))
+                .sum::<usize>()
+        });
+        let prediction = if !snapshot.is_playing {
+            start
+        } else {
+            block_at(position + self.chunk_time * snapshot.listening.speed + 3.)
+                .clamp(start, end.max(start))
+        };
+        let desired = next_block(self.priority, prediction, end, |block| {
+            cache
+                .as_ref()
+                .is_none_or(|cache| !cache.eof_before(block) && cache.frames(block).is_none())
+        });
+        if let Some(job) = &self.current {
+            if job.key != key && desired.is_some() {
+                job.cancelled.store(true, Ordering::Release);
+            }
+        } else if let Some(block) = desired {
+            self.priority = None;
+            self.start(key.clone(), model_path, scratch, cache.clone(), block);
+        } else if let Some(next) =
+            next.filter(|next| next != &key && self.prefetch_failed.as_ref() != Some(next))
+        {
+            self.priority = None;
+            let cache = self.cache(&next);
+            let end = snapshot
+                .queue_index
+                .and_then(|i| snapshot.queue.get(i + 1))
+                .map_or(0, |track| block_at(track.duration.max(0) as f32).min(limit));
+            if let Some(block) = (0..=end).find(|block| {
+                cache
+                    .as_ref()
+                    .is_none_or(|cache| !cache.eof_before(*block) && cache.frames(*block).is_none())
+            }) {
+                self.start(next, model_path, scratch, cache, block);
+            }
         }
-        let (send, result) = mpsc::sync_channel(1);
+        if ready != 0 && desired.is_none() {
+            RenderStatus::Ready
+        } else if ready != 0 {
+            RenderStatus::Rendering {
+                seconds: ready / SAMPLE_RATE as usize,
+            }
+        } else {
+            RenderStatus::Preparing
+        }
+    }
+
+    fn cache(&self, key: &RenderKey) -> Option<Arc<Cache>> {
+        self.caches
+            .iter()
+            .find(|(candidate, _)| key == candidate)
+            .map(|(_, cache)| cache.clone())
+    }
+
+    fn start(
+        &mut self,
+        key: RenderKey,
+        model_path: PathBuf,
+        scratch: Arc<Scratch>,
+        cache: Option<Arc<Cache>>,
+        block: usize,
+    ) {
+        let (send, updates) = mpsc::channel();
         let cancelled = Arc::new(AtomicBool::new(false));
         let token = cancelled.clone();
-        let frames = Arc::new(AtomicUsize::new(0));
-        let progress = frames.clone();
-        let path = key.path.clone();
         let runtime = self.runtime.clone();
-        let scratch = scratch.clone();
-        match std::thread::Builder::new()
+        let worker_key = key.clone();
+        let model = self
+            .model
+            .take()
+            .filter(|(variant, identity, _)| (*variant, *identity) == (key.variant, key.model))
+            .map(|(_, _, model)| model);
+        let spawn = std::thread::Builder::new()
             .name("musicos-stem-render".into())
             .spawn(move || {
-                let mut reason = "The song could not be prepared for AI separation.";
-                let result = (|| -> Result<Render> {
-                    preflight(&path, || !token.load(Ordering::Acquire))?;
-                    reason = "Remove and reinstall the selected stem model in Settings → Models.";
-                    verify(variant, &model_path)?;
-                    ensure!(!token.load(Ordering::Acquire), "Stem separation cancelled");
-                    reason = "The AI stem model could not be loaded.";
-                    let mut model = Model::load(variant, &model_path, &runtime)?;
-                    reason = "AI separation could not finish this song.";
-                    Render::create(
-                        &mut model,
-                        &path,
-                        &scratch.path,
-                        || !token.load(Ordering::Acquire),
-                        |written| progress.store(written, Ordering::Relaxed),
-                    )
-                })();
-                let _ = send.send(result.map_err(|error| {
-                    if !token.load(Ordering::Acquire) {
-                        eprintln!("AI stem separation unavailable: {error:#}");
+                let keep_going = || !token.load(Ordering::Acquire);
+                let result = (|| {
+                    let cache = match cache {
+                        Some(cache) => cache,
+                        None => {
+                            let cache = Arc::new(Cache::open(
+                                &scratch.path,
+                                &worker_key.path,
+                                worker_key.variant,
+                                keep_going,
+                            )?);
+                            let _ = send.send(Update::Cache(cache.clone()));
+                            cache
+                        }
+                    };
+                    if !keep_going()
+                        || cache.eof_before(block)
+                        || block_seconds(block) >= MAX_DURATION.as_secs() as usize
+                    {
+                        return Ok((model, 0));
                     }
-                    reason
-                }));
-            }) {
+                    if let Some(frames) = cache.frames(block) {
+                        return Ok((model, frames));
+                    }
+                    let mut model = match model {
+                        Some(model) => model,
+                        None => {
+                            verify(worker_key.variant, &model_path)?;
+                            ensure!(keep_going(), "Stem separation cancelled");
+                            Model::load(worker_key.variant, &model_path, &runtime)?
+                        }
+                    };
+                    let frames = cache.render(&mut model, block, keep_going)?;
+                    Ok((Some(model), frames))
+                })();
+                let _ = send.send(Update::Complete(result));
+            });
+        match spawn {
             Ok(_) => {
                 self.current = Some(Job {
                     key,
                     cancelled,
-                    frames,
-                    result,
-                });
-                RenderStatus::Preparing
+                    updates,
+                    started: Instant::now(),
+                })
             }
             Err(error) => {
-                let reason = "The AI stem worker could not start.";
-                self.failed = Some((key, reason));
+                self.failed = Some(key);
                 eprintln!("Could not start AI stem separation: {error}");
-                RenderStatus::Failed { reason }
             }
         }
     }
@@ -443,6 +590,15 @@ impl PlaybackRenderer {
     }
 }
 
+fn next_block(
+    priority: Option<usize>,
+    prediction: usize,
+    end: usize,
+    mut missing: impl FnMut(usize) -> bool,
+) -> Option<usize> {
+    (priority.unwrap_or(prediction)..=end).find(|&block| missing(block))
+}
+
 impl Drop for PlaybackRenderer {
     fn drop(&mut self) {
         if let Some(job) = &self.current {
@@ -456,16 +612,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn seek_prioritizes_the_requested_region_and_skips_resumed_chunks() {
+        let missing = |block| block != 4 && block != 5;
+        assert_eq!(next_block(None, 9, 12, missing), Some(9));
+        assert_eq!(next_block(Some(3), 9, 12, missing), Some(3));
+        assert_eq!(next_block(Some(4), 9, 12, missing), Some(6));
+    }
+
+    #[test]
     fn render_requirements_explain_missing_and_invalid_files() {
         let root = tempfile::tempdir().unwrap();
         let runtime = root.path().join("runtime");
-        let renderer = PlaybackRenderer {
-            runtime: runtime.clone(),
-            scratch: None,
-            ready: None,
-            failed: None,
-            current: None,
-        };
+        let renderer = PlaybackRenderer::open(runtime.clone(), root.path());
         let model = root.path().join("model.onnx");
         let audio = root.path().join("audio.wav");
         let path = audio.to_str().unwrap();
@@ -487,14 +645,19 @@ mod tests {
     #[test]
     fn scratch_sweeps_stale_renders_without_touching_live_ones() {
         let root = tempfile::tempdir().unwrap();
+        let old = root.path().join("renders");
+        fs::create_dir(&old).unwrap();
+        let stale = old.join("leftover.wav");
+        fs::write(&stale, b"test").unwrap();
         let scratch = Scratch::open(root.path()).unwrap();
-        let file = scratch.path.join("leftover.wav");
+        assert!(!stale.exists());
+        let file = scratch.path.join("partial.pcm");
         fs::write(&file, b"test").unwrap();
         assert!(Scratch::open(root.path()).is_err());
         assert!(file.is_file());
         drop(scratch);
         let fresh = Scratch::open(root.path()).unwrap();
         assert!(fresh.path.is_dir());
-        assert!(!file.exists());
+        assert!(file.is_file());
     }
 }

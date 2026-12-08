@@ -4,17 +4,17 @@ use ort::{
     session::{builder::GraphOptimizationLevel, Session},
     value::Tensor,
 };
-use rodio::Source;
 use rustfft::{num_complex::Complex32, Fft, FftPlanner};
 use serde::{Deserialize, Serialize};
 use std::{
-    path::{Path, PathBuf},
+    path::Path,
     sync::Arc,
     time::{Duration, SystemTime},
 };
 
-use super::{decoded_audio, resample::ResampledFrames, stems::Stems};
+use super::{decoded_audio, resample::ResampledFrames};
 
+pub mod progressive;
 mod roformer;
 
 pub const SAMPLE_RATE: u32 = 44_100;
@@ -104,125 +104,6 @@ type FileIdentity = (u64, SystemTime);
 pub fn file_identity(path: &Path) -> Result<FileIdentity> {
     let metadata = std::fs::metadata(path)?;
     Ok((metadata.len(), metadata.modified()?))
-}
-
-pub fn preflight(source: &Path, mut checkpoint: impl FnMut() -> bool) -> Result<()> {
-    let decoded = decoded_audio::open(source)?;
-    match decoded
-        .total_duration()
-        .filter(|duration| !duration.is_zero())
-    {
-        Some(duration) => ensure!(
-            duration <= MAX_DURATION,
-            "AI stems support songs up to 30 minutes"
-        ),
-        None => {
-            let mut frames =
-                ResampledFrames::<_, 2>::new(decoded, SAMPLE_RATE).take(MAX_FRAMES + 1);
-            let mut count = 0;
-            loop {
-                ensure!(checkpoint(), "Stem separation cancelled");
-                let read = frames.by_ref().take(SAMPLE_RATE as usize).count();
-                count += read;
-                ensure!(
-                    count <= MAX_FRAMES,
-                    "AI stems support songs up to 30 minutes"
-                );
-                if read < SAMPLE_RATE as usize {
-                    break;
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-#[derive(Debug)]
-pub struct Render {
-    source: PathBuf,
-    identity: FileIdentity,
-    directory: tempfile::TempDir,
-}
-
-impl Render {
-    pub fn create(
-        model: &mut Model,
-        source: &Path,
-        scratch: &Path,
-        checkpoint: impl FnMut() -> bool,
-        mut progress: impl FnMut(usize),
-    ) -> Result<Self> {
-        let identity = file_identity(source)?;
-        let mut builder = tempfile::Builder::new();
-        builder.prefix("stems-");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            builder.permissions(std::fs::Permissions::from_mode(0o700));
-        }
-        let directory = builder.tempdir_in(scratch)?;
-        let render = Self {
-            source: source.into(),
-            identity,
-            directory,
-        };
-        let wav = hound::WavSpec {
-            channels: 2,
-            sample_rate: SAMPLE_RATE,
-            bits_per_sample: 32,
-            sample_format: hound::SampleFormat::Float,
-        };
-        let mut vocals = hound::WavWriter::create(render.path(Stems::Vocals).unwrap(), wav)?;
-        let mut instrumental =
-            hound::WavWriter::create(render.path(Stems::Instrumental).unwrap(), wav)?;
-        let frames = ResampledFrames::<_, 2>::new(decoded_audio::open(source)?, SAMPLE_RATE);
-        let mut written = 0;
-        let vocal_index = model.variant.vocals();
-        model.render(frames, checkpoint, |stems| {
-            let voice = &stems[vocal_index];
-            written += voice.len();
-            ensure!(
-                written <= MAX_FRAMES,
-                "AI stems support songs up to 30 minutes"
-            );
-            for i in 0..voice.len() {
-                for c in 0..2 {
-                    vocals.write_sample(voice[i][c])?;
-                    instrumental.write_sample(
-                        stems
-                            .iter()
-                            .enumerate()
-                            .filter(|(index, _)| *index != vocal_index)
-                            .map(|(_, stem)| stem[i][c])
-                            .sum::<f32>(),
-                    )?;
-                }
-            }
-            progress(written);
-            Ok(())
-        })?;
-        vocals.finalize()?;
-        instrumental.finalize()?;
-        ensure!(
-            render.matches(source),
-            "Song changed during stem separation"
-        );
-        Ok(render)
-    }
-
-    pub fn matches(&self, source: &Path) -> bool {
-        self.source == source
-            && file_identity(source).is_ok_and(|identity| identity == self.identity)
-    }
-
-    pub fn path(&self, stems: Stems) -> Option<PathBuf> {
-        let name = match stems {
-            Stems::Mix => return None,
-            Stems::Vocals => "vocals.wav",
-            Stems::Instrumental => "instrumental.wav",
-        };
-        Some(self.directory.path().join(name))
-    }
 }
 
 pub struct Model {

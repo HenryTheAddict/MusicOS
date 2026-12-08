@@ -1,11 +1,14 @@
 use anyhow::{ensure, Result};
 use musicos_desktop::local::{
-    ai_stems::{preflight, Model, Render, Variant},
+    ai_stems::{
+        progressive::{block_at, block_seconds, Cache, Source},
+        Model, Variant, MAX_DURATION,
+    },
     decoded_audio, dj_audio,
     resample::ResampledFrames,
     stems::Stems,
 };
-use std::{path::PathBuf, time::Instant};
+use std::{path::PathBuf, sync::Arc, time::Instant};
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).map(PathBuf::from).collect();
@@ -17,19 +20,34 @@ fn main() -> Result<()> {
     ))?;
     let scratch = tempfile::tempdir_in(output)?;
     let start = Instant::now();
-    preflight(input, || true)?;
     let mut model = Model::load(variant, model, runtime)?;
-    let render = Render::create(&mut model, input, scratch.path(), || true, |_| {})?;
+    let cache = Arc::new(Cache::open(scratch.path(), input, variant, || true)?);
+    for block in 0..block_at(MAX_DURATION.as_secs_f32()) {
+        if cache.eof_before(block) {
+            break;
+        }
+        cache.render(&mut model, block, || true)?;
+        println!(
+            "Cached block beginning at {}s in {:.2}s",
+            block_seconds(block),
+            start.elapsed().as_secs_f32()
+        );
+    }
     println!(
         "{variant:?} playback WAV render in {:.2}s",
         start.elapsed().as_secs_f32()
     );
-    for (name, source) in [
-        ("mix", input.clone()),
-        ("vocals", render.path(Stems::Vocals).unwrap()),
-        ("instrumental", render.path(Stems::Instrumental).unwrap()),
+    for (name, mode) in [
+        ("mix", Stems::Mix),
+        ("vocals", Stems::Vocals),
+        ("instrumental", Stems::Instrumental),
     ] {
-        let frames = ResampledFrames::<_, 2>::new(decoded_audio::open(&source)?, dj_audio::RATE);
+        let frames = ResampledFrames::<_, 2>::new(decoded_audio::open(input)?, dj_audio::RATE);
+        let frames: Box<dyn Iterator<Item = ([f32; 2], bool)>> = if mode == Stems::Mix {
+            Box::new(frames.map(|frame| (frame, false)))
+        } else {
+            Box::new(Source::new(frames, cache.clone(), mode, 0., dj_audio::RATE))
+        };
         let mut wav = hound::WavWriter::create(
             output.join(format!("{name}.wav")),
             hound::WavSpec {
@@ -40,16 +58,18 @@ fn main() -> Result<()> {
             },
         )?;
         let mut count = 0;
-        for frame in frames {
+        let mut ai = 0;
+        for (frame, separated) in frames {
             for sample in frame {
                 wav.write_sample(sample)?;
             }
             count += 1;
+            ai += usize::from(separated);
         }
         ensure!(count > 0, "Empty decoded {name}");
         wav.finalize()?;
         println!(
-            "{name}: {count} decoded stereo frames at {} Hz",
+            "{name}: {count} decoded stereo frames at {} Hz ({ai} AI frames)",
             dj_audio::RATE
         );
     }
