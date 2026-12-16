@@ -913,37 +913,6 @@ strong {
 .tile-copy > .icon {
   margin-bottom: 0.5rem;
 }
-.theme-preview {
-  min-height: 10rem;
-  background: #00baff;
-  border: 1px solid #0045ff;
-  border-radius: 1.25rem;
-  padding: 1.25rem;
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-  box-shadow: 0 0.5rem 1.5rem #247da91f;
-}
-.theme-preview.enabled {
-  background:var(--surface-color,#cbf1ff);
-}
-.theme-preview > .cover {
-  width: 4.5rem;
-  border-radius: 0.75rem;
-  flex-shrink: 0;
-}
-.theme-preview > div {
-  min-width: 0;
-  flex: 1;
-}
-.theme-preview strong {
-  display: block;
-  font-size: 0.875rem;
-}
-.theme-preview span {
-  display: block;
-  font-size: 0.625rem;
-}
 .switch-label {
   display: inline-flex;
   align-items: center;
@@ -1481,9 +1450,6 @@ strong {
   }
   .colors-tile {
     grid-template-columns: 1fr;
-  }
-  .colors-tile .theme-preview {
-    min-height: 8rem;
   }
   .device-layout {
     grid-template-columns: 1fr;
