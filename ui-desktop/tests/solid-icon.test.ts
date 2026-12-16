@@ -1,5 +1,6 @@
 import {test,expect} from 'vitest';
 import {solidIcon} from '../src/AssetIcon';
+import modelsIcon from '../../assets/icons/ui/Models.svg?raw';
 test('only playback and collection controls retain themed shading',()=>{
  const source='<svg><defs><linearGradient id="shade"><stop stop-color="#fff"/></linearGradient><clipPath id="clip"><path d="M0 0"/></clipPath></defs><use fill="url(#shade)" clip-path="url(#clip)" href="#shape"/><path id="shape" d="M1 2L3 4"/></svg>';
  const flat=solidIcon(source,'CollectionShuffle');expect(flat).toContain('linearGradient');expect(flat).toContain('var(--shuffle-top,var(--control-surface))');expect(flat).toContain('clip-path="url(#clip)"');expect(flat).toContain('d="M1 2L3 4"');expect(solidIcon(source,'Storage')).toContain('fill="currentColor"');expect(solidIcon(source,'Storage')).not.toContain('linearGradient');
@@ -22,4 +23,19 @@ test('Library preserves the three overlapping Sketch faces and two-unit strokes'
  const svg=new DOMParser().parseFromString(solidIcon(sources['../../assets/icons/ui/Library.svg'],'Library'),'image/svg+xml');
  expect(svg.querySelectorAll('g > path')).toHaveLength(3);
  for(const path of svg.querySelectorAll('g > path')){expect(path.getAttribute('stroke-width')).toBe('2');expect(path.getAttribute('fill')).toBe('var(--icon-surface,var(--control-surface))');}
+});
+
+test('Models preserves the supplied cube geometry and uses a transparent themed stroke',()=>{
+ const svg=new DOMParser().parseFromString(solidIcon(modelsIcon,'Models'),'image/svg+xml');
+ expect(svg.documentElement.getAttribute('viewBox')).toBe('0 0 32 32');
+ expect(svg.querySelector('use')).toBeNull();
+ const cube=svg.querySelector('g')!;
+ expect(cube.getAttribute('fill')).toBe('none');
+ expect(cube.getAttribute('stroke')).toBe('var(--icon-stroke,currentColor)');
+ expect(cube.getAttribute('stroke-width')).toBe('2');
+ const [outline,topSeam]=cube.querySelectorAll('path');
+ expect(outline.getAttribute('d')).toMatch(/^M16\.8893268,3\.68169956 /);
+ expect(topSeam.getAttribute('d')).toMatch(/^M6,9 .* L26,9$/);
+ const edge=cube.querySelector('line')!;
+ expect(['x1','y1','x2','y2'].map(attribute=>edge.getAttribute(attribute))).toEqual(['16','28','16','14']);
 });
