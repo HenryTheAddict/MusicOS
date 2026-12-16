@@ -19,6 +19,28 @@ test('Show cover also controls artwork in the visualizer lyrics view',async({pag
  }
 });
 
+test('Show cover hides just the current artwork in the visualizer Up next header',async({page})=>{
+ await page.emulateMedia({reducedMotion:'reduce'});
+ await page.goto('/visualizer-proof.html?lyrics=timed&movingIcons=1');
+ await page.getByRole('button',{name:'Open visualizer'}).click();
+ await page.mouse.move(400,100);
+ const player=page.getByRole('dialog',{name:'Music player'});
+ await player.getByRole('button',{name:'Open Up next'}).click();
+ const queue=player.getByRole('complementary',{name:'Up next'});
+ const current=queue.locator('.listening-panel-current'),cover=current.locator('> .cover');
+ await expect(cover).toBeInViewport();
+ for(const shown of [false,true]){
+  await player.getByRole('button',{name:'Visualizer options'}).click();
+  const options=page.getByRole('dialog',{name:'Visualizer',exact:true});
+  await options.getByRole('switch',{name:'Show cover'}).setChecked(shown);
+  await options.getByRole('button',{name:'Close visualizer options'}).click();
+  if(shown)await expect(cover).toBeInViewport();else await expect(cover).toBeHidden();
+  await expect(current.locator('strong')).toBeVisible();
+  await expect(current.getByText(/Now playing/)).toBeVisible();
+  await expect(queue.locator('.queue-scroll')).toContainText('Kazoo Sunrise');
+ }
+});
+
 test('exiting fullscreen leaves the native preset open and usable',async({page})=>{
  await page.goto('/visualizer-proof.html?lyrics=timed');
  await page.getByRole('button',{name:'Open visualizer'}).click();

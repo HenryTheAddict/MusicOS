@@ -139,6 +139,7 @@
 .expanded-player[data-visualizer=true][data-view=playing] .expanded-player-content{pointer-events:none;visibility:hidden;}
 .expanded-player[data-visualizer=true] .expanded-queue-view{background:var(--visualizer-surface);padding:16px;border-radius:20px;box-sizing:border-box;}
 .expanded-player[data-visualizer=true] .expanded-queue-view .listening-panel-current{display:flex;}
+.expanded-player[data-visualizer=true][data-visualizer-cover=hidden] .expanded-queue-view .listening-panel-current>.cover{display:none;}
 .expanded-player[data-visualizer=true] .expanded-player-dock{border-radius:20px;background:color-mix(in srgb,var(--visualizer-surface) 92%,transparent);height:116px;padding:8px 16px;box-sizing:border-box;}
 .expanded-player[data-visualizer=true] .expanded-player-dock .icon-button{--playback-tone:var(--visualizer-ink);}
 .expanded-player[data-visualizer=true][data-chrome=hidden] .expanded-player-progress{opacity:.8;}
