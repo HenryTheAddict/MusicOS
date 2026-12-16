@@ -329,6 +329,7 @@
 .model-card-header>.icon{width:1.5rem;height:1.5rem;flex:none;}
 .settings .model-card :is(p,small){margin:0;}
 .settings .model-card .segmented-control{width:fit-content;max-width:100%;}
+.settings .model-card .segmented-control>button{font-weight:500;}
 .model-row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:.5rem;}
 .model-row strong{display:block;font-size:.8125rem;overflow-wrap:anywhere;}
 .model-row small{display:block;}
