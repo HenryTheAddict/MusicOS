@@ -2,7 +2,7 @@ import {test,expect} from '@playwright/test';
 import {settleAnimations} from './support/ui';
 
 for(const [preset,sceneClass] of [['beatPulse','beat-pulse-scene'],['movingIcons','moving-icons-scene']]){
- test(`${preset} keeps the textured backdrop visible without motion and honors Album colors`,async({page})=>{
+ test(`${preset} keeps its clean gradients visible without motion and honors Album colors`,async({page})=>{
   await page.emulateMedia({reducedMotion:'reduce'});
   await page.goto(`/visualizer-proof.html?lyrics=timed&${preset}=1`);
   await page.getByRole('button',{name:'Open visualizer'}).click();
@@ -15,12 +15,8 @@ for(const [preset,sceneClass] of [['beatPulse','beat-pulse-scene'],['movingIcons
   await expect(scene).toHaveCSS('background-image',/radial-gradient.*radial-gradient.*linear-gradient/);
   await expect(scene).toHaveCSS('animation-name','none');
   await expect(scene).toHaveCSS('transition-duration','0s');
-  const grain=()=>scene.evaluate(el=>{
-   const layer=getComputedStyle(el,'::before');
-   return {image:layer.backgroundImage,animation:layer.animationName,pointerEvents:layer.pointerEvents};
-  });
-  const texture=await grain();
-  expect(texture).toEqual({image:expect.stringMatching(/^url\(/),animation:'none',pointerEvents:'none'});
+  const backdropOverlay=()=>scene.evaluate(el=>getComputedStyle(el,'::before').backgroundImage);
+  expect(await backdropOverlay()).toBe('none');
   const original=await scene.evaluate(el=>getComputedStyle(el).backgroundImage);
   await page.getByRole('button',{name:'Visualizer options',exact:true}).click();
   const albumColors=page.getByRole('switch',{name:'Album colors'});
@@ -41,7 +37,7 @@ for(const [preset,sceneClass] of [['beatPulse','beat-pulse-scene'],['movingIcons
   });
   const backdrop=await scene.evaluate(el=>getComputedStyle(el).backgroundImage);
   for(const color of colors)expect(backdrop).toContain(color);
-  expect(await grain()).toEqual(texture);
+  expect(await backdropOverlay()).toBe('none');
   await albumColors.setChecked(false);
   await expect(scene).toHaveCSS('background-image',original);
   await expect(player).toHaveCSS('--visualizer-source',tone);

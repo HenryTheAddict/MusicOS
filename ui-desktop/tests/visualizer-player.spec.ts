@@ -253,7 +253,7 @@ test('visualizer title fades out after song start, re-shows on song change, and 
  await page.mouse.move(400,100);
  await player.getByRole('button',{name:'Next track',exact:true}).click();
  await expect(copy).toHaveAttribute('data-visualizer-title','visible');
- await expect(copy).toContainText('The next song');
+ await expect(copy).toContainText('Kazoo Sunrise');
  await expect(copy).toHaveCSS('opacity','1');
  await expect(player.locator('.song-change-notice')).toHaveCount(0);
  await expect(copy).toHaveAttribute('data-visualizer-title','hidden',{timeout:5000});
@@ -276,6 +276,120 @@ test('retained expanded player and its backdrop do not leak through native visua
  await expect(covered).toHaveCSS('visibility','hidden');await expect(covered).toHaveCSS('opacity','0');
  expect(await covered.evaluate(el=>getComputedStyle(el,'::backdrop').backdropFilter)).toBe('none');
  await page.keyboard.press('Meta+v');await expect(visualizer).toHaveCount(0);await expect(covered).toBeVisible();
+});
+
+test('Up next advances with the acknowledged song and the title setting only hides that announcement',async({page})=>{
+ await page.emulateMedia({reducedMotion:'reduce'});
+ await page.goto('/visualizer-proof.html?lyrics=timed&movingIcons=1');
+ await page.getByRole('button',{name:'Open visualizer'}).click();
+ await page.mouse.move(400,100);
+ const player=page.getByRole('dialog',{name:'Music player'});
+ const queue=player.getByRole('complementary',{name:'Up next'}),copy=queue.locator('.listening-panel-current');
+ const title=player.locator('.expanded-player-copy strong');
+ await expect(title).not.toHaveText('Kazoo Sunrise');
+ const first=await title.innerText();
+ await player.getByRole('button',{name:'Open Up next'}).click();
+ await expect(copy.locator('strong')).toHaveText(first);
+ await expect(queue.locator('.queue-scroll')).toContainText('Kazoo Sunrise');
+ await player.getByRole('button',{name:'Next track',exact:true}).click();
+ await expect(copy).toHaveCount(1);
+ await expect(copy).toBeInViewport();
+ await expect(copy).toHaveText(/Kazoo Sunrise.*Now playing/);
+ await expect(queue.locator('.queue-scroll')).toHaveCount(0);
+ await player.getByRole('button',{name:'Show Lyrics'}).click();
+ await expect(title).toHaveText('Kazoo Sunrise');
+ await player.getByRole('button',{name:'Show Now playing'}).click();
+ await expect(title).toHaveText('Kazoo Sunrise');
+ await player.getByRole('button',{name:'Open Up next'}).click();
+ await player.getByRole('button',{name:'Visualizer options'}).click();
+ const options=page.getByRole('dialog',{name:'Visualizer',exact:true});
+ await options.getByRole('switch',{name:'Song name'}).setChecked(false);
+ await options.getByRole('button',{name:'Close visualizer options'}).click();
+ await player.getByRole('button',{name:'Previous track',exact:true}).click();
+ await expect(copy).toHaveCount(0);
+ await expect(queue.locator('.queue-scroll')).toContainText('Kazoo Sunrise');
+});
+
+test('Display P3 emits wide-gamut gradients while unsupported HDR stays off',async({page})=>{
+ await page.addInitScript(()=>{
+  const original=window.matchMedia.bind(window);
+  window.matchMedia=query=>query==='(color-gamut: p3)'?Object.defineProperty(original(query),'matches',{value:true}):original(query);
+ });
+ await page.goto('/visualizer-proof.html?lyrics=timed&movingIcons=1');
+ await page.getByRole('button',{name:'Open visualizer'}).click();
+ const scene=page.locator('.visualizer-scene');
+ await expect(scene).toHaveAttribute('data-visualizer-gamut','p3');
+ await expect(scene.locator('.moving-icons-scene')).toHaveCSS('background-image',/in display-p3/);
+ await expect(scene).not.toHaveAttribute('data-visualizer-hdr');
+ await page.mouse.move(400,100);
+ await page.getByRole('button',{name:'Visualizer options',exact:true}).click();
+ await expect(page.getByRole('switch',{name:'HDR highlights'})).toBeDisabled();
+});
+
+for(const available of [true,false]){
+ test(`visualizer retains SDR P3 when WebGPU is ${available?'lost after enabling HDR':'unavailable'}`,async({page})=>{
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await page.addInitScript(available=>{
+   const match=window.matchMedia.bind(window),supports=CSS.supports.bind(CSS);
+   window.matchMedia=query=>['(color-gamut: p3)','(dynamic-range: high)'].includes(query)
+    ?Object.defineProperty(match(query),'matches',{value:true}):match(query);
+   CSS.supports=(property:string,value?:string)=>value===undefined?supports(property):!value.includes('rec2100-pq')&&supports(property,value);
+   let loseDevice:()=>void;
+   const lost=new Promise<void>(resolve=>{loseDevice=resolve;});
+   window.addEventListener('test-device-lost',()=>loseDevice(),{once:true});
+   const device={lost,createCommandEncoder:()=>({
+    beginRenderPass:()=>({end(){}}),finish(){},
+   }),queue:{submit(){}}};
+   Object.defineProperty(navigator,'gpu',{value:available?{requestAdapter:async()=>({requestDevice:async()=>device})}:undefined});
+   const getContext=HTMLCanvasElement.prototype.getContext;
+   Object.defineProperty(HTMLCanvasElement.prototype,'getContext',{value:function(this:HTMLCanvasElement,name:string,...args:unknown[]){
+    if(name!=='webgpu'||!available)return Reflect.apply(getContext,this,[name,...args]);
+    let configuration:GPUCanvasConfiguration|undefined;
+    return {configure:(value:GPUCanvasConfiguration)=>{configuration=value;},getConfiguration:()=>configuration,
+     unconfigure:()=>{configuration=undefined;},getCurrentTexture:()=>({createView(){}})};
+   }});
+  },available);
+  await page.goto('/visualizer-proof.html?lyrics=timed&movingIcons=1');
+  await page.getByRole('button',{name:'Open visualizer'}).click();
+  await page.mouse.move(400,100);
+  await page.getByRole('button',{name:'Visualizer options',exact:true}).click();
+  const settings=page.getByRole('dialog',{name:'Visualizer',exact:true});
+  const hdr=settings.getByRole('switch',{name:'HDR highlights'});
+  const scene=page.locator('.visualizer-scene'),canvas=scene.locator('.visualizer-hdr-canvas');
+  if(available){
+   await hdr.setChecked(true);
+   await expect(scene).toHaveAttribute('data-visualizer-hdr','gpu');
+   await expect(canvas).toHaveCount(1);
+   await page.evaluate(()=>window.dispatchEvent(new Event('test-device-lost')));
+  }
+  await expect(hdr).toBeDisabled();
+  await expect(hdr).not.toBeChecked();
+  await expect(settings.getByText('HDR requires a supported display and webview.')).toBeVisible();
+  await expect(scene).not.toHaveAttribute('data-visualizer-hdr');
+  await expect(canvas).toHaveCount(0);
+  await settings.getByRole('button',{name:'Close visualizer options'}).click();
+  const backdrop=scene.locator('.moving-icons-scene');
+  await expect(backdrop).toBeVisible();
+  await expect(backdrop).toHaveCSS('background-image',/in display-p3/);
+ });
+}
+
+test('visualizer depth cover responds to audio and returns to still art with Reduced Motion',async({page})=>{
+ await page.goto('/visualizer-proof.html?lyrics=timed&movingIcons=1&depthFixture=1');
+ await page.getByRole('button',{name:'Open visualizer'}).click();
+ const canvas=page.locator('.expanded-player-art .depth-compositor canvas');
+ await expect.poll(()=>canvas.getAttribute('data-resident')).toBe('1');
+ await page.mouse.move(400,100);
+ await page.getByRole('button',{name:'Play',exact:true}).click();
+ const depthMotion=()=>canvas.evaluate(el=>(el as HTMLCanvasElement&{depthGeometry:()=>{motion:number}[]}).depthGeometry()[0]?.motion??0);
+ await expect.poll(depthMotion).toBeGreaterThan(1);
+ await page.getByRole('button',{name:'Pause',exact:true}).click();
+ await expect.poll(depthMotion).toBe(0);
+ await page.getByRole('button',{name:'Play',exact:true}).click();
+ await expect.poll(depthMotion).toBeGreaterThan(1);
+ await page.emulateMedia({reducedMotion:'reduce'});
+ await expect(canvas).toHaveCount(0);
+ await expect(page.locator('.expanded-player-art img.cover')).toBeVisible();
 });
 
 

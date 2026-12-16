@@ -21,6 +21,8 @@ pub struct Preferences {
     pub album_colors: bool,
     pub lyrics: bool,
     pub show_cover: bool,
+    pub show_song_name: bool,
+    pub hdr: bool,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -33,6 +35,8 @@ impl Default for Preferences {
             album_colors: false,
             lyrics: false,
             show_cover: true,
+            show_song_name: true,
+            hdr: false,
         }
     }
 }
@@ -218,6 +222,18 @@ mod tests {
             beat_offset: Some(0.),
             confidence: 0.9,
         }
+    }
+    #[test]
+    fn presentation_preferences_default_and_round_trip() {
+        let mut prefs: Preferences = serde_json::from_str("{}").unwrap();
+        assert!(prefs.show_song_name);
+        assert!(!prefs.hdr);
+        prefs.show_song_name = false;
+        prefs.hdr = true;
+        assert_eq!(
+            serde_json::from_str::<Preferences>(&serde_json::to_string(&prefs).unwrap()).unwrap(),
+            prefs
+        );
     }
     #[test]
     fn album_colors_round_trip_and_do_not_reset_rotation() {
