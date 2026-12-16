@@ -92,6 +92,21 @@ test('an unreachable kept song can be removed without turning off favorites',asy
  await screen.findByRole('heading',{name:'In this mix'});
  expect(bridge.call.mock.lastCall?.[1].request.generation.refinement).toMatchObject({favorites_only:true,kept:[]});
 });
+test('unkeeping from Edit selection preserves a manually reordered preview',async()=>{
+ bridge.call.mockImplementation(async(_command,{request})=>request.action==='status'?base:{...base,preview:{track_ids:[1,2],analyzed:2,available:3,generation_version:'test',configuration:request.generation}});
+ render(<SparkCreate {...props()}/>);
+ const click=(name:string)=>fireEvent.click(screen.getByRole('button',{name}));
+ click('Bright');
+ await waitFor(()=>expect(screen.getByRole('button',{name:'Preview Sparklist'})).toBeEnabled());
+ click('Preview Sparklist');
+ await screen.findByRole('heading',{name:'In this mix'});
+ click('Move up Second song');
+ fireEvent.click(screen.getAllByRole('button',{name:'Keep'})[0]);
+ click('Edit selection');click('Unkeep Second song');click('Step 2: Preview');
+ expect(within(screen.getByRole('list')).getAllByRole('listitem').map(row=>row.querySelector('strong')?.textContent)).toEqual(['Second song','Seed song']);
+ expect(screen.queryByRole('button',{name:'Kept'})).not.toBeInTheDocument();
+ expect(bridge.call.mock.calls.filter(([,args])=>args.request.action==='preview')).toHaveLength(1);
+});
 test('unapproved model stays unavailable and never sends a generation request',async()=>{
  bridge.call.mockResolvedValue({...base,ready:false,reason:'Awaiting evaluation'});
  render(<SparkCreate {...props()}/>);await screen.findByText('Prepare your music to make Sparklists.');
