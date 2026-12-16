@@ -51,10 +51,11 @@ Tauri's default is 10.13, but that was not a truthful effective minimum:
   dependency projects with CMake 4. The build sets
   `CMAKE_OSX_ARCHITECTURES=x86_64` and `CMAKE_OSX_DEPLOYMENT_TARGET=14.0`, and
   stages the resulting versioned dylib and upstream license notices.
-  Intel release builds load the copy in `Contents/Frameworks`, which Tauri signs
-  with the application's identity, rather than the legacy Resources copy.
-  The workflow verifies both signatures and matching Team IDs (including the
-  ad-hoc case). Development and Apple Silicon runtime paths are unchanged.
+  Both Mac release builds load ONNX Runtime from `Contents/Frameworks`, where
+  Tauri signs it with the application's identity. The Intel workflow also
+  verifies both signatures and matching Team IDs (including the ad-hoc case).
+  For local builds, Tauri stages the dylib in the `Frameworks` directory beside
+  the Cargo profile directory.
   See the upstream [native CPU build instructions](https://onnxruntime.ai/docs/build/inferencing.html).
 - The workflow checks the staged dylib's native architecture with `lipo` and its
   minimum OS with `otool` before packaging. Intel compilation and the
