@@ -71,6 +71,24 @@ it.each([['Beat Pulse',BeatPulseGrid],['Moving Icons',MovingIcons]] as const)('%
  expect(view.container.querySelector('[data-settling]')).toBeNull();
 });
 
+it('pulses the Playlist cell as a unit and restores its resting transform for Reduced Motion',()=>{
+ const view=render(<BeatPulseGrid {...props} playing={false}/>);
+ const playlist=view.container.querySelector<HTMLElement>('[data-icon=Playlist][data-beat-selected=true]')!;
+ const cell=playlist.parentElement!;
+ const restingTransform=cell.style.transform;
+ const geometry=playlist.innerHTML;
+ view.rerender(<BeatPulseGrid {...props}/>);
+ tick(16);
+ expect(Number(cell.style.getPropertyValue('--beat-glow'))).toBeGreaterThan(0);
+ expect(cell.style.transform).not.toBe(restingTransform);
+ expect(playlist.innerHTML).toBe(geometry);
+ view.rerender(<BeatPulseGrid {...props} reduced/>);
+ expect(cell.style.getPropertyValue('--beat-glow')).toBe('0');
+ expect(cell.style.transform).toBe(restingTransform);
+ expect(playlist.innerHTML).toBe(geometry);
+ expect(frames.size).toBe(0);
+});
+
 it('keeps a travelling sway with empty meters but does not bounce with absent or invalid BPM',()=>{
  publish({levels:[]});
  const view=render(<MovingIcons {...props}/>);
