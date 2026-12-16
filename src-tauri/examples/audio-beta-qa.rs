@@ -18,7 +18,7 @@ fn main()->Result<()>{
  let cache=temp.path().join("cache.sqlite");let repo=LocalLibraryRepository::new(cache.clone(),temp.path().join("media"));repo.ensure_ready()?;
  let db=Db::open(cache.to_str().unwrap())?;for t in inputs.iter_mut().take(8){let source=db.add_library_source("reference",Path::new(&t.path).parent().unwrap().to_str().unwrap(),"Read-only QA recording")?;t.id=db.insert_track(&t.path,&t.title,&t.artist,&t.album,t.duration as i32,std::fs::metadata(&t.path)?.len() as i64,1)?;db.assign_track_source(t.id,source.id)?;}drop(db);
  let start=Instant::now();let mut candidates=Vec::new();
- for t in inputs.iter().take(8){let vector=embeddings::analyze(&cache,t.id,Path::new(&t.path),t.duration,&mut model,||true)?;candidates.push(Candidate{id:t.id,artist:t.artist.clone(),album:t.album.clone(),favorite:t.favorite,embedding:vector});}
+ for t in inputs.iter().take(8){let vector=embeddings::analyze(&cache,t.id,Path::new(&t.path),t.duration,&mut model,||true)?;candidates.push(Candidate{id:t.id,artist:t.artist.clone(),album:t.album.clone(),favorite:t.favorite,embedding:vector,bpm:None,energy:None});}
  let inference_seconds=start.elapsed().as_secs_f64();let request=Generation{seed:Some(candidates[0].id),mood:Some("Chilled".into()),..Default::default()};
  let preview=generate(&candidates,inputs.len(),request.clone(),&model.moods)?;ensure!(preview.track_ids==generate(&candidates,inputs.len(),request,&model.moods)?.track_ids,"Nondeterministic ranking");
  let feedback=generate(&candidates,inputs.len(),Generation{seed:Some(candidates[0].id),less_like:vec![candidates[1].id],..Default::default()},&model.moods)?;ensure!(!feedback.track_ids.contains(&candidates[1].id),"Explicit feedback ignored");
