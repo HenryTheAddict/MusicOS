@@ -18,10 +18,10 @@
   },
   "bundle": {
     "macOS": {
-      "infoPlist": "Info.plist"
-    },
-    "resources": {
-      "resources/runtime/libonnxruntime.1.31.0.dylib": "runtime/libonnxruntime.1.31.0.dylib"
+      "infoPlist": "Info.plist",
+      "frameworks": [
+        "resources/runtime/libonnxruntime.1.31.0.dylib"
+      ]
     }
   }
 }

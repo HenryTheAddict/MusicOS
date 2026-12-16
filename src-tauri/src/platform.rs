@@ -2,7 +2,7 @@
 pub fn onnx_resource() -> &'static str {
     #[cfg(target_os = "macos")]
     {
-        macos_onnx_resource(std::env::consts::ARCH, !cfg!(debug_assertions))
+        MACOS_ONNX_RESOURCE
     }
     #[cfg(target_os = "linux")]
     {
@@ -17,16 +17,14 @@ pub fn onnx_resource() -> &'static str {
         "runtime/unavailable"
     }
 }
+
 #[cfg(any(target_os = "macos", test))]
-fn macos_onnx_resource(arch: &str, release: bool) -> &'static str {
-    if arch == "x86_64" && release {
-        "../Frameworks/libonnxruntime.1.31.0.dylib"
-    } else {
-        "runtime/libonnxruntime.1.31.0.dylib"
-    }
-}
+const MACOS_ONNX_RESOURCE: &str = "../Frameworks/libonnxruntime.1.31.0.dylib";
+
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     #[test]
     fn runtime_path_matches_build_target() {
         let path = super::onnx_resource();
@@ -40,16 +38,16 @@ mod tests {
     }
 
     #[test]
-    fn intel_release_loads_the_signed_framework_copy() {
-        assert_eq!(
-            super::macos_onnx_resource("x86_64", true),
-            "../Frameworks/libonnxruntime.1.31.0.dylib"
-        );
-        for (arch, release) in [("x86_64", false), ("aarch64", true), ("aarch64", false)] {
-            assert_eq!(
-                super::macos_onnx_resource(arch, release),
-                "runtime/libonnxruntime.1.31.0.dylib"
-            );
-        }
+    fn macos_runtime_uses_the_framework_configured_for_signing() {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.macos.conf.json")).unwrap();
+        let runtime = Path::new(super::MACOS_ONNX_RESOURCE);
+        let bundled = Path::new(config["bundle"]["macOS"]["frameworks"][0].as_str().unwrap());
+        assert_eq!(runtime.parent(), Some(Path::new("../Frameworks")));
+        assert_eq!(runtime.file_name(), bundled.file_name());
+        assert!(Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(bundled)
+            .is_file());
+        assert!(config["bundle"]["resources"].is_null());
     }
 }
