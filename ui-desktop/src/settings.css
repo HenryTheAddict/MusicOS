@@ -423,6 +423,10 @@
   padding:.5rem .25rem .25rem;
   border-top:1px solid var(--control-border);
 }
+.settings .visualizer-preferences .visualizer-toggles {
+  grid-template-columns:repeat(auto-fit,minmax(min(100%,11rem),1fr));
+  column-gap:1rem;
+}
 @media (prefers-reduced-motion:reduce) {
   .settings .visualizer-preferences > summary::before { transition:none; }
 }
