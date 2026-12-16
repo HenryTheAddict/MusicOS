@@ -70,6 +70,28 @@ test('preview tempo summary and contour only use valid tempos from its tracks',a
  view.rerender(<SparkCreate {...shared}/>);
  expect(screen.queryByText(/BPM avg\./)).not.toBeInTheDocument();
 });
+test('an unreachable kept song can be removed without turning off favorites',async()=>{
+ bridge.call.mockImplementation(async(_command,{request})=>{
+  if(request.action==='status')return base;
+  const {favorites_only,kept}=request.generation.refinement;
+  if(favorites_only&&kept.length)throw new Error('There are too few eligible songs to retain every kept position.');
+  return {...base,preview:{track_ids:favorites_only?[1]:[1,2],analyzed:2,available:3,generation_version:'test',configuration:request.generation}};
+ });
+ render(<SparkCreate {...props()}/>);
+ const click=(name:string)=>fireEvent.click(screen.getByRole('button',{name}));
+ click('Bright');
+ await waitFor(()=>expect(screen.getByRole('button',{name:'Preview Sparklist'})).toBeEnabled());
+ click('Preview Sparklist');
+ await screen.findByRole('heading',{name:'In this mix'});
+ fireEvent.click(screen.getAllByRole('button',{name:'Keep'})[1]);
+ click('Edit selection');click('Favorites only');click('Preview Sparklist');
+ expect(await screen.findByRole('alert')).toHaveTextContent('too few eligible songs');
+ click('Unkeep Second song');
+ expect(screen.queryByRole('group',{name:'Kept songs'})).not.toBeInTheDocument();
+ click('Preview Sparklist');
+ await screen.findByRole('heading',{name:'In this mix'});
+ expect(bridge.call.mock.lastCall?.[1].request.generation.refinement).toMatchObject({favorites_only:true,kept:[]});
+});
 test('unapproved model stays unavailable and never sends a generation request',async()=>{
  bridge.call.mockResolvedValue({...base,ready:false,reason:'Awaiting evaluation'});
  render(<SparkCreate {...props()}/>);await screen.findByText('Prepare your music to make Sparklists.');

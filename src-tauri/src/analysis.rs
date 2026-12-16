@@ -85,6 +85,17 @@ fn cached_mode(db: &Path, id: i64, path: &str,current:bool) -> Option<Features> 
         .and_then(|s| serde_json::from_str(&s).ok())
 }
 pub fn cached_many(db:&Path,tracks:&[(i64,&str)])->Vec<Option<Features>>{cached_many_mode(db,tracks,false)}
+pub(crate) fn cached_mix_audio(db:&Path,tracks:&[(i64,&str)])->Vec<(i64,Option<f32>,Option<f32>)>{
+    let Ok(conn)=cache(db) else{return Vec::new()};
+    let Ok(mut query)=conn.prepare(
+        "SELECT CASE WHEN json_extract(result,'$.bpm_confidence') >= 0.5 THEN json_extract(result,'$.bpm') END, json_extract(result,'$.structure.energy') FROM desktop_dsp_v1 WHERE track_id=? AND identity=? AND json_valid(result)",
+    ) else{return Vec::new()};
+    tracks.iter().filter_map(|&(id,path)|{
+        let signature=identity(Path::new(path)).ok()?;
+        let (bpm,energy):(Option<f32>,Option<f32>)=query.query_row(rusqlite::params![id,signature],|row|Ok((row.get(0)?,row.get(1)?))).ok()?;
+        Some((id,bpm.filter(|b|b.is_finite()&&*b>0.),energy.filter(|e|e.is_finite())))
+    }).collect()
+}
 /// Heart motion needs tempo, not each song's full beat/structure payload.
 pub fn cached_rhythms(db:&Path,tracks:&[(i64,&str)])->Result<Vec<(i64,f32,Option<f32>)>> {
     let connection=cache(db)?;
@@ -782,6 +793,15 @@ fn full_rescan_replaces_dsp_only_after_success_without_rewriting_audio(){
 
 #[cfg(test)]mod tempo_display_tests {
  use super::*;
+ #[test]fn cached_mix_audio_projects_scalars_and_skips_stale_or_invalid_rows(){
+  let root=tempfile::tempdir().unwrap();let db=root.path().join("library.sqlite3");let file=root.path().join("song.wav");std::fs::write(&file,b"fixture").unwrap();let signature=identity(&file).unwrap();let conn=cache(&db).unwrap();
+  for (id,identity,result) in [(1,signature.as_str(),r#"{"bpm":120,"bpm_confidence":0.5,"structure":{"energy":0.25,"envelope":[0,1]}}"#),(2,signature.as_str(),r#"{"bpm":80,"bpm_confidence":0.4,"structure":{"energy":0.75}}"#),(3,"stale",r#"{"bpm":120,"bpm_confidence":1}"#),(4,signature.as_str(),"bad json"),(5,signature.as_str(),r#"{"bpm":100}"#)] {
+   conn.execute("INSERT INTO desktop_dsp_v1 VALUES(?,?,?,?)",rusqlite::params![id,identity,VERSION,result]).unwrap();
+  }
+  let path=file.to_str().unwrap();
+  assert_eq!(cached_mix_audio(&db,&[(1,path),(2,path),(3,path),(4,path),(5,path),(6,path)]),vec![(1,Some(120.),Some(0.25)),(2,None,Some(0.75)),(5,None,None)]);
+  assert!(cached_mix_audio(&db,&[]).is_empty());
+ }
  #[test]fn cached_tempos_require_valid_file_identity_and_bounded_bpm(){
   let root=tempfile::tempdir().unwrap();let db=root.path().join("library.sqlite3");let file=root.path().join("song.wav");std::fs::write(&file,b"fixture").unwrap();let signature=identity(&file).unwrap();let conn=cache(&db).unwrap();
   for (id,bpm,signature) in [(1,123.4,signature.as_str()),(2,0.,signature.as_str()),(3,999.,signature.as_str()),(4,120.,"stale")] {conn.execute("INSERT INTO desktop_dsp_v1 VALUES(?,?,?,?)",rusqlite::params![id,signature,"previous-valid-model",serde_json::json!({"bpm":bpm,"structure":{"beats":[0.1,0.6,1.1]}}).to_string()]).unwrap();}

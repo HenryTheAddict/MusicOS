@@ -60,21 +60,22 @@ pub fn execute(repo:&LocalLibraryRepository,setup:&Setup,request:Request)->Resul
  ensure!(state.ready,"{}",state.reason.as_deref().unwrap_or("Audio model is unavailable"));
  let plays=library.tracks.iter().map(|t|(t.id,t.play_count.max(0) as u32)).collect::<BTreeMap<_,_>>();
  let moods:BTreeMap<String,Vec<f32>>=serde_json::from_slice(&std::fs::read(setup.dir.join("moods.json"))?)?;
- if matches!(request,Request::Preview{..}|Request::Replace{..}|Request::Refresh{..}|Request::Save{preview:None,..}){
-  let indices=candidates.iter().enumerate().map(|(i,c)|(c.id,i)).collect::<BTreeMap<_,_>>();
+ let load_audio=|candidates:&mut [spark_engine::Candidate],selected:Option<&[i64]>|{
+  let indices=candidates.iter().enumerate().filter(|(_,c)|selected.is_none_or(|ids|ids.contains(&c.id))).map(|(i,c)|(c.id,i)).collect::<BTreeMap<_,_>>();
   let tracks=library.tracks.iter().filter(|t|indices.contains_key(&t.id)).map(|t|(t.id,t.path.as_str())).collect::<Vec<_>>();
-  let features=crate::analysis::cached_many(repo.db_path(),&tracks);
-  for ((id,_),feature) in tracks.into_iter().zip(features){
-   if let Some(feature)=feature {
-    let candidate=&mut candidates[indices[&id]];
-    candidate.bpm=feature.bpm.filter(|b|feature.bpm_confidence>=0.5&&b.is_finite()&&*b>0.);
-    candidate.energy=feature.structure.map(|s|s.energy).filter(|e|e.is_finite());
-   }
+  for (id,bpm,energy) in crate::analysis::cached_mix_audio(repo.db_path(),&tracks){
+   let candidate=&mut candidates[indices[&id]];
+   candidate.bpm=bpm;
+   candidate.energy=energy;
   }
- }
+ };
  match request {
   Request::Choose=>{ensure!(!candidates.is_empty(),"Analyze local songs before choosing a seed");let favorites=candidates.iter().filter(|c|c.favorite).collect::<Vec<_>>();let pool=if favorites.is_empty(){candidates.iter().collect::<Vec<_>>()}else{favorites};let clock=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.subsec_nanos() as usize;state.chosen_id=Some(pool[clock%pool.len()].id);},
-  Request::Preview{generation}=>{let preview=spark_engine::generate_with_listening(&candidates,available,generation,&moods,&plays)?;
+  Request::Preview{generation}=>{
+   let uses_audio=generation.refinement.uses_mix_audio();
+   if uses_audio{load_audio(&mut candidates,None);}
+   let preview=spark_engine::generate_with_listening(&candidates,available,generation,&moods,&plays)?;
+   if !uses_audio{load_audio(&mut candidates,Some(&preview.track_ids));}
    let tracks=candidates.iter().filter(|c|preview.track_ids.contains(&c.id)).collect::<Vec<_>>();
    let energies=tracks.iter().filter_map(|c|c.energy).collect::<Vec<_>>();
    let tempos=tracks.iter().filter_map(|c|c.bpm).collect::<Vec<_>>();
@@ -83,19 +84,15 @@ pub fn execute(repo:&LocalLibraryRepository,setup:&Setup,request:Request)->Resul
   Request::Replace{generation,preview,track_id}=>{
    let mut preview=preserve_preview(Some(preview),&generation,&candidates,available,&moods)?;
    let position=preview.track_ids.iter().position(|id|*id==track_id).context("This song left the preview")?;
-   let mut temporary=generation.clone();
-   temporary.refinement.kept.clear();
-   temporary.refinement.flow=None;
-   temporary.refinement.excluded_ids.extend(preview.track_ids.iter().copied());
-   let replacement=spark_engine::generate_with_listening(&candidates,available,temporary,&moods,&plays)?
-       .track_ids.into_iter().find(|id|!preview.track_ids.contains(id)).context("No other prepared song is available")?;
+   if generation.refinement.uses_mix_audio(){load_audio(&mut candidates,None);}
+   let replacement=spark_engine::pick_replacement(&candidates,&preview,position,&moods,&plays)?;
    preview.track_ids[position]=replacement;
    preview.configuration.refinement.excluded_ids.push(track_id);
    if let Some(kept)=preview.configuration.refinement.kept.iter_mut().find(|kept|kept.track_id==track_id){kept.track_id=replacement;}
    state.preview=Some(preview);
   },
-  Request::Save{generation,name,artwork_choice,preview}=>{let preview=preserve_preview(preview,&generation,&candidates,available,&moods)?;audio_collections::save(repo.db_path(),None,&name,&artwork_choice,preview)?;state.items=collections::list(repo)?;},
-  Request::Refresh{id}=>{let saved=audio_collections::list(repo.db_path())?.into_iter().find(|s|s.id==id).context("Sparklist no longer exists")?;let preview=spark_engine::generate_with_listening(&candidates,available,saved.generation,&moods,&plays)?;audio_collections::save(repo.db_path(),Some(&id),&saved.name,&saved.artwork_choice,preview)?;state.items=collections::list(repo)?;},
+  Request::Save{generation,name,artwork_choice,preview}=>{if preview.is_none()&&generation.refinement.uses_mix_audio(){load_audio(&mut candidates,None);}let preview=preserve_preview(preview,&generation,&candidates,available,&moods)?;audio_collections::save(repo.db_path(),None,&name,&artwork_choice,preview)?;state.items=collections::list(repo)?;},
+  Request::Refresh{id}=>{let saved=audio_collections::list(repo.db_path())?.into_iter().find(|s|s.id==id).context("Sparklist no longer exists")?;if saved.generation.refinement.uses_mix_audio(){load_audio(&mut candidates,None);}let preview=spark_engine::generate_with_listening(&candidates,available,saved.generation,&moods,&plays)?;audio_collections::save(repo.db_path(),Some(&id),&saved.name,&saved.artwork_choice,preview)?;state.items=collections::list(repo)?;},
   Request::Status|Request::InstallStaged|Request::Install{..}|Request::CancelInstall|Request::RemoveModel|Request::AsPlaylist{..}|Request::Duplicate{..}=>{},
  }
  Ok(state)

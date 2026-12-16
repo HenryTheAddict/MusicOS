@@ -114,6 +114,7 @@ impl Refinement {
   ensure!([self.bpm_min,self.bpm_max].into_iter().flatten().all(|b|(20..=300).contains(&b))&&self.bpm_min.zip(self.bpm_max).is_none_or(|(min,max)|min<=max),"Choose a tempo range between 20 and 300 BPM");
   Ok(())
  }
+ pub(crate) fn uses_mix_audio(&self)->bool{self.flow.is_some()||self.bpm_min.is_some()||self.bpm_max.is_some()}
 }
 fn tempo_score(bpm:Option<f32>,options:&Refinement)->f32 {
  let Some(bpm)=bpm.filter(|b|b.is_finite()&&*b>0.) else{return 0.;};
@@ -125,18 +126,22 @@ fn intensity(song:&Candidate)->f32 {
  song.energy.filter(|e|e.is_finite()).map(|e|e.clamp(0.,1.))
   .or_else(||song.bpm.filter(|b|b.is_finite()&&*b>0.).map(|b|((b-20.)/280.).clamp(0.,1.))).unwrap_or(0.5)
 }
+fn transition_distance(a:&Candidate,b:&Candidate)->f32 {
+ let energy=(intensity(a)-intensity(b)).abs();
+ let tempo=a.bpm.zip(b.bpm).filter(|(a,b)|a.is_finite()&&b.is_finite()&&*a>0.&&*b>0.).map_or(0.,|(a,b)|(a-b).abs()/280.);
+ energy+tempo
+}
+fn wave_height(index:usize,count:usize)->f32 {
+ let progress=index as f32/(count-1).max(1) as f32;
+ (progress/0.6).min((1.-progress)/0.4)
+}
 fn order_mix(selected:&mut [&Candidate],pinned:&BTreeSet<usize>,flow:&str){
  let slots=selected.iter().enumerate().filter_map(|(i,_)|(!pinned.contains(&i)).then_some(i)).collect::<Vec<_>>();
  if slots.len()<2{return;}
  let mut songs=slots.iter().map(|&i|selected[i]).collect::<Vec<_>>();
  if flow=="steady" {
-  let distance=|a:&Candidate,b:&Candidate| {
-   let energy=(intensity(a)-intensity(b)).abs();
-   let tempo=a.bpm.zip(b.bpm).filter(|(a,b)|a.is_finite()&&b.is_finite()&&*a>0.&&*b>0.).map_or(0.,|(a,b)|(a-b).abs()/280.);
-   energy+tempo
-  };
   for i in 1..songs.len(){
-   let next=(i..songs.len()).min_by(|&a,&b|distance(songs[i-1],songs[a]).total_cmp(&distance(songs[i-1],songs[b])).then_with(||a.cmp(&b))).unwrap();
+   let next=(i..songs.len()).min_by(|&a,&b|transition_distance(songs[i-1],songs[a]).total_cmp(&transition_distance(songs[i-1],songs[b])).then_with(||a.cmp(&b))).unwrap();
    songs[i..=next].rotate_right(1);
   }
  } else {
@@ -144,9 +149,7 @@ fn order_mix(selected:&mut [&Candidate],pinned:&BTreeSet<usize>,flow:&str){
  }
  let mut slots=slots;
  if flow=="wave" {
-  let end=(selected.len()-1) as f32;
-  let height=|i:usize|{let progress=i as f32/end;(progress/0.6).min((1.-progress)/0.4)};
-  slots.sort_by(|&a,&b|height(a).total_cmp(&height(b)));
+  slots.sort_by(|&a,&b|wave_height(a,selected.len()).total_cmp(&wave_height(b,selected.len())));
  }
  for (i,song) in slots.into_iter().zip(songs){selected[i]=song;}
 }
@@ -165,6 +168,43 @@ pub fn generate(candidates:&[Candidate],available:usize,request:Generation,moods
  generate_with_listening(candidates,available,request,moods,&BTreeMap::new())
 }
 pub fn generate_with_listening(candidates:&[Candidate],available:usize,request:Generation,moods:&BTreeMap<String,Vec<f32>>,plays:&BTreeMap<i64,u32>)->Result<Preview>{
+ generate_mix(candidates,available,request,moods,plays,None)
+}
+struct FlowSlot<'a> {flow:Option<String>,before:Option<&'a Candidate>,after:Option<&'a Candidate>,position:usize,count:usize}
+impl FlowSlot<'_> {
+ fn penalty(&self,song:&Candidate)->f32 {
+  let Some(flow)=self.flow.as_deref() else{return 0.};
+  let target=intensity(song);
+  let direction=|from:usize,to:usize|match flow{
+   "wind_down"=>-1.,
+   "wave" if wave_height(from,self.count)>wave_height(to,self.count)=>-1.,
+   _=>1.,
+  };
+  let edge=|a:&Candidate,b:&Candidate,from,to| {
+   if flow=="steady"{transition_distance(a,b)*0.15}
+   else{((intensity(a)-intensity(b))*direction(from,to)).max(0.)*0.35}
+  };
+  if flow=="steady" {
+   self.before.map_or(0.,|prev|edge(prev,song,0,0))+self.after.map_or(0.,|next|edge(song,next,0,0))
+  }else{
+   let before=self.before.map_or(0.,|prev|edge(prev,song,self.position.saturating_sub(1),self.position));
+   let after=self.after.map_or(0.,|next|edge(song,next,self.position,self.position+1));
+   let nearby=self.before.into_iter().chain(self.after).map(intensity);
+   let count=usize::from(self.before.is_some())+usize::from(self.after.is_some());
+   before+after+if count==0{0.}else{(target-nearby.sum::<f32>()/count as f32).abs()*0.03}
+  }
+ }
+}
+pub(crate) fn pick_replacement(candidates:&[Candidate],preview:&Preview,position:usize,moods:&BTreeMap<String,Vec<f32>>,plays:&BTreeMap<i64,u32>)->Result<i64>{
+ let find=|index|preview.track_ids.get(index).and_then(|id:&i64|candidates.iter().find(|c|c.id==*id));
+ let mut request=preview.configuration.clone();
+ let slot=FlowSlot{flow:request.refinement.flow.clone(),before:position.checked_sub(1).and_then(find),after:find(position+1),position,count:preview.track_ids.len()};
+ request.refinement.kept.clear();
+ request.refinement.excluded_ids.extend(preview.track_ids.iter().copied());
+ let mix=generate_mix(candidates,preview.available,request,moods,plays,Some(slot))?;
+ mix.track_ids.into_iter().next().context("No other prepared song is available")
+}
+fn generate_mix(candidates:&[Candidate],available:usize,request:Generation,moods:&BTreeMap<String,Vec<f32>>,plays:&BTreeMap<i64,u32>,slot:Option<FlowSlot<'_>>)->Result<Preview>{
  validate_target_count(request.target_count)?;
  let options=&request.refinement;
  options.validate_mix()?;
@@ -206,12 +246,13 @@ pub fn generate_with_listening(candidates:&[Candidate],available:usize,request:G
    let positive_score=positive.iter().map(|p|cosine(&p.embedding,&c.embedding).max(0.)).fold(0_f32,f32::max)*0.08;
    let played=(*plays.get(&c.id).unwrap_or(&0) as f32).ln_1p()/8_f32.ln_1p();
    let preference=(0.5-options.discovery as f32/100.)*0.08*played.min(1.);
-   (c.id,base+if c.favorite{0.025}else{0.}-avoid+jitter+positive_score+preference+tempo_score(c.bpm,options))
+   (c.id,base+if c.favorite{0.025}else{0.}-avoid+jitter+positive_score+preference+tempo_score(c.bpm,options)-slot.as_ref().map_or(0.,|slot|slot.penalty(c)))
  }).collect::<BTreeMap<_,_>>();
  remaining.sort_by_key(|c|c.id);
  let mut selected:Vec<&Candidate>=Vec::new();let mut artists:BTreeMap<&str,usize>=BTreeMap::new();let mut albums:BTreeMap<(&str,&str),usize>=BTreeMap::new();
  let mut pending_seeds=seed_songs.iter().copied().filter(|seed|!excluded.contains(&seed.id)&&!kept_ids.contains(&seed.id)).collect::<Vec<_>>();
- while selected.len()<request.target_count&&(!remaining.is_empty()||selected.len()<options.kept.iter().map(|k|k.position+1).max().unwrap_or(0)) {
+ let count=if slot.is_some(){1}else{request.target_count};
+ while selected.len()<count&&(!remaining.is_empty()||selected.len()<options.kept.iter().map(|k|k.position+1).max().unwrap_or(0)) {
   if let Some(kept)=options.kept.iter().find(|k|k.position==selected.len()){
    let song=candidates.iter().find(|c|c.id==kept.track_id).unwrap();
    *artists.entry(groups[&song.id].as_str()).or_default()+=1;
@@ -236,7 +277,7 @@ pub fn generate_with_listening(candidates:&[Candidate],available:usize,request:G
   *artists.entry(groups[&chosen.id].as_str()).or_default()+=1;*albums.entry((groups[&chosen.id].as_str(),&chosen.album)).or_default()+=1;selected.push(chosen);
  }
  ensure!(!selected.is_empty(),"No analyzed songs match this request. Analyze more local songs or clear feedback.");
- if let Some(flow)=options.flow.as_deref(){order_mix(&mut selected,&positions,flow);}
+ if let (None,Some(flow))=(&slot,options.flow.as_deref()){order_mix(&mut selected,&positions,flow);}
  Ok(Preview{track_ids:selected.iter().map(|c|c.id).collect(),analyzed:candidates.len(),available,generation_version:GENERATION_VERSION.into(),configuration:request})
 }
 /// Playlist suggestions use cached audio only; they never generate a saved sequence.
@@ -285,6 +326,19 @@ pub fn suggest(candidates:&[Candidate],members:&[i64])->Vec<i64>{
   }
   let request=Generation{seed:Some(1),refinement:Refinement{flow:Some("wave".into()),..Default::default()},..Default::default()};
   assert_eq!(generate(&candidates[..1],1,request,&BTreeMap::new()).unwrap().track_ids,vec![1]);
+ }
+ #[test]
+ fn replacement_scores_the_slot_without_reordering_the_mix() {
+  let mut candidates=(1..=5).map(|id|candidate(id,0,&id.to_string())).collect::<Vec<_>>();
+  for (song,energy) in candidates.iter_mut().zip([0.2,0.4,0.6,0.9,0.5]){song.energy=Some(energy);}
+  let request=Generation{seed:Some(1),refinement:Refinement{flow:Some("build".into()),..Default::default()},..Default::default()};
+  let mut preview=generate(&candidates[..3],5,request,&BTreeMap::new()).unwrap();
+  let replace=|candidates:&[Candidate],preview:&Preview|pick_replacement(candidates,preview,1,&BTreeMap::new(),&BTreeMap::new());
+  assert_eq!(replace(&candidates,&preview).unwrap(),5);
+  assert_eq!(preview.track_ids,vec![1,2,3]);
+  assert!(replace(&candidates[..3],&preview).is_err());
+  preview.configuration.refinement.flow=None;
+  assert_eq!(replace(&candidates,&preview).unwrap(),4);
  }
  #[test]
  fn tempo_preference_keeps_unknown_tempo_eligible() {
