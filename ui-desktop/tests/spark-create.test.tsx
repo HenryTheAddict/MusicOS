@@ -107,6 +107,24 @@ test('unkeeping from Edit selection preserves a manually reordered preview',asyn
  expect(screen.queryByRole('button',{name:'Kept'})).not.toBeInTheDocument();
  expect(bridge.call.mock.calls.filter(([,args])=>args.request.action==='preview')).toHaveLength(1);
 });
+test('changing length clears undo history from the previous mix',async()=>{
+ bridge.call.mockImplementation(async(_command,{request})=>request.action==='status'?base:{...base,preview:{track_ids:[1,2],analyzed:2,available:3,generation_version:'test',configuration:request.generation}});
+ render(<SparkCreate {...props()}/>);
+ const button=(name:string)=>screen.getByRole('button',{name});
+ fireEvent.click(button('Bright'));
+ await waitFor(()=>expect(button('Preview Sparklist')).toBeEnabled());
+ fireEvent.click(button('Preview Sparklist'));
+ await screen.findByRole('heading',{name:'In this mix'});
+ fireEvent.click(screen.getAllByRole('button',{name:'Keep'})[1]);
+ expect(button('Undo')).toBeEnabled();
+ fireEvent.click(button('Edit selection'));
+ fireEvent.change(screen.getByRole('slider',{name:'Sparklist length'}),{target:{value:'40'}});
+ fireEvent.click(button('Unkeep Second song'));
+ fireEvent.click(button('Preview Sparklist'));
+ await screen.findByRole('heading',{name:'In this mix'});
+ expect(button('Undo')).toBeDisabled();
+ expect(bridge.call.mock.lastCall?.[1].request.generation).toMatchObject({target_count:40,refinement:{kept:[]}});
+});
 test('unapproved model stays unavailable and never sends a generation request',async()=>{
  bridge.call.mockResolvedValue({...base,ready:false,reason:'Awaiting evaluation'});
  render(<SparkCreate {...props()}/>);await screen.findByText('Prepare your music to make Sparklists.');

@@ -155,7 +155,7 @@ export default function SparkCreate({library,items,onChange,onOpen,onClose,onPla
    if(state?.preview)editPreview(state.preview.track_ids,next);
    else setRefinement(next);
   }}>{position+1}. {lookup.get(track_id)?.title??track_id} <span aria-hidden="true">×</span></button>)}</fieldset>}
-  <SparkLength value={targetCount} disabled={busy} onChange={value=>{autoPreviewPending.current=false;setTargetCount(value);setState(s=>s?{...s,preview:null}:s);setPreviewStarted(false);}}/>
+  <SparkLength value={targetCount} disabled={busy} onChange={value=>{setTargetCount(value);invalidate();}}/>
   <div className="spark-refinement-controls"><label>Variety <output>{refinement.variety}%</output><input type="range" aria-label="Variety" min="0" max="100" value={refinement.variety} disabled={busy} onChange={e=>{setRefinement({...refinement,variety:Number(e.target.value)});invalidate();}}/></label>
   <label>Familiar ↔ Discovery <output>{refinement.discovery}%</output><input type="range" aria-label="Familiar to Discovery" min="0" max="100" value={refinement.discovery} disabled={busy} onChange={e=>{setRefinement({...refinement,discovery:Number(e.target.value)});invalidate();}}/></label></div>
   {state&&!state.ready&&(preferences&&onPreferences?<SparkSetup onManageModels={()=>onManageModels(setupDraft())} enabled={!!preferences.sparklist_beta} onChange={sparklist_beta=>onPreferences({...preferences,sparklist_beta})}/>:<div className="spark-availability"><p>Prepare your music to make Sparklists.</p><button onClick={()=>onSetup(setupDraft())}>Open model setup</button></div>)}
