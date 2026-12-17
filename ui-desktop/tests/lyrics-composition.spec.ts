@@ -199,11 +199,19 @@ test('timed lyrics show sung, in-progress and upcoming words without changing th
  const inProgress=line.locator('.lyric-word[data-word-active=true]');
  await expect(inProgress).toHaveText('to');
  await expect(inProgress).toHaveAttribute('data-weight-text','to');
- const style=await inProgress.evaluate(el=>{const s=getComputedStyle(el,'::after');return {fill:s.backgroundImage,weight:s.fontWeight,content:s.content};});
+ const style=await inProgress.evaluate(el=>{const s=getComputedStyle(el,'::after');return {fill:s.backgroundImage,weight:s.fontWeight,content:s.content,padding:[s.paddingLeft,s.paddingRight].map(parseFloat),insets:[s.left,s.right].map(parseFloat)};});
  expect(style.content).toMatch(/^"to"/);
  const {fill}=style;
  expect(fill).toContain('38%');
  expect(fill).toContain('62%');
+ expect(style.padding[0]).toBeGreaterThan(0);
+ expect(style.padding).toEqual([style.padding[0],style.padding[0]]);
+ expect(style.insets).toEqual(style.padding.map(side=>-side));
+ // At 50%, the stop offsets shorten the feather by 12% of the two gutters.
+ const stopOffset=style.padding[0]*2*.12;
+ const offsets=[...fill.matchAll(/calc\((?:38|62)% ([+-]) ([\d.]+)px\)/g)];
+ expect(offsets.map(([,sign])=>sign)).toEqual(['+','-']);
+ for(const [,,offset] of offsets)expect(Number(offset)).toBeCloseTo(stopOffset,4);
  expect(style.weight).toBe('500');
  const weights=()=>words.evaluateAll(nodes=>nodes.map(el=>getComputedStyle(el,'::after').fontWeight));
  expect(await weights()).toEqual(['700','700','700','500','300']);
