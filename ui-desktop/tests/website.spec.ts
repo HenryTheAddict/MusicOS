@@ -11,71 +11,81 @@ test.afterAll(async () => {
   await server?.close();
 });
 
-test("album palette, playback, lyrics, and visualizer follow the demo track", async ({ page }) => {
-  await page.goto(server.url);
-  await page.getByRole("button", { name: "Mute preview" }).click();
-  const background = await page.locator("html").evaluate(element => getComputedStyle(element).backgroundColor);
-  await page.getByRole("button", { name: "Discovery by Daft Punk" }).click();
-  await expect(page.locator("#active-title")).toHaveText("One More Time");
-  await expect.poll(() => page.locator("html").evaluate(element => getComputedStyle(element).backgroundColor)).not.toBe(background);
-  await expect.poll(async () => Number(await page.locator("#seek").inputValue())).toBeGreaterThan(0);
-  await page.getByRole("button", { name: "Pause preview" }).click();
-  await page.getByRole("button", { name: "Watch it fill the spaces" }).click();
-  await expect(page.getByLabel("Seek preview")).toHaveValue("12");
-  await expect(page.locator(".lyric-line[aria-current=true] .sung")).toHaveCount(1);
-  await page.getByRole("tab", { name: "Visualizer" }).click();
-  await expect(page.locator("#visualizer-title")).toHaveText("One More Time · Daft Punk");
-});
+for (const [device, width, height] of [["desktop", 1440, 900], ["mobile", 390, 844]] as const) {
+  for (const colorScheme of ["light", "dark"] as const) {
+    test(`${device} ${colorScheme} shows downloads and eight screenshots without errors or overflow`, async ({ page }) => {
+      const errors: string[] = [];
+      page.on("pageerror", error => errors.push(error.message));
+      page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+      page.on("response", response => { if (response.status() >= 400) errors.push(response.url()); });
+      page.on("requestfailed", request => errors.push(request.url()));
+      await page.setViewportSize({ width, height });
+      await page.emulateMedia({ colorScheme });
+      await page.goto(server.url);
 
-test("SuperCommand handles matches and empty queries and persists theme", async ({ page }) => {
-  await page.emulateMedia({ colorScheme: "light" });
-  await page.goto(server.url);
-  await page.keyboard.press("Control+k");
-  const input = page.getByRole("searchbox");
-  await input.fill("xyz-no-track");
-  await expect(page.getByText("No results.")).toBeVisible();
-  await input.fill("/theme dark");
-  await input.press("Enter");
-  await expect(page.getByRole("dialog", { name: "SuperCommand" })).not.toBeVisible();
-  await page.reload();
-  await expect(page.getByRole("button", { name: "Switch to Light mode" })).toBeVisible();
-});
+      await expect(page.getByRole("heading", { level: 1 })).toHaveText("musicOS");
+      await expect(page.getByRole("heading", { name: "Screenshots" })).toBeVisible();
+      await expect(page.getByRole("button", { name: `Switch to ${colorScheme === "dark" ? "Light" : "Dark"} mode` })).toBeVisible();
+      const repo = "https://github.com/HenryTheAddict/MusicOS";
+      for (const name of ["macOS", "Windows", "Linux"]) {
+        await expect(page.getByRole("link", { name: new RegExp(`^${name}`) })).toHaveAttribute("href", `${repo}/releases`);
+      }
+      await expect(page.getByRole("link", { name: /^Android/ })).toHaveAttribute("href", `${repo}/blob/main/docs/android-offline-sync.md`);
+      await expect(page.getByRole("link", { name: /^Handheld/ })).toHaveAttribute("href", `${repo}/blob/main/docs/embedded-qemu-baseline.md`);
+      const screenshots = page.locator(".gallery-item:visible");
+      await expect(screenshots).toHaveCount(8);
+      await screenshots.locator("img").evaluateAll(images => Promise.all(images.map(image => {
+        const thumbnail = image as HTMLImageElement;
+        thumbnail.loading = "eager";
+        return thumbnail.decode();
+      })));
+      expect(await page.locator("html").evaluate(node => node.scrollWidth)).toBe(width);
+      expect(errors).toEqual([]);
+    });
+  }
+}
 
-test("Sparklist reacts to hearts and DJ AutoMix reaches Deck B", async ({ page }) => {
+test("screenshot filters and lightbox support keyboard navigation", async ({ page }) => {
   await page.goto(server.url);
-  await page.getByRole("tab", { name: "Sparklist" }).click();
-  await page.getByRole("button", { name: "Hearted", exact: true }).click();
-  await expect(page.getByText("No tracks match these rules.")).toBeVisible();
-  await page.getByRole("button", { name: "Heart track" }).click();
-  await expect(page.locator("#spark-count")).toHaveText("1 track");
-  await page.getByRole("tab", { name: "DJ Mode" }).click();
-  await page.getByRole("button", { name: "Mute preview" }).click();
-  await page.getByRole("button", { name: "Trigger AutoMix" }).click();
-  await expect(page.locator("#mix-status")).toHaveText("Mixing · aligned at 125 BPM");
-  await expect(page.getByLabel("Deck crossfader")).toHaveValue("100");
-  await expect(page.locator("#mix-status")).toHaveText("Deck B · aligned at 125 BPM");
-});
-
-test("screenshot filtering and viewer work on a phone with Reduced Motion", async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.emulateMedia({ reducedMotion: "reduce" });
-  await page.goto(server.url);
-  await expect(page.getByRole("button", { name: "Reduced Motion" })).toHaveAttribute("aria-pressed", "true");
+  const visible = page.locator(".gallery-item:visible");
+  for (const [category, count] of [["Desktop", 5], ["Compact", 2], ["Handheld", 1], ["All", 8]] as const) {
+    await page.getByRole("button", { name: category, exact: true }).click();
+    await expect(visible).toHaveCount(count);
+  }
   await page.getByRole("button", { name: "Compact", exact: true }).click();
-  await expect(page.locator(".gallery-item")).toHaveCount(2);
-  await page.getByRole("button", { name: "Open Compact library screenshot" }).click();
-  await expect(page.getByRole("dialog", { name: "Screenshot viewer" })).toBeVisible();
+  const galleryLink = page.getByRole("link", { name: "Open Compact screenshot" });
+  await galleryLink.click();
+  await expect(page.getByRole("dialog", { name: "Compact" })).toBeVisible();
   await page.keyboard.press("ArrowRight");
-  await expect(page.locator("#lightbox-title")).toHaveText("Tall window");
+  await expect(page.getByRole("dialog", { name: "Tall" })).toBeVisible();
+  await expect(page.locator("#lightbox-image")).toHaveAttribute("src", /compact-tall\.png$/);
+  await page.keyboard.press("ArrowLeft");
+  await expect(page.getByRole("dialog", { name: "Compact" })).toBeVisible();
   await page.keyboard.press("Escape");
-  await expect(page.getByRole("dialog", { name: "Screenshot viewer" })).not.toBeVisible();
-  expect(await page.locator("body").evaluate(element => element.scrollWidth)).toBe(390);
+  await expect(page.getByRole("dialog")).not.toBeVisible();
+  await expect(galleryLink).toBeFocused();
+
+  await page.getByRole("button", { name: "Handheld", exact: true }).click();
+  await page.getByRole("link", { name: "Open Handheld screenshot" }).click();
+  await expect(page.getByRole("button", { name: "Next screenshot" })).toBeDisabled();
 });
 
-test("the visual preview still runs when Web Audio is unavailable", async ({ page }) => {
-  await page.addInitScript(() => Object.defineProperty(window, "AudioContext", { value: undefined }));
+test("Light and Dark mode and Reduced Motion overrides persist", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "light", reducedMotion: "no-preference" });
   await page.goto(server.url);
-  await page.getByRole("button", { name: "Play preview" }).click();
-  await expect(page.locator("#audio-status")).toContainText("Audio is unavailable");
-  await expect.poll(async () => Number(await page.getByLabel("Seek preview").inputValue())).toBeGreaterThan(0);
+  await page.getByRole("button", { name: "Switch to Dark mode" }).click();
+  await expect(page.locator("html")).toHaveCSS("color-scheme", "dark");
+  const motion = page.getByRole("button", { name: "Reduced Motion" });
+  await motion.click();
+  await expect(motion).toHaveAttribute("aria-pressed", "true");
+  await page.reload();
+  await expect(page.locator("html")).toHaveCSS("color-scheme", "dark");
+  await expect(motion).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("button", { name: "Switch to Light mode" }).click();
+  await expect(page.locator("html")).toHaveCSS("color-scheme", "light");
+  await motion.click();
+  await expect(motion).toHaveAttribute("aria-pressed", "false");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect(motion).toBeDisabled();
+  await expect(motion).toHaveAttribute("aria-pressed", "true");
 });
