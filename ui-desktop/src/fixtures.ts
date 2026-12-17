@@ -135,6 +135,20 @@ if(new URLSearchParams(location.search).has('slashFeatured')){
  artists.unshift({id:'local/artist/slash-guest',name:'Guest musician',portrait:null,album_ids:[album.id],track_ids:[track.id]});
 }
 if(new URLSearchParams(location.search).has("consistency")){albums[0].release_type="single";albums[0].release_type_source="file_tag";tracks[1].cover_art_path=albums[1].cover;}
+if (new URLSearchParams(location.search).has("duplicates")) {
+  const original = tracks[0];
+  const copy = {
+    ...original,
+    id: tracks.reduce((max, track) => Math.max(max, track.id), 0) + 1,
+    stable_id: "fixture-duplicate",
+    path: "/fixture/Duplicates/Song.mp3",
+    audio_quality: { format: "MP3", lossless: false, sample_rate: 44100, bit_depth: null, bitrate: 128, channels: 2 },
+  } satisfies Track;
+  tracks.push(copy);
+  albums[0].track_ids.push(copy.id);
+  albums[0].duration += copy.duration;
+  artists[0].track_ids.push(copy.id);
+}
 const library: Library = {
   tracks,
   albums,
@@ -271,7 +285,27 @@ export async function fixtureCall(
     case "bootstrap":
       return { library, preferences, playback: player, task: emptyTask };
     case "refresh_library":
-      return new URLSearchParams(location.search).has("newUser")?{tracks:[],albums:[],artists:[],genres:[],sources:[]}:library;
+      return new URLSearchParams(location.search).has("newUser")?{tracks:[],albums:[],artists:[],genres:[],sources:[]}:{...library};
+    case "remove_duplicate_tracks": {
+      const selected = new Set<number>(a.trackIds);
+      let count = 0;
+      for (let i = tracks.length - 1; i >= 0; i--) {
+        const track = tracks[i];
+        if (!selected.has(track.id)) continue;
+        tracks.splice(i, 1);
+        for (const album of albums) {
+          if (!album.track_ids.includes(track.id)) continue;
+          album.track_ids = album.track_ids.filter(id => id !== track.id);
+          album.duration -= track.duration;
+        }
+        count++;
+      }
+      for (const item of [...artists, ...library.genres, ...savedCollections]) {
+        item.track_ids = item.track_ids.filter(id => !selected.has(id));
+      }
+      library.tracks = [...tracks];
+      return count;
+    }
     case "save_preferences":
       preferences = a.preferences;
       if(preferences.onboarding_version)localStorage.setItem("musicos-fixture-setup-version",String(preferences.onboarding_version));

@@ -77,8 +77,8 @@ pub fn workspace(path:&Path,request:WorkspaceRequest)->Result<serde_json::Value>
     if request.action=="undo" {crate::file_tags::undo(path,request.id.context("Choose a change to undo")?)?;return Ok(serde_json::json!({"history":db.metadata_history()?}));}
     if request.action=="ignored" {
         let c=musicos_init::database::Connection::open(path)?;let search=format!("%{}%",request.search.as_deref().unwrap_or(""));let offset=request.offset.unwrap_or(0).min(100000);
-        let total:i64=c.query_row("SELECT count(*) FROM metadata_ignored_candidates i JOIN tracks t ON t.id=i.track_id WHERE t.title||' '||t.artist LIKE ?",[&search],|r|r.get(0))?;
-        let mut q=c.prepare("SELECT i.track_id,i.fingerprint,i.candidate_json,t.title,t.artist FROM metadata_ignored_candidates i JOIN tracks t ON t.id=i.track_id WHERE t.title||' '||t.artist LIKE ? ORDER BY ignored_at DESC LIMIT 50 OFFSET ?")?;
+        let total:i64=c.query_row("SELECT count(*) FROM metadata_ignored_candidates i JOIN tracks t ON t.id=i.track_id WHERE t.deleted_at IS NULL AND t.title||' '||t.artist LIKE ?",[&search],|r|r.get(0))?;
+        let mut q=c.prepare("SELECT i.track_id,i.fingerprint,i.candidate_json,t.title,t.artist FROM metadata_ignored_candidates i JOIN tracks t ON t.id=i.track_id WHERE t.deleted_at IS NULL AND t.title||' '||t.artist LIKE ? ORDER BY ignored_at DESC LIMIT 50 OFFSET ?")?;
         let items=q.query_map(rusqlite::params![search,offset],|r|Ok(serde_json::json!({"track_id":r.get::<_,i64>(0)?,"candidate_identity":r.get::<_,String>(1)?,"candidate_token":r.get::<_,String>(2)?,"current_title":r.get::<_,String>(3)?,"current_artist":r.get::<_,String>(4)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;return Ok(serde_json::json!({"items":items,"total":total,"offset":offset}));
     }
     if request.action=="restore" {
@@ -114,7 +114,7 @@ pub fn workspace(path:&Path,request:WorkspaceRequest)->Result<serde_json::Value>
     } else {ensure!(request.action=="list","Unknown metadata action");}
     let c=musicos_init::database::Connection::open(path)?;
     let search=format!("%{}%",request.search.as_deref().unwrap_or("").trim().replace('%',"\\%").replace('_',"\\_"));
-    let condition="FROM metadata_enrichment_status s JOIN tracks t ON t.id=s.track_id LEFT JOIN track_metadata_overrides o ON o.track_id=t.id WHERE s.state='review' AND (coalesce(o.title,t.title)||' '||coalesce(o.artist,t.artist)||' '||coalesce(o.album,t.album)) LIKE ? ESCAPE '\\'";
+    let condition="FROM metadata_enrichment_status s JOIN tracks t ON t.id=s.track_id LEFT JOIN track_metadata_overrides o ON o.track_id=t.id WHERE t.deleted_at IS NULL AND s.state='review' AND (coalesce(o.title,t.title)||' '||coalesce(o.artist,t.artist)||' '||coalesce(o.album,t.album)) LIKE ? ESCAPE '\\'";
     let total:i64=c.query_row(&format!("SELECT count(*) {condition}"),[&search],|r|r.get(0))?;
     let offset=request.offset.unwrap_or(0).min(100000);
     let mut stmt=c.prepare(&format!("SELECT s.track_id,s.candidate_json {condition} ORDER BY s.track_id LIMIT 50 OFFSET ?"))?;

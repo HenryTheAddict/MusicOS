@@ -707,6 +707,45 @@ async fn refresh_library(app: tauri::AppHandle) -> ApiResult<Arc<library::Librar
     blocking(move || load_library(&app)).await
 }
 #[tauri::command]
+async fn remove_duplicate_tracks(app: tauri::AppHandle, track_ids: Vec<i64>) -> ApiResult<usize> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let task = state.task.lock().unwrap_or_else(|e| e.into_inner());
+        anyhow::ensure!(
+            !task.running,
+            "Wait for the current library task to finish."
+        );
+        let playback = state.playback.lock().unwrap_or_else(|e| e.into_inner());
+        let snapshot = playback.snapshot();
+        let selected = track_ids
+            .iter()
+            .copied()
+            .collect::<std::collections::HashSet<_>>();
+        anyhow::ensure!(
+            !snapshot
+                .queue
+                .iter()
+                .any(|track| selected.contains(&track.id))
+                && !snapshot
+                    .track
+                    .as_ref()
+                    .is_some_and(|track| selected.contains(&track.id))
+                && !snapshot
+                    .audition
+                    .as_ref()
+                    .is_some_and(|track| selected.contains(&track.track_id)),
+            "Clear the selected copies from playback and Up next before removing them."
+        );
+        let db = musicos_init::database::Db::open(&state.config().db_path.to_string_lossy())?;
+        let removed = db.hide_track_records(&track_ids)?;
+        if removed > 0 {
+            let _ = app.emit("library-changed", json!({ "reason": "metadata" }));
+        }
+        Ok(removed)
+    })
+    .await
+}
+#[tauri::command]
 fn save_preferences(state: State<AppState>, preferences: Preferences) -> ApiResult<Preferences> {
     preferences.validate().map_err(AppError::from)?;
     let mut normalized = preferences.normalize();
@@ -2335,7 +2374,7 @@ pub fn run() {
             crate::desktop_updates::desktop_update_status, crate::desktop_updates::desktop_update_check,
             crate::desktop_updates::desktop_update_download, crate::desktop_updates::desktop_update_restart,
             audio_analysis, audio_tempos, playlist_file, sparklist,
-            present_shell, save_launch_palette, bootstrap, bootstrap_state, library_ready, refresh_library, save_preferences, playback, library_task, activity_jobs, track_waveform,
+            present_shell, save_launch_palette, bootstrap, bootstrap_state, library_ready, refresh_library, remove_duplicate_tracks, save_preferences, playback, library_task, activity_jobs, track_waveform,
             cancel_task, inspect_import, metadata_review, metadata_workspace, metadata_edit, metadata_files, lyrics, apple_enrichment, album_metadata, collections, home_activity, spark_recommendations, playlist_suggestions, toggle_favorite, album_info, artist_info, metadata_status, library_source, relocate_source, forget_source, organize_files, audio_specs, discover, cancel_search,
             visualizer, artwork_palette, cache_artwork, artwork_rendition, portrait_artwork, depth_setup, depth_artwork, stem_setup, dj_diagnostics, artwork_performance, library_artwork, device, wifi_sync, icloud_sync, open_provider, integration_status, integration_action, sync_window_chrome, mini_player, mini_resize, window_pin, reveal_track
         ])

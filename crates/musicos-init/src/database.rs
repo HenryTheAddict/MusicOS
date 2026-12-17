@@ -787,6 +787,39 @@ impl Db {
         }
     }
 
+    pub fn hide_track_records(&self, track_ids: &[i64]) -> Result<usize> {
+        if track_ids.is_empty() {
+            return Ok(0);
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        let now = unix_seconds_i64();
+        let mut removed = 0;
+        for chunk in track_ids.chunks(400) {
+            let placeholders = std::iter::repeat_n("?", chunk.len())
+                .collect::<Vec<_>>()
+                .join(",");
+            tx.execute(
+                &format!(
+                    "UPDATE playlists SET revision = revision + 1, updated_at = ?
+                     WHERE id IN (
+                         SELECT pt.playlist_id FROM playlist_tracks pt JOIN tracks t ON t.id = pt.track_id
+                         WHERE t.deleted_at IS NULL AND t.id IN ({placeholders})
+                     )"
+                ),
+                params_from_iter(std::iter::once(&now).chain(chunk)),
+            )?;
+            removed += tx.execute(
+                &format!(
+                    "UPDATE tracks SET deleted_at = ?, revision = revision + 1
+                     WHERE deleted_at IS NULL AND id IN ({placeholders})"
+                ),
+                params_from_iter(std::iter::once(&now).chain(chunk)),
+            )?;
+        }
+        tx.commit()?;
+        Ok(removed)
+    }
+
     pub fn remove_missing_tracks_for_source(
         &self,
         source_id: i64,
@@ -1027,7 +1060,9 @@ impl Db {
 
     pub fn metadata_enrichment_counts(&self) -> Result<std::collections::BTreeMap<String, usize>> {
         let mut stmt = self.conn.prepare(
-            "SELECT state, COUNT(*) FROM metadata_enrichment_status GROUP BY state ORDER BY state",
+            "SELECT s.state, COUNT(*) FROM metadata_enrichment_status s
+             JOIN tracks t ON t.id = s.track_id WHERE t.deleted_at IS NULL
+             GROUP BY s.state ORDER BY s.state",
         )?;
         let rows = stmt.query_map([], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
@@ -1050,6 +1085,9 @@ impl Db {
                     release_mbid, release_group_mbid, error, checked_at, source_modified_at
              FROM metadata_enrichment_status
              WHERE (?1 = '' OR state = ?1)
+               AND EXISTS (
+                   SELECT 1 FROM tracks WHERE id = track_id AND deleted_at IS NULL
+               )
              ORDER BY checked_at DESC, track_id ASC
              LIMIT ?2",
         )?;
@@ -1233,7 +1271,8 @@ impl Db {
                 "SELECT EXISTS (
                 SELECT 1 FROM tracks t
                 LEFT JOIN track_metadata_overrides o ON o.track_id = t.id
-                WHERE (?1 IS NULL OR COALESCE(o.album, t.album) = ?1)
+                WHERE t.deleted_at IS NULL
+                  AND (?1 IS NULL OR COALESCE(o.album, t.album) = ?1)
                   AND (?2 IS NULL OR COALESCE(o.artist, t.artist) = ?2)
             )",
             )?
@@ -1249,6 +1288,7 @@ impl Db {
                     t.cover_art_source_modified_at, t.favorited, t.play_count, t.last_played, t.rating
              FROM tracks t
              LEFT JOIN track_metadata_overrides o ON o.track_id = t.id
+             WHERE t.deleted_at IS NULL
              ORDER BY COALESCE(o.title, t.title) COLLATE NOCASE ASC",
         )?;
         let track_iter = stmt.query_map([], track_from_row)?;
@@ -1572,7 +1612,7 @@ impl Db {
                     t.cover_art_source_modified_at, t.favorited, t.play_count, t.last_played, t.rating
              FROM tracks t
              LEFT JOIN track_metadata_overrides o ON o.track_id = t.id
-             WHERE t.id = ?1",
+             WHERE t.id = ?1 AND t.deleted_at IS NULL",
         )?;
         let mut rows = stmt.query(params![id])?;
         if let Some(row) = rows.next()? {
@@ -1585,7 +1625,7 @@ impl Db {
     pub fn get_albums(&self) -> Result<Vec<String>> {
         let mut stmt = self
             .conn
-            .prepare("SELECT DISTINCT album FROM tracks ORDER BY album COLLATE NOCASE ASC")?;
+            .prepare("SELECT DISTINCT album FROM tracks WHERE deleted_at IS NULL ORDER BY album COLLATE NOCASE ASC")?;
         let rows = stmt.query_map([], |row| row.get(0))?;
         let mut list = Vec::new();
         for r in rows {
@@ -1597,7 +1637,7 @@ impl Db {
     pub fn get_artists(&self) -> Result<Vec<String>> {
         let mut stmt = self
             .conn
-            .prepare("SELECT DISTINCT artist FROM tracks ORDER BY artist COLLATE NOCASE ASC")?;
+            .prepare("SELECT DISTINCT artist FROM tracks WHERE deleted_at IS NULL ORDER BY artist COLLATE NOCASE ASC")?;
         let rows = stmt.query_map([], |row| row.get(0))?;
         let mut list = Vec::new();
         for r in rows {
@@ -1608,7 +1648,7 @@ impl Db {
 
     pub fn get_artist_albums(&self, artist: &str) -> Result<Vec<String>> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT DISTINCT album FROM tracks WHERE artist = ?1 ORDER BY album COLLATE NOCASE ASC",
+            "SELECT DISTINCT album FROM tracks WHERE artist = ?1 AND deleted_at IS NULL ORDER BY album COLLATE NOCASE ASC",
         )?;
         let rows = stmt.query_map(params![artist], |row| row.get(0))?;
         let mut list = Vec::new();
@@ -1664,7 +1704,7 @@ impl Db {
             "SELECT id, path, title, artist, album, track_number, duration, file_size, modified_at, indexed_at,
                     cover_art_path, cover_art_updated_at, cover_art_source_modified_at,
                     favorited, play_count, last_played, rating
-             FROM tracks WHERE favorited = 1 ORDER BY title COLLATE NOCASE ASC",
+             FROM tracks WHERE favorited = 1 AND deleted_at IS NULL ORDER BY title COLLATE NOCASE ASC",
         )?;
         let track_iter = stmt.query_map([], track_from_row)?;
         let mut list = Vec::new();
@@ -1701,6 +1741,7 @@ impl Db {
                     t.favorited, t.play_count, t.last_played, t.rating
              FROM play_history h
              JOIN tracks t ON h.track_id = t.id
+             WHERE t.deleted_at IS NULL
              ORDER BY h.played_at DESC LIMIT ?1 OFFSET ?2",
         )?;
         let track_iter = stmt.query_map(params![limit, offset.max(0)], track_from_row)?;
@@ -2115,7 +2156,8 @@ impl Db {
 
     pub fn playlist_track_count(&self, playlist_id: i64) -> Result<i64> {
         Ok(self.conn.query_row(
-            "SELECT COUNT(*) FROM playlist_tracks WHERE playlist_id = ?1",
+            "SELECT COUNT(*) FROM playlist_tracks pt JOIN tracks t ON t.id = pt.track_id
+             WHERE pt.playlist_id = ?1 AND t.deleted_at IS NULL",
             params![playlist_id],
             |row| row.get(0),
         )?)
@@ -2230,7 +2272,7 @@ impl Db {
                     t.favorited, t.play_count, t.last_played, t.rating
              FROM playlist_tracks pt
              JOIN tracks t ON pt.track_id = t.id
-             WHERE pt.playlist_id = ?1
+             WHERE pt.playlist_id = ?1 AND t.deleted_at IS NULL
              ORDER BY pt.position ASC, CASE WHEN t.track_number > 0 THEN 0 ELSE 1 END, t.track_number, t.title COLLATE NOCASE ASC"
         )?;
         let track_iter = stmt.query_map(params![playlist_id], track_from_row)?;
@@ -2247,7 +2289,7 @@ impl Db {
                     cover_art_path, cover_art_updated_at, cover_art_source_modified_at,
                     favorited, play_count, last_played, rating
              FROM tracks
-             WHERE album = ?1
+             WHERE album = ?1 AND deleted_at IS NULL
              ORDER BY CASE WHEN track_number > 0 THEN 0 ELSE 1 END, track_number, title COLLATE NOCASE ASC",
         )?;
         let track_iter = stmt.query_map(params![album], track_from_row)?;
@@ -2264,7 +2306,7 @@ impl Db {
                     cover_art_path, cover_art_updated_at, cover_art_source_modified_at,
                     favorited, play_count, last_played, rating
              FROM tracks
-             WHERE artist = ?1
+             WHERE artist = ?1 AND deleted_at IS NULL
              ORDER BY album COLLATE NOCASE ASC, CASE WHEN track_number > 0 THEN 0 ELSE 1 END, track_number, title COLLATE NOCASE ASC",
         )?;
         let track_iter = stmt.query_map(params![artist], track_from_row)?;
@@ -2281,7 +2323,7 @@ impl Db {
                     cover_art_path, cover_art_updated_at, cover_art_source_modified_at,
                     favorited, play_count, last_played, rating
              FROM tracks
-             WHERE artist = ?1 AND album = ?2
+             WHERE artist = ?1 AND album = ?2 AND deleted_at IS NULL
              ORDER BY CASE WHEN track_number > 0 THEN 0 ELSE 1 END, track_number, title COLLATE NOCASE ASC",
         )?;
         let rows = stmt.query_map(params![artist, album], track_from_row)?;
@@ -2362,16 +2404,18 @@ impl Db {
 
     pub fn library_counts(&self) -> Result<LibraryCounts> {
         Ok(LibraryCounts {
-            tracks: self
-                .conn
-                .query_row("SELECT COUNT(*) FROM tracks", [], |row| row.get(0))?,
-            albums: self
-                .conn
-                .query_row("SELECT COUNT(DISTINCT album) FROM tracks", [], |row| {
-                    row.get(0)
-                })?,
+            tracks: self.conn.query_row(
+                "SELECT COUNT(*) FROM tracks WHERE deleted_at IS NULL",
+                [],
+                |row| row.get(0),
+            )?,
+            albums: self.conn.query_row(
+                "SELECT COUNT(DISTINCT album) FROM tracks WHERE deleted_at IS NULL",
+                [],
+                |row| row.get(0),
+            )?,
             artists: self.conn.query_row(
-                "SELECT COUNT(DISTINCT artist) FROM tracks",
+                "SELECT COUNT(DISTINCT artist) FROM tracks WHERE deleted_at IS NULL",
                 [],
                 |row| row.get(0),
             )?,
@@ -2382,7 +2426,7 @@ impl Db {
                 .conn
                 .query_row("SELECT COUNT(*) FROM pins", [], |row| row.get(0))?,
             favorites: self.conn.query_row(
-                "SELECT COUNT(*) FROM tracks WHERE favorited = 1",
+                "SELECT COUNT(*) FROM tracks WHERE favorited = 1 AND deleted_at IS NULL",
                 [],
                 |row| row.get(0),
             )?,
@@ -2859,6 +2903,50 @@ mod tests {
         assert_eq!(tombstones.len(), 1);
         assert_eq!(tombstones[0].stable_id, playlist_stable_id);
         assert!(tombstones[0].revision > manifests[0].revision);
+    }
+
+    #[test]
+    fn hidden_tracks_stay_out_of_the_library_after_reindexing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("copy.flac");
+        std::fs::write(&path, b"audio").unwrap();
+        let db_path = dir.path().join("library.sqlite3");
+        let db = Db::open(db_path.to_str().unwrap()).unwrap();
+        let keep = db
+            .insert_track("/keep.flac", "Song", "Artist", "Album", 120, 5, 1)
+            .unwrap();
+        let insert_copy = || {
+            db.insert_track(path.to_str().unwrap(), "Song", "Artist", "Album", 120, 5, 1)
+                .unwrap()
+        };
+        let copy = insert_copy();
+        let playlist = db.create_playlist("Favorites").unwrap();
+        db.add_track_to_playlist(playlist, keep).unwrap();
+        db.add_track_to_playlist(playlist, copy).unwrap();
+        assert_eq!(db.hide_track_records(&[]).unwrap(), 0);
+        assert_eq!(db.hide_track_records(&[copy, copy, -1]).unwrap(), 1);
+        assert_eq!(db.hide_track_records(&[copy]).unwrap(), 0);
+        assert_eq!(insert_copy(), copy);
+        assert_eq!(
+            db.get_tracks()
+                .unwrap()
+                .iter()
+                .map(|t| t.id)
+                .collect::<Vec<_>>(),
+            [keep]
+        );
+        assert_eq!(
+            db.get_playlist_tracks(playlist)
+                .unwrap()
+                .iter()
+                .map(|t| t.id)
+                .collect::<Vec<_>>(),
+            [keep]
+        );
+        assert_eq!(db.playlist_track_count(playlist).unwrap(), 1);
+        assert!(db.get_track_by_id(copy).unwrap().is_none());
+        assert_eq!(db.library_counts().unwrap().tracks, 1);
+        assert_eq!(std::fs::read(path).unwrap(), b"audio");
     }
 
     #[test]
