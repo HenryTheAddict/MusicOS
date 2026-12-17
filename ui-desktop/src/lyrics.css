@@ -237,13 +237,13 @@
   filter:none;
   transition:filter 180ms ease-out,opacity 180ms ease-out;
 }
-.lyrics-pane[data-variant=full][data-following=true] .lyric-line:not([data-current=true],:hover,:focus-visible){
+.lyrics-pane[data-variant=full][data-following=true] .lyric-line:not([data-current=true],.lyrics-lines[data-lyric-hover] :hover,:focus-visible){
   opacity:clamp(.26,calc(.72 - var(--lyric-distance,0)*.09),.64);
 }
 @media(prefers-reduced-motion:no-preference){
- .lyrics-pane[data-variant=full][data-following=true] .lyric-line:enabled:not([data-current=true],[data-past=true],:hover,:focus-visible){filter:blur(var(--lyric-blur,0px));}
+ .lyrics-pane[data-variant=full][data-following=true] .lyric-line:enabled:not([data-current=true],[data-past=true],.lyrics-lines[data-lyric-hover] :hover,:focus-visible){filter:blur(var(--lyric-blur,0px));}
 }
-.lyrics-pane[data-variant=full][data-following] .lyric-line:is(:hover,:focus-visible){opacity:1;}
+.lyrics-pane[data-variant=full][data-following] .lyric-line:is(.lyrics-lines[data-lyric-hover] :hover,:focus-visible){opacity:1;}
 .lyrics-pane[data-variant=full] .lyric-line:focus-visible{outline:2px solid var(--accent);outline-offset:-2px;}
 @container(max-width:48rem){
  .lyrics-pane[data-variant=full] .lyric-line{font-size:clamp(1.25rem,4.25vw,1.75rem)!important;min-height:36px;}

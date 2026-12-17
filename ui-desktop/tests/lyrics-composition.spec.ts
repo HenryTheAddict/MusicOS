@@ -1,6 +1,44 @@
 import {expect,test} from '@playwright/test';
 import {settleAnimations} from './support/ui';
 
+test('playback auto-scroll keeps an upcoming cue blurred under a stationary pointer',async({page})=>{
+ await page.route('**/src/bridge.ts*',async route=>{
+  const response=await route.fetch(),body=await response.text();
+  const start=body.indexOf('export async function subscribe('),end=body.indexOf('\n}',start)+2;
+  expect(start).toBeGreaterThan(0);
+  await route.fulfill({response,body:body.slice(0,start)+`export async function subscribe(event,callback) {
+   const receive=e=>callback(e.detail);window.addEventListener('qa:'+event,receive);
+   return()=>window.removeEventListener('qa:'+event,receive);
+  }`+body.slice(end)});
+ });
+ await page.goto('/?fixture=1&lyrics=1&lyricsCase=words');
+ await page.getByRole('button',{name:'Open lyrics',exact:true}).click();
+ const lyrics=page.getByRole('region',{name:'Lyrics',exact:true});
+ const scroller=lyrics.getByLabel('Song lyrics',{exact:true});
+ const cues=scroller.locator('.lyric-line');
+ const current=cues.nth(1),next=cues.nth(2),later=cues.nth(3);
+ const offset=()=>scroller.evaluate(el=>el.scrollTop);
+ await page.mouse.move(10,10);
+ await expect(current).toHaveAttribute('aria-current','true');
+ await expect(next).toHaveCSS('filter','blur(0.55px)');
+ await settleAnimations(page);
+ const before=await offset();
+ const box=(await next.boundingBox())!;
+ const x=box.x+box.width/2,y=box.y+box.height/2;
+ await page.mouse.move(x,y);
+ await expect(next).toHaveCSS('filter','none');
+
+ await page.evaluate(()=>window.dispatchEvent(new CustomEvent('qa:playback',{detail:{position:10.25,is_playing:true}})));
+ await expect(next).toHaveAttribute('aria-current','true');
+ await expect.poll(offset).toBeGreaterThan(before);
+ await expect(lyrics).toHaveAttribute('data-following','true');
+ await expect.poll(()=>later.evaluate(el=>el.matches(':hover'))).toBe(true);
+ await expect(later).toHaveCSS('filter','blur(0.55px)');
+
+ await page.mouse.move(x+1,y);
+ await expect(later).toHaveCSS('filter','none');
+});
+
 for(const width of [480,1280])test(`lyrics keep their reading space when follow is paused at ${width}px`,async({page})=>{
  await page.setViewportSize({width,height:width===480?480:800});
  await page.goto('/?fixture=1&lyrics=1&lyricsCase=words');
