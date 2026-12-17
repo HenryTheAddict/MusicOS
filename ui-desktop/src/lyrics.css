@@ -208,7 +208,20 @@
  .lyrics-pane[data-variant=full] .lyric-line[data-past=true] [data-weight-text]::after,
  .lyrics-pane[data-variant=full] .lyric-line[data-current=true] .lyric-line-ink[data-weight-text]::after{font-weight:700;}
  .lyrics-pane[data-variant=full] .lyric-line-ink[data-weight-text]::after{transition:font-weight 180ms cubic-bezier(.2,.65,.25,1);}
- .lyrics-pane[data-variant=full] .lyric-line[data-current=true] .lyric-word[data-weight-text]::after{font-weight:var(--word-weight,300);opacity:var(--word-ink,.82);background-image:var(--lyric-word-fill);background-clip:text;-webkit-background-clip:text;-webkit-text-fill-color:transparent;}
+ .lyrics-pane[data-variant=full] .lyric-line[data-current=true] .lyric-word[data-weight-text]::after{
+  --word-overhang:.125em;
+  /* Convert the fill and feather from the word width to the padded paint width. */
+  --word-fill-center:calc(var(--word-progress,0%) + (1 - 2 * var(--word-paint-position,.5)) * var(--word-overhang));
+  --word-fill-feather:calc(var(--word-paint-feather,0) * var(--lyric-feather-scale,1) * (100% - 2 * var(--word-overhang)));
+  inset-inline:calc(-1 * var(--word-overhang));
+  padding-inline:var(--word-overhang);
+  font-weight:var(--word-weight,300);
+  opacity:var(--word-ink,.82);
+  background-image:linear-gradient(var(--lyric-word-direction,to right),var(--ink) calc(var(--word-fill-center) - var(--word-fill-feather)),color-mix(in srgb,var(--ink) var(--lyric-word-idle,42%),transparent) calc(var(--word-fill-center) + var(--word-fill-feather)));
+  background-clip:text;
+  -webkit-background-clip:text;
+  -webkit-text-fill-color:transparent;
+ }
  @media(prefers-reduced-motion:reduce){
   .lyrics-pane[data-variant=full] .lyric-line-ink[data-weight-text]::after{transition:none;}
   .lyrics-pane[data-variant=full] .lyric-line[data-current=true] .lyric-word[data-weight-text]::after{font-weight:300;opacity:1;background:none;-webkit-text-fill-color:currentColor;}

@@ -93,10 +93,14 @@ export default function LyricsView({track,player,active,onSeek,onPlay,onEdit,var
      if(variant==='full'){
       const sung=progress/100;
       const eased=sung*sung*(3-2*sung);
+      word.node.style.setProperty('--word-paint-position',feather?String(sung):'.5');
       word.node.style.setProperty('--word-weight',String(Math.round(300+eased*400)));
       word.node.style.setProperty('--word-ink',String(.82+eased*.18));
      }
-     if(word.progress<0||previous!==feather)word.node.style.setProperty('--word-feather',feather?'8%':'0%');
+     if(word.progress<0||previous!==feather){
+      word.node.style.setProperty('--word-feather',feather?'8%':'0%');
+      if(variant==='full')word.node.style.setProperty('--word-paint-feather',feather?'.08':'0');
+     }
      word.progress=progress;
     }
     const sung=lyricTime>=word.start,active=sung&&(word.end===undefined||lyricTime<word.end);
