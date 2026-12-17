@@ -232,7 +232,7 @@ where
                 });
             },
         )?;
-        result.indexed += indexed.indexed;
+        result.indexed += indexed.ids.len();
         result.processed += local_processed.get();
         if cancel.load(Ordering::Relaxed) {
             result.cancelled = true;
@@ -260,6 +260,58 @@ where
         current_root: None,
     });
     Ok(result)
+}
+
+pub fn index_library_paths_with_progress(
+    db: &Db,
+    files: &[PathBuf],
+    cancel: &AtomicBool,
+    mut progress: impl FnMut(ScanProgress),
+) -> Result<(ScanResult, Vec<i64>)> {
+    let mut sources = db.library_sources()?;
+    sources.sort_by_key(|source| std::cmp::Reverse(Path::new(&source.path).components().count()));
+    let mut by_source = std::collections::BTreeMap::<i64, Vec<PathBuf>>::new();
+    for path in files {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        let Ok(path) = path.canonicalize() else { continue };
+        if let Some(source) = sources.iter().find(|source| path.starts_with(&source.path)) {
+            if source.enabled && is_audio(&path) {
+                by_source.entry(source.id).or_default().push(path);
+            }
+        }
+    }
+    for paths in by_source.values_mut() {
+        paths.sort_unstable();
+        paths.dedup();
+    }
+
+    let mut result = ScanResult {
+        discovered: by_source.values().map(Vec::len).sum(),
+        ..Default::default()
+    };
+    let mut ids = Vec::new();
+    for (id, paths) in by_source {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        let mut processed = 0;
+        let indexed = index_files(db, &paths, false, Some(id), Some(cancel), |indexed, count| {
+            processed = count;
+            progress(ScanProgress {
+                indexed: result.indexed + indexed,
+                processed: result.processed + count,
+                discovered: result.discovered,
+                current_root: None,
+            });
+        })?;
+        result.indexed += indexed.ids.len();
+        result.processed += processed;
+        ids.extend(indexed.ids);
+    }
+    result.cancelled = cancel.load(Ordering::Relaxed);
+    Ok((result, ids))
 }
 
 pub fn cached_cover_art(track_path: &str) -> Option<CoverArt> {
@@ -596,12 +648,12 @@ where
         )?;
     }
     progress(ScanProgress {
-        indexed: indexed.indexed,
+        indexed: indexed.ids.len(),
         processed: files.len(),
         discovered: files.len(),
         current_root: None,
     });
-    Ok(indexed.indexed)
+    Ok(indexed.ids.len())
 }
 
 fn index_default_locations_with_mode<F>(
@@ -665,7 +717,7 @@ where
                 });
             },
         )?;
-        indexed += outcome.indexed;
+        indexed += outcome.ids.len();
         let existing_paths = files
             .iter()
             .map(|path| path.display().to_string())
@@ -777,7 +829,7 @@ pub fn index_location(db: &Db, root: &Path) -> Result<usize> {
         "storage unavailable during USB indexing: {}",
         root.display()
     );
-    Ok(indexed.indexed)
+    Ok(indexed.ids.len())
 }
 
 struct StorageScan {
@@ -856,7 +908,7 @@ fn audio_files_under(root: &Path) -> (Vec<PathBuf>, StorageScan) {
 }
 
 struct IndexResult {
-    indexed: usize,
+    ids: Vec<i64>,
     storage_available: bool,
 }
 
@@ -889,7 +941,7 @@ where
 {
     use rayon::prelude::*;
 
-    let mut indexed = 0;
+    let mut ids = Vec::new();
     let mut storage_available = true;
     let reindex_all = reindex_all || std::env::var("MUSICOS_REINDEX_ALL").as_deref() == Ok("1");
     let imported_hashes = managed_import_hashes(files);
@@ -922,7 +974,7 @@ where
                 storage_available &= !storage_read_failed(&error);
                 log::warn!("failed to stat file {}: {error}", path.display());
                 processed += 1;
-                report(indexed, processed);
+                report(ids.len(), processed);
                 continue;
             }
         };
@@ -937,7 +989,7 @@ where
                     }
                 }
                 processed += 1;
-                report(indexed, processed);
+                report(ids.len(), processed);
                 continue;
             }
         }
@@ -960,7 +1012,7 @@ where
         for (entry, result) in chunk.iter().zip(prepared) {
             match result {
                 Ok(prepared) => match commit_index(db, &prepared, source_id) {
-                    Ok(()) => indexed += 1,
+                    Ok(id) => ids.push(id),
                     Err(err) => log::warn!("failed to index file {}: {err}", entry.0.display()),
                 },
                 Err(err) => {
@@ -969,7 +1021,7 @@ where
                 }
             }
             processed += 1;
-            report(indexed, processed);
+            report(ids.len(), processed);
             if cancel.is_some_and(|cancel| cancel.load(Ordering::Relaxed)) {
                 break 'outer;
             }
@@ -978,7 +1030,7 @@ where
     log::info!("[INDEXING] 100%");
 
     Ok(IndexResult {
-        indexed,
+        ids,
         storage_available,
     })
 }
@@ -1038,7 +1090,7 @@ fn prepare_index(path: &Path, stats: FileStats, known_hash: Option<&str>) -> Res
     })
 }
 
-fn commit_index(db: &Db, prepared: &PreparedTrack, source_id: Option<i64>) -> Result<()> {
+fn commit_index(db: &Db, prepared: &PreparedTrack, source_id: Option<i64>) -> Result<i64> {
     let id = db.insert_track_with_number(
         &prepared.path_str,
         &prepared.title,
@@ -1062,7 +1114,7 @@ fn commit_index(db: &Db, prepared: &PreparedTrack, source_id: Option<i64>) -> Re
         },
     )?;
     db.set_track_content_hash(id, &prepared.content_hash)?;
-    Ok(())
+    Ok(id)
 }
 
 fn managed_import_hashes(files: &[PathBuf]) -> HashMap<PathBuf, String> {
