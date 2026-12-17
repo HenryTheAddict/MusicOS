@@ -65,6 +65,18 @@ function baseProps(overrides:Partial<React.ComponentProps<typeof ExpandedPlayer>
 }
 
 describe('ExpandedPlayer visualizer title and Now Playing toast',()=>{
+ it('announces the first acknowledged track while Lyrics is open and removes the title when disabled',()=>{
+  vi.useFakeTimers();
+  const props=baseProps({visualizerMode:true,view:'lyrics',player:playback(null)});
+  const {container,rerender}=render(<ExpandedPlayer {...props}/>);
+  const current={...props,player:playback(trackOne,10)};
+  rerender(<ExpandedPlayer {...current}/>);
+  expect(container.querySelector('.expanded-player-dock .expanded-player-copy')).toHaveTextContent('Now playingKnock Yourself Out XD');
+  expect(container.querySelector('.sr-only[role=status]')).toHaveTextContent('Now playing: Knock Yourself Out XD');
+  rerender(<ExpandedPlayer {...current} visualizerSongName={false}/>);
+  expect(container.querySelector('.expanded-player-copy')).toBeNull();
+  expect(container.querySelector('.sr-only[role=status]')).toBeNull();
+ });
  it('fades out the visualizer title after song start, ignores playback ticks, and re-shows on song change',()=>{
   vi.useFakeTimers();
   const {container,rerender,unmount}=render(<ExpandedPlayer {...baseProps({visualizerMode:true})}/>);

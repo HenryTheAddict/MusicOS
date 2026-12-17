@@ -12,6 +12,8 @@ test('visualizer settings use one compact, accessible disclosure',async({page})=
  await page.keyboard.press('Enter');
  await expect(disclosure.getByRole('button',{name:'Visualizer effect'})).toBeVisible();
  await expect(disclosure.getByRole('switch',{name:'Album colors'})).toBeVisible();
+ await expect(disclosure.getByRole('switch',{name:'Song name'})).toBeVisible();
+ await expect(disclosure.getByRole('switch',{name:'HDR highlights'})).toBeVisible();
  expect((await disclosure.boundingBox())!.height).toBeLessThan(300);
  await header.blur();
  await disclosure.screenshot({path:'out/rebuild-qa/visualizer-settings-compact.png',animations:'disabled'});

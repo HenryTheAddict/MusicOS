@@ -25,7 +25,7 @@ function DjModeIcon(){
 const djLabel=[...'DJ mode'].map((letter,index)=>
  <span key={index} className="dj-letter" data-letter={letter} style={{'--letter':index} as CSSProperties}><b>{letter}</b></span>);
 
-export default function AudioPanel({player,scale,presentation,closing=false,onClose,onAction,onSettings,theme,view='queue'}:{view?:'queue'|'lyrics';theme?:CSSProperties;player:Playback;scale:number;closing?:boolean;presentation:'sidebar'|'floating'|'embedded';onClose:()=>void;onAction:(action:PlaybackAction)=>void|Promise<void>;onSettings:()=>void}){
+export default function AudioPanel({player,scale,presentation,closing=false,onClose,onAction,onSettings,theme,view='queue',visualizerSongName}:{visualizerSongName?:boolean;view?:'queue'|'lyrics';theme?:CSSProperties;player:Playback;scale:number;closing?:boolean;presentation:'sidebar'|'floating'|'embedded';onClose:()=>void;onAction:(action:PlaybackAction)=>void|Promise<void>;onSettings:()=>void}){
  const active=useViewActive();
  const [changingDj,setChangingDj]=useState(false);
  const mixing=active&&!closing&&view==='queue'&&player.is_playing&&player.dj_transition?.active===true;
@@ -91,7 +91,7 @@ export default function AudioPanel({player,scale,presentation,closing=false,onCl
    if(opener.current?.isConnected&&(document.activeElement===document.body||node?.contains(document.activeElement)))opener.current.focus({preventScroll:true});
   };
  },[embedded]);
- return <aside style={theme} data-embedded={presentation==='embedded'||undefined} data-closing={closing} aria-hidden={closing} inert={closing} data-song-drop={songDrop} ref={panel} className={`audio-panel queue-panel ${docked?'audio-docked':'audio-floating'}`} aria-label={view==='lyrics'?'Lyrics':'Up next'}><ListeningPanelHeader title={view==='lyrics'?'Lyrics':'Up next'} closeLabel={view==='lyrics'?'Close lyrics':'Close Up next'} onClose={onClose} track={player.track}/>
+ return <aside style={theme} data-embedded={presentation==='embedded'||undefined} data-closing={closing} aria-hidden={closing} inert={closing} data-song-drop={songDrop} ref={panel} className={`audio-panel queue-panel ${docked?'audio-docked':'audio-floating'}`} aria-label={view==='lyrics'?'Lyrics':'Up next'}><ListeningPanelHeader title={view==='lyrics'?'Lyrics':'Up next'} closeLabel={view==='lyrics'?'Close lyrics':'Close Up next'} onClose={onClose} track={player.track} showTrack={visualizerSongName!==false} detail={visualizerSongName&&player.track?`Now playing · ${player.track.artist} · ${player.track.album}`:undefined}/>
 
  <KeepView className="retained-queue" active={view==='queue'}><div className="queue-dj" data-mixing={mixing||undefined}><DjModeIcon/><ThemedSwitch label="DJ mode" labelVisual={djLabel} checked={!!player.dj_mode} disabled={changingDj} onChange={enabled=>void changeDj(enabled)}/>{mixing&&<span className="sr-only" role="status">Mixing</span>}</div>
  <div className="audio-up-next"><small>{upcoming.length} {upcoming.length===1?'song':'songs'} · {collectionDuration(upcoming.reduce((sum,t)=>sum+t.duration,0))}</small>{upcoming.length>0&&<button onClick={()=>onAction({type:'clear_upcoming'})}>Clear upcoming</button>}</div>

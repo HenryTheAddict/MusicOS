@@ -1,4 +1,4 @@
-import {useLayoutEffect,useRef,type CSSProperties} from 'react';
+import {useLayoutEffect,useRef,type CSSProperties,type ReactNode} from 'react';
 import {AssetIcon} from './AssetIcon';
 import {beatPosition,ripplePulse} from './BeatPulseGrid';
 import {iconBackdropMotion} from './iconBackdropMotion';
@@ -22,9 +22,10 @@ type MovingIconsProps={
  playing:boolean;
  active:boolean;
  reduced:boolean;
+ highlight?:ReactNode;
 };
 
-export default function MovingIcons({beatSync=true,bpm,offset,trackId,playing,active,reduced}:MovingIconsProps){
+export default function MovingIcons({beatSync=true,bpm,offset,trackId,playing,active,reduced,highlight}:MovingIconsProps){
  const host=useRef<HTMLDivElement>(null);
  const nextCell=useRef(0);
  useLayoutEffect(()=>{
@@ -129,6 +130,7 @@ export default function MovingIcons({beatSync=true,bpm,offset,trackId,playing,ac
  },[active,beatSync,bpm,offset,playing,reduced,trackId]);
 
  return <div className="moving-icons-scene" ref={host} aria-hidden="true">
+  {highlight}
   <div className="icon-scene-drift"/><div className="icon-scene-pulse"/>
   <div className="moving-icons-grid">
    {icons.map((row,y)=>row.map((name,x)=>{

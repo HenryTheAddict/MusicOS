@@ -4,6 +4,7 @@ import {useLayoutEffect,useSyncExternalStore,useState,useRef,type RefObject} fro
 import {call,native} from './bridge';
 import {ByteCache,reserveTexture,registerTexture,textureBytes} from './depthCache';
 import {springScale} from './motion';
+import {clockPosition,currentPlaybackClock,subscribePlaybackClock} from './playbackFeed';
 import type {DepthVariant} from './types';
 type Images={photo:HTMLCanvasElement;depth:HTMLCanvasElement};
 const prepared=new ByteCache<Images>(240*1024*1024,v=>(v.photo.width*v.photo.height+v.depth.width*v.depth.height)*4);
@@ -23,8 +24,13 @@ function program(gl:WebGL2RenderingContext){
  const vertex=compile(gl.VERTEX_SHADER,VERTEX),fragment=compile(gl.FRAGMENT_SHADER,FRAGMENT),program=gl.createProgram()!;gl.attachShader(program,vertex);gl.attachShader(program,fragment);gl.linkProgram(program);gl.deleteShader(vertex);gl.deleteShader(fragment);if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw new Error('Depth program failed');return program;
 }
 const subscribeMotion=(change:()=>void)=>{const query=matchMedia('(prefers-reduced-motion: reduce)');query.addEventListener('change',change);return()=>query.removeEventListener('change',change);};
-export function useDepthArtwork(root:RefObject<HTMLElement|null>,scroll:RefObject<HTMLElement|null>,enabled:boolean){
+type DepthPulse={trackId:number;entryId?:number;bpm?:number;offset?:number};
+export function useDepthArtwork(root:RefObject<HTMLElement|null>,scroll:RefObject<HTMLElement|null>,enabled:boolean,pulse?:DepthPulse){
  const active=useViewActive();
+ const pulseEnabled=!!pulse;
+ const pulseState=useRef(pulse);pulseState.current=pulse;
+ const wakePulse=useRef<(()=>void)|null>(null);
+ useLayoutEffect(()=>{wakePulse.current?.();},[pulse?.trackId,pulse?.entryId,pulse?.bpm,pulse?.offset]);
  const visibility=useRef<((visible:boolean)=>void)|null>(null);
  const [viewportEpoch,setViewportEpoch]=useState(0);const recoveries=useRef(0);
  const reducedMotion=useSyncExternalStore(subscribeMotion,()=>matchMedia('(prefers-reduced-motion: reduce)').matches);
@@ -103,9 +109,21 @@ export function useDepthArtwork(root:RefObject<HTMLElement|null>,scroll:RefObjec
  function draw(now:number){frame=0;if(disposed||lost||suspended||reduced.matches)return;const started=performance.now();if(dirty&&deferLayout()){last=0;return;}const layoutChanged=dirty;if(dirty)measure();for(const [art,entry] of entries){const top=entry.top-(hero?0:viewport!.scrollTop-baseScroll),onScreen=top+entry.height>0&&top<viewHeight&&entry.left+entry.width>0&&entry.left<viewWidth;if(onScreen)visible.add(art);else visible.delete(art);if(entry.cpuPinned!==onScreen){prepared.pin(entry.cacheKey,onScreen);entry.cpuPinned=onScreen;}if(onScreen)entry.resident.used=performance.now();}
  gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);gl.useProgram(shader);gl.uniform2f(uniforms.viewport,viewWidth,viewHeight);
   const interval=last?now-last:0;if(interval>0&&interval<100){intervals.push(interval);if(intervals.length>240)intervals.shift();}const dt=last?Math.min(200,now-last):8.33;last=now;let moving=false;const delta=hero?0:viewport!.scrollTop-baseScroll;velocity*=Math.exp(-dt/85);
+  const source=pulseState.current,playback=currentPlaybackClock();
+  const pulsing=!!source&&!document.hidden&&playback.playing&&playback.trackId===source.trackId&&playback.entryId===source.entryId&&!area.querySelector('video');
+  let drive=0,timedPulse=false;
+  if(pulsing){
+   const {bpm,offset}=source;
+   if(bpm!==undefined&&Number.isFinite(bpm)&&bpm>=20&&bpm<=400&&offset!==undefined&&Number.isFinite(offset)){
+    timedPulse=true;
+    const beat=(clockPosition(playback,now)-offset)*bpm/60;
+    drive=5*Math.pow(Math.max(0,1-((beat%1+1)%1)/.55),2);
+   }else drive=3*Math.min(1,Math.max(0,playback.levels[0]??0));
+  }
+  if(pulseEnabled)wrapper.toggleAttribute('data-pulsing',pulsing&&visible.size>0);
   for(const entry of entries.values()){
-   if(!visible.has(entry.art))continue;if(Math.abs(entry.targetX)+Math.abs(entry.targetY)<.04&&Math.abs(entry.pointerX)+Math.abs(entry.pointerY)<.04&&Math.abs(velocity)<.025&&Math.abs(entry.motion)<.02){delete entry.art.dataset.depthReady;continue;}entry.used=clock++;const top=entry.top-delta;
-   const target=Math.abs(velocity)<.025?0:Math.max(-1.5,Math.min(1.5,velocity*.35));
+   if(!visible.has(entry.art))continue;if(!pulsing&&Math.abs(entry.targetX)+Math.abs(entry.targetY)<.04&&Math.abs(entry.pointerX)+Math.abs(entry.pointerY)<.04&&Math.abs(velocity)<.025&&Math.abs(entry.motion)<.02){entry.motion=0;delete entry.art.dataset.depthReady;continue;}entry.used=clock++;const top=entry.top-delta;
+   const target=drive+(Math.abs(velocity)<.025?0:Math.max(-1.5,Math.min(1.5,velocity*.35)));
    const next=entry.motion+(target-entry.motion)*(1-Math.exp(-dt/32));entry.motion=Math.abs(target-next)<.02?target:next;moving ||=Math.abs(target-entry.motion)>.02;
    const strength=1;entry.strength+=(strength-entry.strength)*(1-Math.exp(-dt/32));if(Math.abs(strength-entry.strength)<.01)entry.strength=strength;moving ||= Math.abs(strength-entry.strength)>.01;
    entry.pointerX+=(entry.targetX-entry.pointerX)*(1-Math.exp(-dt/45));entry.pointerY+=(entry.targetY-entry.pointerY)*(1-Math.exp(-dt/45));moving ||= Math.abs(entry.targetX-entry.pointerX)+Math.abs(entry.targetY-entry.pointerY)>.02;
@@ -121,7 +139,7 @@ export function useDepthArtwork(root:RefObject<HTMLElement|null>,scroll:RefObjec
   if(gl.isContextLost()||(layoutChanged&&gl.getError()!==gl.NO_ERROR)){fallback();return;}
   for(const entry of entries.values())if(visible.has(entry.art)&&entry.width>0&&entry.height>0&&(entry.hover||Math.abs(entry.pointerX)+Math.abs(entry.pointerY)>=.04||Math.abs(entry.motion)>=.02))entry.art.dataset.depthReady='true';
   wrapper.style.visibility='';
-  if(moving)schedule();else last=0;scheduleLoad();
+  if(moving||(timedPulse&&visible.size>0))schedule();else last=0;scheduleLoad();
  }
  const observe=new IntersectionObserver(records=>{for(const record of records){const art=record.target as HTMLElement;if(record.isIntersecting)near.add(art);else near.delete(art);}scheduleLoad();},{root:viewport,rootMargin:'400px 0px'});
  const scan=()=>{const current=new Set(node.querySelectorAll<HTMLElement>('.card-artwork,.artist-portrait-button,.album-artwork,.viewer-artwork,.expanded-depth-art'));for(const art of observed)if(!current.has(art)){observe.unobserve(art);ro.unobserve(art);observed.delete(art);visible.delete(art);near.delete(art);remove(art);}for(const art of current)if(!observed.has(art)){observed.add(art);observe.observe(art);ro.observe(art);}for(const [art,entry] of entries)if(entry.image.dataset.artworkPath!==entry.path||(entry.image.dataset.artworkVersion??'0')!==entry.version||(entry.image.currentSrc||entry.image.src)!==entry.photoSource)remove(art);for(const art of current)if(art.dataset.depthUnavailable!==`${art.querySelector<HTMLImageElement>('img')?.dataset.artworkPath}:${art.querySelector<HTMLImageElement>('img')?.dataset.artworkVersion??'0'}`)delete art.dataset.depthUnavailable;dirty=true;schedule();scheduleLoad();};
@@ -159,7 +177,11 @@ export function useDepthArtwork(root:RefObject<HTMLElement|null>,scroll:RefObjec
    for(const entry of entries.values()){entry.hover=false;entry.targetX=entry.targetY=entry.pointerX=entry.pointerY=entry.motion=0;if(entry.cpuPinned){prepared.pin(entry.cacheKey,false);entry.cpuPinned=false;}delete entry.art.dataset.depthReady;}visible.clear();
   }else{previousScroll=viewport.scrollTop;previousScrollTime=performance.now();dirty=true;scan();if(!ready)checkReady();}
  };
- return()=>{visibility.current=null;disposed=true;clearTimeout(flingTimer);clearTimeout(resizeTimer);canvas.removeEventListener('webglcontextlost',contextLost);window.removeEventListener('musicos-artwork-invalidated',invalidated);clearTimeout(readinessTimer);node.removeEventListener('load',imageLoaded,true);cancelAnimationFrame(frame);cancelAnimationFrame(loadFrame);node.removeEventListener('pointermove',pointer);node.removeEventListener('musicos-grid-layout',resize);window.visualViewport?.removeEventListener('resize',rebuild);observe.disconnect();mutations.disconnect();ro.disconnect();viewport.removeEventListener('scroll',scrolled);window.removeEventListener('resize',rebuild);window.removeEventListener('musicos-depth-ready',readiness);reduced.removeEventListener('change',motionChanged);for(const event of ['pointerover','pointerout','focusin','focusout'])node.removeEventListener(event,hover);for(const art of observed){remove(art);delete art.dataset.depthUnavailable;}gl.deleteBuffer(buffer);gl.deleteProgram(shader);gl.getExtension('WEBGL_lose_context')?.loseContext();if(!hero)clip.remove();else wrapper.remove();};
- },[root,scroll,enabled,reducedMotion,viewportEpoch]);
+ wakePulse.current=schedule;
+ const offClock=pulseEnabled?subscribePlaybackClock(schedule):undefined;
+ if(pulseEnabled)document.addEventListener('visibilitychange',schedule);
+ const disposePulse=()=>{wakePulse.current=null;offClock?.();if(pulseEnabled)document.removeEventListener('visibilitychange',schedule);};
+ return()=>{disposePulse();visibility.current=null;disposed=true;clearTimeout(flingTimer);clearTimeout(resizeTimer);canvas.removeEventListener('webglcontextlost',contextLost);window.removeEventListener('musicos-artwork-invalidated',invalidated);clearTimeout(readinessTimer);node.removeEventListener('load',imageLoaded,true);cancelAnimationFrame(frame);cancelAnimationFrame(loadFrame);node.removeEventListener('pointermove',pointer);node.removeEventListener('musicos-grid-layout',resize);window.visualViewport?.removeEventListener('resize',rebuild);observe.disconnect();mutations.disconnect();ro.disconnect();viewport.removeEventListener('scroll',scrolled);window.removeEventListener('resize',rebuild);window.removeEventListener('musicos-depth-ready',readiness);reduced.removeEventListener('change',motionChanged);for(const event of ['pointerover','pointerout','focusin','focusout'])node.removeEventListener(event,hover);for(const art of observed){remove(art);delete art.dataset.depthUnavailable;}gl.deleteBuffer(buffer);gl.deleteProgram(shader);gl.getExtension('WEBGL_lose_context')?.loseContext();if(!hero)clip.remove();else wrapper.remove();};
+ },[root,scroll,enabled,reducedMotion,viewportEpoch,pulseEnabled]);
  useLayoutEffect(()=>{if(visibility.current)visibility.current(active);else if(active&&enabled)setViewportEpoch(epoch=>epoch+1);},[active,enabled]);
 }

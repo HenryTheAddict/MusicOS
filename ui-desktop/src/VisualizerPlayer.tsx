@@ -6,10 +6,12 @@ import ExpandedPlayer from './ExpandedPlayer';
 import { appearance, themePalette } from './appearance';
 import { call, native, errorText } from './bridge';
 import { beatOffsets } from './heartVisibility';
-import { defaultVisualizer, isWebVisualizer, movingIconsPreset, type AlbumPalette, type VisualizerSettings, type VisualizerStatus } from './visualizer';
+import { defaultVisualizer, isWebVisualizer, type AlbumPalette, type VisualizerSettings, type VisualizerStatus } from './visualizer';
 import { useVisualizerAlbumPalette } from './visualizerAlbumPalette';
 import VisualizerPicker from './VisualizerPicker';
 import VisualizerSettingsPanel from './VisualizerSettings';
+import { useVisualizerColor } from './visualizerColor';
+import { VisualizerHDR } from './visualizerHDR';
 import type { Preferences } from './types';
 import './visualizer.css';
 
@@ -80,8 +82,10 @@ export default function VisualizerPlayer({ preferences, onPreferences, ...props 
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
   const prefs = preferences.visualizer ?? defaultVisualizer;
-  const beatPulse = prefs.preset === 'beat-pulse';
+  const Scene = prefs.preset === 'beat-pulse' ? BeatPulseGrid : MovingIcons;
   const webPreset = isWebVisualizer(prefs.preset);
+  const { wideGamut, hdr } = useVisualizerColor(webPreset);
+  const hdrMode = prefs.hdr ? hdr || undefined : undefined;
   const latest = useRef({ preferences, onPreferences });
   latest.current = { preferences, onPreferences };
 
@@ -232,6 +236,7 @@ export default function VisualizerPlayer({ preferences, onPreferences, ...props 
       }}
       visualizerMode
       visualizerCover={prefs.show_cover !== false}
+      visualizerSongName={prefs.show_song_name !== false}
       coverPulse={prefs.beat_sync}
       fullscreenManaged
       visualizerControls={(
@@ -249,19 +254,19 @@ export default function VisualizerPlayer({ preferences, onPreferences, ...props 
       )}
       visualizerStatus={(
         <>
-          {beatPulse && (
-            <BeatPulseGrid
-              beatSync={prefs.beat_sync}
-              bpm={bpm}
-              offset={offset}
-              trackId={trackId}
-              playing={player.is_playing}
-              active={props.open}
-              reduced={reduced}
-            />
-          )}
-          {prefs.preset === movingIconsPreset && (
-            <MovingIcons beatSync={prefs.beat_sync} bpm={bpm} offset={offset} trackId={trackId} playing={player.is_playing} active={props.open} reduced={reduced} />
+          {webPreset && (
+            <div className="visualizer-scene" data-visualizer-gamut={wideGamut ? 'p3' : 'srgb'} data-visualizer-hdr={hdrMode}>
+              <Scene
+                beatSync={prefs.beat_sync}
+                bpm={bpm}
+                offset={offset}
+                trackId={trackId}
+                playing={player.is_playing}
+                active={props.open}
+                reduced={reduced}
+                highlight={hdrMode === 'gpu' ? <VisualizerHDR /> : undefined}
+              />
+            </div>
           )}
           {!webPreset && reduced && <VisualizerStill preset={preset} palette={albumPalette} />}
           {error ? (

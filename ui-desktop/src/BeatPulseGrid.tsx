@@ -1,4 +1,4 @@
-import {useEffect,useLayoutEffect,useRef,useState} from 'react';
+import {useEffect,useLayoutEffect,useRef,useState,type ReactNode} from 'react';
 import {AssetIcon} from './AssetIcon';
 import {iconBackdropMotion} from './iconBackdropMotion';
 import {clockPosition,currentPlaybackClock,subscribePlaybackClock} from './playbackFeed';
@@ -36,10 +36,11 @@ type BeatPulseGridProps = {
   playing: boolean;
   active: boolean;
   reduced: boolean;
+  highlight?: ReactNode;
 };
 
 export default function BeatPulseGrid({
-  beatSync = true, bpm, offset, trackId, playing, active, reduced,
+  beatSync = true, bpm, offset, trackId, playing, active, reduced, highlight,
 }: BeatPulseGridProps) {
  const host = useRef<HTMLDivElement>(null);
  const backdropHost = useRef<HTMLDivElement>(null);
@@ -199,6 +200,7 @@ export default function BeatPulseGrid({
  }, [size, beatSync, bpm, offset, trackId, playing, active, reduced]);
  const gridStyle={gridTemplateColumns:`repeat(${size.columns},1fr)`,gridTemplateRows:`repeat(${size.rows},1fr)`};
  return <div className="beat-pulse-scene" ref={backdropHost} aria-hidden="true">
+  {highlight}
   <div className="icon-scene-drift"/><div className="icon-scene-pulse"/>
   <div ref={host} className="beat-pulse-grid" style={gridStyle}>
    {Array.from({length:size.columns*size.rows},(_,index)=>(
