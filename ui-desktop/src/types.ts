@@ -283,6 +283,8 @@ export interface CollectionRequest {action:'length'|'cover'|'create'|'rename'|'d
 export interface SparkRefinement {
  seed_ids:number[];moods:string[];variety:number;discovery:number;
  kept:{track_id:number;position:number}[];excluded_ids:number[];more_like:number[];
+ flow?:'steady'|'build'|'wind_down'|'wave'|null;
+ bpm_min?:number|null;bpm_max?:number|null;favorites_only?:boolean;
 }
 export interface SparkGeneration {seed:number|null;mood:string|null;less_like:number[];variant:number;target_count:number;refinement?:SparkRefinement}
 export interface SparkPreview {track_ids:number[];analyzed:number;available:number;generation_version:string;configuration:SparkGeneration}

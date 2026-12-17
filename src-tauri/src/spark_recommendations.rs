@@ -201,6 +201,8 @@ mod tests {
             album: String::new(),
             favorite: false,
             embedding,
+            bpm: None,
+            energy: None,
         }
     }
     #[test]

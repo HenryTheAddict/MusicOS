@@ -7,7 +7,7 @@ fn main()->anyhow::Result<()> {
  let args=std::env::args().collect::<Vec<_>>();anyhow::ensure!(args.len()==6,"model-dir runtime-dylib tracks-json cache-db report-json");
  let mut model=Model::load(Path::new(&args[1]),Path::new(&args[2]),true)?;
  let inputs:Vec<Input>=serde_json::from_slice(&std::fs::read(&args[3])?)?;let mut candidates=Vec::new();let mut timings=Vec::new();
- for t in &inputs {let started=Instant::now();let embedding=embeddings::analyze(Path::new(&args[4]),t.id,Path::new(&t.path),t.duration,&mut model,||true)?;timings.push(serde_json::json!({"id":t.id,"seconds":started.elapsed().as_secs_f64(),"duration":t.duration}));candidates.push(Candidate{id:t.id,artist:t.artist.clone(),album:t.album.clone(),favorite:t.favorite,embedding});}
+ for t in &inputs {let started=Instant::now();let embedding=embeddings::analyze(Path::new(&args[4]),t.id,Path::new(&t.path),t.duration,&mut model,||true)?;timings.push(serde_json::json!({"id":t.id,"seconds":started.elapsed().as_secs_f64(),"duration":t.duration}));candidates.push(Candidate{id:t.id,artist:t.artist.clone(),album:t.album.clone(),favorite:t.favorite,embedding,bpm:None,energy:None});}
  let mut comparisons=Vec::new();
  for seed in candidates.iter().take(6) {
   let audio=generate(&candidates,candidates.len(),Generation{seed:Some(seed.id),..Default::default()},&model.moods)?;

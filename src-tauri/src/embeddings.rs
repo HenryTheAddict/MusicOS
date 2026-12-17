@@ -26,7 +26,7 @@ pub fn candidates(db:&Path,tracks:&[musicos_desktop::models::Track],model:&str)-
  let Ok(c)=connection(db)else{return vec![]};let Ok(mut query)=c.prepare("SELECT track_id,identity,vector FROM desktop_audio_embeddings_v1 WHERE model=? AND preprocessing=?")else{return vec![]};
  let Ok(rows)=query.query_map(rusqlite::params![model,cache_preprocessing()],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?)))else{return vec![]};
  let cache=rows.filter_map(Result::ok).map(|(id,key,vector)|(id,(key,vector))).collect::<std::collections::HashMap<_,_>>();
- tracks.iter().filter(|t|t.available).filter_map(|t|{let (key,json)=cache.get(&t.id)?;if identity(Path::new(&t.path)).ok().as_ref()!=Some(key){return None;}let embedding:Vec<f32>=serde_json::from_str(json).ok()?;if embedding.len()!=512||!embedding.iter().all(|v|v.is_finite()){return None;}Some(Candidate{id:t.id,artist:t.artist.clone(),album:t.album.clone(),favorite:t.favorited,embedding})}).collect()
+ tracks.iter().filter(|t|t.available).filter_map(|t|{let (key,json)=cache.get(&t.id)?;if identity(Path::new(&t.path)).ok().as_ref()!=Some(key){return None;}let embedding:Vec<f32>=serde_json::from_str(json).ok()?;if embedding.len()!=512||!embedding.iter().all(|v|v.is_finite()){return None;}Some(Candidate{id:t.id,artist:t.artist.clone(),album:t.album.clone(),favorite:t.favorited,embedding,bpm:None,energy:None})}).collect()
 }
 
 #[cfg(test)]mod tests{use super::*;

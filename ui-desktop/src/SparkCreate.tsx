@@ -16,12 +16,33 @@ import {CoverChoice} from './CollectionDesign';
 import type {Library,SavedCollection,SparkGeneration,SparkState,Preferences,Track,SparkRefinement,SparkPreview} from './types';
 const moods=['Chilled','Energetic','Melancholic','Bright','Focused','Dreamy'];
 const defaultTargetCount=25,defaultVariety=50,defaultDiscovery=50;
+const flowOptions=[['Auto',null],['Steady','steady'],['Build up','build'],['Wind down','wind_down'],['Wave','wave']] as const;
+const tempoOptions=[['Any',null,null],['Slow',null,94],['Mid',95,125],['Fast',125,null]] as const;
+type MixSettings=Pick<SparkRefinement,'flow'|'bpm_min'|'bpm_max'|'favorites_only'>;
+const presets:{name:string;moods:string[];variety:number;discovery:number;mix:MixSettings}[]=[
+ {name:'Late Night',moods:['Dreamy','Chilled'],variety:35,discovery:35,mix:{flow:'wind_down',bpm_max:94}},
+ {name:'Deep Focus',moods:['Focused'],variety:25,discovery:40,mix:{flow:'steady',bpm_min:95,bpm_max:125}},
+ {name:'High Energy',moods:['Energetic','Bright'],variety:60,discovery:45,mix:{flow:'build',bpm_min:125}},
+ {name:'Hidden Gems',moods:['Melancholic','Dreamy'],variety:80,discovery:90,mix:{flow:'wave'}},
+];
+function mixSettings({flow,bpm_min,bpm_max,favorites_only}:MixSettings):MixSettings {
+ return {...(flow?{flow}:{}),...(bpm_min!=null?{bpm_min}:{}),...(bpm_max!=null?{bpm_max}:{}),...(favorites_only?{favorites_only}:{})};
+}
+function validTempo(bpm:number|undefined){return bpm!==undefined&&Number.isFinite(bpm)&&bpm>=20&&bpm<=400?bpm:undefined;}
+function tempoRange({bpm_min:min,bpm_max:max}:MixSettings){
+ return min!=null?max!=null?`${min}–${max} BPM`:`${min}+ BPM`:max!=null?`Up to ${max} BPM`:null;
+}
+function TempoContour({tempos,count}:{tempos:{bpm:number;index:number}[];count:number}){
+ const values=tempos.map(({bpm})=>bpm),min=Math.min(...values),range=Math.max(...values)-min;
+ const points=tempos.map(({bpm,index})=>`${2+index/(count-1)*76},${range===0?10:18-(bpm-min)/range*16}`).join(' ');
+ return <svg className="spark-tempo-contour" viewBox="0 0 80 20" role="img" aria-label="Tempo contour"><polyline points={points} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/></svg>;
+}
 function SparkGlitter(){return <span className="spark-glitter" aria-hidden="true">{Array.from({length:48},(_,i)=>{const angle=i*Math.PI*(3-Math.sqrt(5));return <span key={i} style={{'--star-x':`${Math.cos(angle)*75}cqw`,'--star-y':`${Math.sin(angle)*75}cqh`,'--star-angle':`${angle}rad`,'--star-beats':16+(i%4)*2,'--star-offset':-i*1.5} as import('react').CSSProperties}><Icon name="Sparklist"/></span>;})}</span>;}
-export type SparkDraft=Pick<SparkGeneration,'seed'|'mood'|'target_count'>&{refinement:Pick<SparkRefinement,'seed_ids'|'moods'|'variety'|'discovery'>};
+export type SparkDraft=Pick<SparkGeneration,'seed'|'mood'|'target_count'>&{refinement:Pick<SparkRefinement,'seed_ids'|'moods'|'variety'|'discovery'>&MixSettings};
 function matchesHomeSuggestion(draft:SparkDraft,seed:number){
  const {seed_ids,moods,variety,discovery}=draft.refinement;
  return draft.seed===seed&&seed_ids.length===1&&seed_ids[0]===seed&&draft.mood===null&&moods.length===0&&
-  draft.target_count===defaultTargetCount&&variety===defaultVariety&&discovery===defaultDiscovery;
+  draft.target_count===defaultTargetCount&&variety===defaultVariety&&discovery===defaultDiscovery&&Object.keys(mixSettings(draft.refinement)).length===0;
 }
 export default function SparkCreate({library,items,onChange,onOpen,onClose,onPlay,onToggle,playingId,isPlaying,tempos,onSetup,onManageModels,preferences,onPreferences,initialSeed,initialDraft}:{initialSeed?:number;initialDraft?:SparkDraft;preferences?:Preferences;onPreferences?:(p:Preferences)=>void;library:Library;items:SavedCollection[];onChange:(items:SavedCollection[])=>void;onOpen:(item:SavedCollection)=>void;onClose:()=>void;onPlay:(ids:number[])=>void|Promise<void>;onToggle?:()=>Promise<void>;playingId?:number;isPlaying?:boolean;tempos?:ReadonlyMap<number,number>;onSetup:(draft:SparkDraft)=>void;onManageModels:(draft:SparkDraft)=>void}){
  const [refinement,setRefinement]=useState<SparkRefinement>({seed_ids:initialSeed===undefined?[]:[initialSeed],moods:[],variety:defaultVariety,discovery:defaultDiscovery,...initialDraft?.refinement,kept:[],excluded_ids:[],more_like:[]});
@@ -40,13 +61,18 @@ export default function SparkCreate({library,items,onChange,onOpen,onClose,onPla
   matchesHomeSuggestion(setupDraft(),initialSeed)&&state?.ready&&state.analyzed>=2&&state.analyzed_ids.includes(initialSeed);
  useEffect(()=>{if(canAutoPreview&&autoPreviewPending.current&&!busy)void preview();},[canAutoPreview,busy]);
  const generation:SparkGeneration={seed,mood,less_like:feedback,variant,target_count:targetCount,refinement};
- function setupDraft():SparkDraft{const {seed_ids,moods,variety,discovery}=refinement;return {seed,mood,target_count:targetCount,refinement:{seed_ids,moods,variety,discovery}};}
+ function setupDraft():SparkDraft{const {seed_ids,moods,variety,discovery}=refinement;return {seed,mood,target_count:targetCount,refinement:{seed_ids,moods,variety,discovery,...mixSettings(refinement)}};}
  const lookup=useMemo(()=>new Map(library.tracks.map(t=>[t.id,t])),[library.tracks]);
  const selected=seed===null?undefined:lookup.get(seed);
  const tempoId=isPlaying&&playingId!==undefined?playingId:seed??state?.preview?.track_ids[0];
- const tempo=tempoId===undefined?undefined:tempos?.get(tempoId),bpm=tempo!==undefined&&Number.isFinite(tempo)&&tempo>=20&&tempo<=400?tempo:undefined;
+ const bpm=validTempo(tempoId===undefined?undefined:tempos?.get(tempoId));
  const previewTracks=useMemo(()=>(state?.preview?.track_ids??[]).map(id=>lookup.get(id)).filter((t):t is Track=>!!t),[state?.preview,lookup]);
  const previewSeconds=previewTracks.reduce((sum,t)=>sum+t.duration,0),previewArtists=new Set(previewTracks.map(t=>t.artist)).size,previewAlbums=new Set(previewTracks.map(t=>`${t.artist}:${t.album}`)).size;
+ const previewTempos=previewTracks.flatMap((track,index)=>{const bpm=validTempo(tempos?.get(track.id));return bpm===undefined?[]:[{bpm,index}];});
+ const averageTempo=previewTempos.length?Math.round(previewTempos.reduce((sum,track)=>sum+track.bpm,0)/previewTempos.length):null;
+ const previewSettings=state?.preview?.configuration.refinement??refinement;
+ const activeFlow=previewSettings.flow?flowOptions.find(([,flow])=>flow===previewSettings.flow)?.[0]:null;
+ const activeTempo=tempoRange(previewSettings);
  const previewCover=useMemo(()=>collectionCover(choice),[choice]);
  const previewPlaying=previewStarted&&isPlaying&&playingId!==undefined&&!!state?.preview?.track_ids.includes(playingId);
  const enough=(state?.analyzed??0)>=2;
@@ -59,6 +85,12 @@ export default function SparkCreate({library,items,onChange,onOpen,onClose,onPla
  function artworkColors(source:'sound'|'mood'){setArtworkEdited(true);const art=parseVibe(choice);if(source==='sound'&&state?.generated_artwork)setChoice(state.generated_artwork);else if(art&&mood)setChoice(encodeVibe({...art,version:2,hue:moodHue[mood]??art.hue}));}
  async function analyzeLibrary(){setWorkLabel('Preparing songs…');setBusy(true);setError('');try{await call('audio_analysis',{action:'start'});setStatusEpoch(n=>n+1);}catch(e){setError(errorText(e));}finally{setBusy(false);}}
  function invalidate(){autoPreviewPending.current=false;setState(s=>s?{...s,preview:null}:s);setPreviewStarted(false);setUndo([]);}
+ function updateMix(settings:MixSettings,preset?:typeof presets[number]){
+  const {flow,bpm_min,bpm_max,favorites_only,...rest}=refinement;
+  if(preset)setMood(preset.moods[0]);
+  setRefinement({...rest,...(preset?{moods:preset.moods,variety:preset.variety,discovery:preset.discovery}:{}),...mixSettings({flow,bpm_min,bpm_max,favorites_only,...settings})});
+  invalidate();
+ }
  function remember(){if(state?.preview)setUndo(old=>[...old.slice(-19),structuredClone(state.preview!)]);}
  function accept(next:SparkState){
   setState(next);
@@ -109,11 +141,21 @@ export default function SparkCreate({library,items,onChange,onOpen,onClose,onPla
   {refinement.seed_ids.length>0&&<div className="spark-seed-chips">{refinement.seed_ids.map(id=><button key={id} disabled={busy} onClick={()=>{
    const ids=refinement.seed_ids.filter(value=>value!==id);setSeed(ids[0]??null);setRefinement({...refinement,seed_ids:ids});invalidate();
   }} aria-label={`Remove starting song ${lookup.get(id)?.title??id}`}><Cover src={lookup.get(id)?.cover_art_path} title=""/><span>{lookup.get(id)?.title}</span><Icon name="controlClose"/></button>)}</div>}
+  <fieldset className="spark-mix-chips"><legend>Quick presets</legend>{presets.map(preset=><button key={preset.name} disabled={busy} onClick={()=>updateMix({flow:null,bpm_min:null,bpm_max:null,...preset.mix},preset)}>{preset.name}</button>)}</fieldset>
   <fieldset className="spark-moods"><legend>Mood</legend>{moods.map(value=><button key={value} style={{'--mood-color':`hsl(${moodHue[value]??255} 65% 60%)`} as import('react').CSSProperties} disabled={busy} aria-pressed={refinement.moods.includes(value)} onClick={()=>{
    const next=refinement.moods.includes(value)?refinement.moods.filter(m=>m!==value):[...refinement.moods,value].slice(-2);
    setMood(next[0]??null);setRefinement({...refinement,moods:next});invalidate();
   }}><span className="spark-mood-dot" aria-hidden="true"/>{value}</button>)}</fieldset>
-  <SparkLength value={targetCount} disabled={busy} onChange={value=>{autoPreviewPending.current=false;setTargetCount(value);setState(s=>s?{...s,preview:null}:s);setPreviewStarted(false);}}/>
+  <fieldset className="spark-mix-chips"><legend>Mix flow</legend>{flowOptions.map(([label,flow])=><button key={label} disabled={busy} aria-pressed={(refinement.flow??null)===flow} onClick={()=>updateMix({flow})}>{label}</button>)}</fieldset>
+  <fieldset className="spark-mix-chips"><legend>Tempo</legend>{tempoOptions.map(([label,bpm_min,bpm_max])=><button key={label} disabled={busy} aria-pressed={(refinement.bpm_min??null)===bpm_min&&(refinement.bpm_max??null)===bpm_max} onClick={()=>updateMix({bpm_min,bpm_max})}>{label}</button>)}</fieldset>
+  <button className="spark-favorites-only" disabled={busy} aria-pressed={!!refinement.favorites_only} onClick={()=>updateMix({favorites_only:!refinement.favorites_only})}>Favorites only</button>
+  {refinement.kept.length>0&&<fieldset className="spark-mix-chips"><legend>Kept songs</legend>{refinement.kept.map(({track_id,position})=><button key={track_id} disabled={busy} aria-label={`Unkeep ${lookup.get(track_id)?.title??track_id}`} onClick={()=>{
+   const next={...refinement,kept:refinement.kept.filter(k=>k.track_id!==track_id)};
+   setError('');
+   if(state?.preview)editPreview(state.preview.track_ids,next);
+   else setRefinement(next);
+  }}>{position+1}. {lookup.get(track_id)?.title??track_id} <span aria-hidden="true">×</span></button>)}</fieldset>}
+  <SparkLength value={targetCount} disabled={busy} onChange={value=>{setTargetCount(value);invalidate();}}/>
   <div className="spark-refinement-controls"><label>Variety <output>{refinement.variety}%</output><input type="range" aria-label="Variety" min="0" max="100" value={refinement.variety} disabled={busy} onChange={e=>{setRefinement({...refinement,variety:Number(e.target.value)});invalidate();}}/></label>
   <label>Familiar ↔ Discovery <output>{refinement.discovery}%</output><input type="range" aria-label="Familiar to Discovery" min="0" max="100" value={refinement.discovery} disabled={busy} onChange={e=>{setRefinement({...refinement,discovery:Number(e.target.value)});invalidate();}}/></label></div>
   {state&&!state.ready&&(preferences&&onPreferences?<SparkSetup onManageModels={()=>onManageModels(setupDraft())} enabled={!!preferences.sparklist_beta} onChange={sparklist_beta=>onPreferences({...preferences,sparklist_beta})}/>:<div className="spark-availability"><p>Prepare your music to make Sparklists.</p><button onClick={()=>onSetup(setupDraft())}>Open model setup</button></div>)}
@@ -122,12 +164,13 @@ export default function SparkCreate({library,items,onChange,onOpen,onClose,onPla
  </div></div>
  {stage===1&&<footer className="spark-step-footer spark-create-primary"><button className="sketch-button spark-advance" disabled={busy||!state?.ready||!enough||(seed===null&&!mood)||refinement.seed_ids.some(id=>!state.analyzed_ids.includes(id))} onClick={()=>void preview()}><Icon name="Sparklist"/>Preview Sparklist</button><button className="spark-soft-action" disabled={busy||!state?.ready||!enough} onClick={()=>void choose()}><Icon name="Sparklist"/>Choose for me</button></footer>}
  {state?.preview&&<section hidden={stage===1} className="spark-preview" aria-label="Sparklist preview">
-  <div className="spark-mix-layout"><aside className="spark-mix-summary"><div className="spark-generated-cover spark-artwork-sleeve">{previewCover&&<img src={previewCover} alt="Sparklist cover artwork"/>}</div><h3>{selected?`More like ${selected.title}`:mood?`${mood} listening`:'Sparklist preview'}</h3><p>{previewTracks.length} songs · {collectionDuration(previewSeconds)}</p><small>{previewArtists} artists · {previewAlbums} albums</small>{stage===2&&<button aria-label={previewPlaying?'Pause preview':'Listen to preview'} disabled={busy} className="spark-preview-play" onClick={()=>void listen()}><Icon name={previewPlaying?'pause':'play'}/><span>{previewPlaying?'Pause preview':'Listen to preview'}</span></button>}</aside>
-  <div className="spark-mix-workspace"><div hidden={stage!==2} className="spark-track-review"><header><h3>In this mix</h3><div className="spark-review-tools"><button className="spark-soft-action" disabled={busy||!undo.length} onClick={restore}>Undo</button><button className="spark-soft-action" disabled={busy} onClick={()=>void preview(true)}><Icon name="sync"/>Regenerate</button></div></header>{state.preview.track_ids.length<targetCount&&<p className="editor-hint" role="status">{state.preview.track_ids.length} of {targetCount} requested songs available. Prepare more music or clear feedback for a longer mix.</p>}{state.preview.analyzed<state.preview.available&&<details className="spark-preview-coverage"><summary>Some songs are still preparing</summary><p>This mix uses {state.preview.analyzed} of {state.preview.available} available songs.</p></details>}<ol ref={review} className="spark-preview-list scroll-edges">{previewTracks.map((track,index)=>{
+  <div className="spark-mix-layout"><aside className="spark-mix-summary"><div className="spark-generated-cover spark-artwork-sleeve">{previewCover&&<img src={previewCover} alt="Sparklist cover artwork"/>}</div><h3>{selected?`More like ${selected.title}`:mood?`${mood} listening`:'Sparklist preview'}</h3><p>{previewTracks.length} songs · {collectionDuration(previewSeconds)}</p><small className="spark-mix-stats"><span>{previewArtists} artists · {previewAlbums} albums</span>{averageTempo!==null&&<span className="spark-mix-tempo">{averageTempo} BPM avg.{previewTempos.length>=3&&<TempoContour tempos={previewTempos} count={previewTracks.length}/>}</span>}</small>{stage===2&&<button aria-label={previewPlaying?'Pause preview':'Listen to preview'} disabled={busy} className="spark-preview-play" onClick={()=>void listen()}><Icon name={previewPlaying?'pause':'play'}/><span>{previewPlaying?'Pause preview':'Listen to preview'}</span></button>}{(activeFlow||activeTempo||previewSettings.favorites_only)&&<div className="spark-mix-pills" aria-label="Active refinements" role="group">{activeFlow&&<span>{activeFlow}</span>}{activeTempo&&<span>{activeTempo}</span>}{previewSettings.favorites_only&&<span>Favorites only</span>}</div>}</aside>
+  <div className="spark-mix-workspace"><div hidden={stage!==2} className="spark-track-review"><header><h3>In this mix</h3><div className="spark-review-tools"><button className="spark-soft-action" disabled={busy||!undo.length} onClick={restore}>Undo</button><button className="spark-soft-action" disabled={busy} onClick={()=>void preview(true)}><Icon name="sync"/>Regenerate</button></div></header>{state.preview.track_ids.length<targetCount&&<p className="editor-hint" role="status">{state.preview.track_ids.length} of {targetCount} requested songs available. {refinement.favorites_only?'Favorite more prepared songs or turn off Favorites only for a longer mix.':'Prepare more music or clear feedback for a longer mix.'}</p>}{state.preview.analyzed<state.preview.available&&<details className="spark-preview-coverage"><summary>Some songs are still preparing</summary><p>This mix uses {state.preview.analyzed} of {state.preview.available} available songs.</p></details>}<ol ref={review} className="spark-preview-list scroll-edges">{previewTracks.map((track,index)=>{
  const kept=refinement.kept.some(k=>k.track_id===track.id);
+ const trackTempo=validTempo(tempos?.get(track.id));
  return <li key={track.id} draggable={!busy} onDragStart={event=>{dragging.current=index;event.dataTransfer.effectAllowed='move';event.dataTransfer.setData('text/plain',String(index));}} onDragEnd={()=>{dragging.current=null;}} onDragOver={event=>{if(dragging.current!==null)event.preventDefault();}} onDrop={event=>{event.preventDefault();if(dragging.current!==null)moveSong(dragging.current,index);dragging.current=null;}}>
   <span className="spark-track-number">{index+1}</span><Cover src={track.cover_art_path} title={track.album}/>
-  <span className="spark-track-copy"><strong>{track.title}</strong><small>{track.artist}</small></span><span className="spark-track-time">{duration(track.duration)}</span>
+  <span className="spark-track-copy"><strong>{track.title}</strong><small>{track.artist}</small>{trackTempo!==undefined&&<span className="spark-track-bpm">{Math.round(trackTempo)} BPM</span>}</span><span className="spark-track-time">{duration(track.duration)}</span>
   <div className="spark-row-actions"><button className="spark-keep" aria-pressed={kept} disabled={busy} onClick={()=>editPreview(state.preview!.track_ids,{...refinement,kept:kept?refinement.kept.filter(k=>k.track_id!==track.id):[...refinement.kept,{track_id:track.id,position:index}]})}>{kept?'Kept':'Keep'}</button>
   <Menu triggerClassName="spark-row-menu" label={`Refine ${track.title}`} items={[
    {label:'Replace song',icon:'sync',disabled:busy,onSelect:()=>void replaceSong(track.id)},
