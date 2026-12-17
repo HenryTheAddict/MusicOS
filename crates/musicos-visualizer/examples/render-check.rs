@@ -8,12 +8,23 @@ fn main() -> anyhow::Result<()> {
             .unwrap_or_else(|| "out/visualizer-reference/rust".into()),
     );
     std::fs::create_dir_all(&folder)?;
-    let gpu = pollster::block_on(Gpu::new(None, Gpu::instance()))?;
+    let instance = if let Ok(backend) = std::env::var("WGPU_BACKEND") {
+        musicos_visualizer::wgpu::Instance::new(&musicos_visualizer::wgpu::InstanceDescriptor {
+            backends: musicos_visualizer::wgpu::Backends::from_comma_list(&backend),
+            ..Default::default()
+        })
+    } else {
+        Gpu::instance()
+    };
+    let gpu = pollster::block_on(Gpu::new(None, instance))?;
     eprintln!("Adapter: {:?}", gpu.adapter.get_info());
     let frames = std::env::var("FRAMES")
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(180);
+    let width = std::env::var("WIDTH").map_or(Ok(640), |s| s.parse::<u32>())?;
+    let height = std::env::var("HEIGHT").map_or(Ok(480), |s| s.parse::<u32>())?;
+    anyhow::ensure!(width > 0 && height > 0, "Frame dimensions must be positive");
     for preset in catalog::catalog() {
         let reference = std::env::var("REFERENCE_AUDIO")
             .ok()
@@ -30,7 +41,7 @@ fn main() -> anyhow::Result<()> {
         let state = reference
             .as_ref()
             .and_then(|v| serde_json::from_value::<[u32; 4]>(v["initialRandomState"].clone()).ok());
-        let mut layer = Layer::with_reference_state(&gpu, &preset.id, 640, 480, 42, state)?;
+        let mut layer = Layer::with_reference_state(&gpu, &preset.id, width, height, 42, state)?;
         let mut audio = Audio::default();
         for frame in 0..frames {
             let t = frame as f32 / 60.;
@@ -82,10 +93,10 @@ fn main() -> anyhow::Result<()> {
             )?;
         }
         let image = layer.output();
-        let row = 640 * 4;
+        let row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Offscreen validation readback"),
-            size: (row * 480) as u64,
+            size: u64::from(row) * u64::from(height),
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -102,7 +113,7 @@ fn main() -> anyhow::Result<()> {
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(row),
-                    rows_per_image: Some(480),
+                    rows_per_image: Some(height),
                 },
             },
             image.texture.size(),
@@ -118,9 +129,11 @@ fn main() -> anyhow::Result<()> {
             anyhow::bail!("{}: {error}", preset.id);
         }
         let mapped = buffer.slice(..).get_mapped_range();
-        let mut ppm = format!("P6\n640 480\n255\n").into_bytes();
-        for pixel in mapped.chunks_exact(4) {
-            ppm.extend_from_slice(&pixel[..3]);
+        let mut ppm = format!("P6\n{width} {height}\n255\n").into_bytes();
+        for scanline in mapped.chunks_exact(row as usize) {
+            for pixel in scanline[..width as usize * 4].chunks_exact(4) {
+                ppm.extend_from_slice(&pixel[..3]);
+            }
         }
         std::fs::write(folder.join(format!("{}.ppm", preset.id)), ppm)?;
         eprintln!(

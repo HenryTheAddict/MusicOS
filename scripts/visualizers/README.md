@@ -12,3 +12,17 @@ The shipped renderer executes Rust and original GPU programs only. The JavaScrip
 The Rust reference-state constructor aligns the initial random state; it does not substitute reference images, main values, pixel equations, shaders, shapes, or waveform geometry. Random source ordering matters for these feedback systems. Compare first frames and buildup as well as long-running images: repeated GPU filtering and chaotic feedback can amplify small rasterization differences.
 
 The surface-proof Tauri example is isolated from AppState, accounts, library and audio output. Its optional visualizer UI fixture uses a separate development server on 127.0.0.1:1422. Browser mocks establish layout/keyboard behavior only, never Metal rendering, physical display pacing, audio synchronization, or installed-build acceptance.
+
+## Reduced Motion stills
+
+`assets/visualizers/stills/` contains full-screen frames rendered from the native presets. The smaller `thumbnails/` are only for the preset picker. To regenerate the stills from the repository root:
+
+```sh
+WIDTH=1920 HEIGHT=1440 cargo run -p musicos-visualizer --release --example render-check -- out/visualizer-highres
+for frame in out/visualizer-highres/*.ppm; do
+  ffmpeg -v error -y -i "$frame" -c:v libwebp -lossless 1 -pix_fmt bgra -compression_level 6 \
+    "assets/visualizers/stills/$(basename "$frame" .ppm).webp"
+done
+```
+
+On Linux with a Vulkan driver (including Mesa lavapipe), enable `--features wgpu/vulkan` on the Cargo command and set `WGPU_BACKEND=vulkan`. Use lossless RGB encoding to preserve the rendered gradients and fine noise without chroma subsampling.

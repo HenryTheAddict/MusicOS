@@ -15,7 +15,7 @@ import { VisualizerHDR } from './visualizerHDR';
 import type { Preferences } from './types';
 import './visualizer.css';
 
-const stills = import.meta.glob<string>('../../assets/visualizers/thumbnails/*.png', {
+const stills = import.meta.glob<string>('../../assets/visualizers/stills/*.webp', {
   query: '?url', import: 'default', eager: true,
 });
 const reducedMotion = '(prefers-reduced-motion: reduce)';
@@ -47,7 +47,7 @@ function VisualizerStill({ preset, palette }: { preset: string; palette?: AlbumP
       <img
         className="visualizer-still"
         style={palette ? { filter: `url(#${filter})` } : undefined}
-        src={stills[`../../assets/visualizers/thumbnails/${preset}.png`]}
+        src={stills[`../../assets/visualizers/stills/${preset}.webp`]}
         alt=""
         aria-hidden="true"
       />
