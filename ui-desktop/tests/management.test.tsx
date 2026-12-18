@@ -61,6 +61,17 @@ test('dropped music exposes a controlled switch for skipping library files',asyn
  expect(toggle).toBeChecked();
 });
 
+test('Re-search all starts a library rescan and is disabled while a task is running',async()=>{
+ const {default:LibraryTools}=await import('../src/LibraryTools');
+ const props={view:'sources' as const,library:{tracks:[],albums:[],artists:[],genres:[],sources:[]},onError:()=>{},onAdd:()=>{},onTask:vi.fn(),onRefresh:async()=>{},copyOnlyNonLibraryDrops:false,onCopyOnlyNonLibraryDropsChange:()=>{}};
+ const {rerender}=render(<LibraryTools {...props} busy={false}/>);
+ const button=screen.getByRole('button',{name:'Re-search all'});
+ fireEvent.click(button);
+ expect(props.onTask).toHaveBeenCalledWith('rescan');
+ rerender(<LibraryTools {...props} busy/>);
+ expect(button).toBeDisabled();
+});
+
 test('cancel stops the explicit suggestion task and keeps cached suggestions available',async()=>{
  bridge.call.mockImplementation(async (command)=>command==='album_metadata'?{album_ids:['album-1']}:undefined);
  const library={tracks:[],albums:[{id:'album-1',title:'Studio',artist:'Artist',track_ids:[1]}],sources:[]} as unknown as Library;

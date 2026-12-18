@@ -44,6 +44,7 @@ pub fn import_managed_library(
     on_progress: impl FnMut(&ImportProgress),
 ) -> Result<ImportProgress> {
     import_managed_library_excluding(inputs, media_dir, &[], cancel, on_progress)
+        .map(|(progress, _)| progress)
 }
 
 pub fn import_managed_library_excluding(
@@ -52,7 +53,7 @@ pub fn import_managed_library_excluding(
     excluded_roots: &[PathBuf],
     cancel: &AtomicBool,
     mut on_progress: impl FnMut(&ImportProgress),
-) -> Result<ImportProgress> {
+) -> Result<(ImportProgress, Vec<PathBuf>)> {
     fs::create_dir_all(media_dir)?;
     let files = collect_audio_files(inputs)?;
     let excluded_roots: Vec<_> = excluded_roots
@@ -70,6 +71,7 @@ pub fn import_managed_library_excluding(
         found: files.len(),
         ..Default::default()
     };
+    let mut library_paths = Vec::new();
     on_progress(&state);
 
     for source in files {
@@ -79,13 +81,19 @@ pub fn import_managed_library_excluding(
         }
         state.current = source.display().to_string();
         let result = if excluded_roots.iter().any(|root| source.starts_with(root)) {
-            Ok(ImportOutcome::Duplicate)
+            Ok(ImportOutcome::Duplicate(source.clone()))
         } else {
             import_one(&source, media_dir, &mut index)
         };
         match result {
-            Ok(ImportOutcome::Imported) => state.imported += 1,
-            Ok(ImportOutcome::Duplicate) => state.duplicates += 1,
+            Ok(ImportOutcome::Imported(path)) => {
+                state.imported += 1;
+                library_paths.push(path);
+            }
+            Ok(ImportOutcome::Duplicate(path)) => {
+                state.duplicates += 1;
+                library_paths.push(path);
+            }
             Err(error) => {
                 state.failed += 1;
                 state
@@ -101,12 +109,14 @@ pub fn import_managed_library_excluding(
     state.running = false;
     state.current.clear();
     on_progress(&state);
-    Ok(state)
+    library_paths.sort_unstable();
+    library_paths.dedup();
+    Ok((state, library_paths))
 }
 
 enum ImportOutcome {
-    Imported,
-    Duplicate,
+    Imported(PathBuf),
+    Duplicate(PathBuf),
 }
 
 fn import_one(
@@ -118,11 +128,12 @@ fn import_one(
     // Dropping a file already in the destination must not rewrite its bytes,
     // timestamps or tags, even when this folder has no import index yet.
     if let (Ok(path),Ok(root))=(source.canonicalize(),media_dir.canonicalize()){
-        if let Ok(relative)=path.strip_prefix(root){index.insert(hash,relative.to_string_lossy().into_owned());return Ok(ImportOutcome::Duplicate);}
+        if let Ok(relative)=path.strip_prefix(root){index.insert(hash,relative.to_string_lossy().into_owned());return Ok(ImportOutcome::Duplicate(path));}
     }
     if let Some(relative) = index.get(&hash) {
-        if media_dir.join(relative).is_file() {
-            return Ok(ImportOutcome::Duplicate);
+        let destination = media_dir.join(relative);
+        if destination.is_file() {
+            return Ok(ImportOutcome::Duplicate(destination));
         }
     }
 
@@ -148,7 +159,7 @@ fn import_one(
         .to_string_lossy()
         .to_string();
     index.insert(hash, relative);
-    Ok(ImportOutcome::Imported)
+    Ok(ImportOutcome::Imported(destination))
 }
 
 fn copy_verified(source: &Path, destination: &Path, expected_hash: &str) -> Result<()> {
@@ -316,7 +327,7 @@ mod tests {
             fs::write(folder.join("Song.mp3"), audio).unwrap();
         }
         let cancel = AtomicBool::new(false);
-        let filtered = import_managed_library_excluding(
+        let (filtered, paths) = import_managed_library_excluding(
             std::slice::from_ref(&dropped),
             &managed,
             std::slice::from_ref(&registered),
@@ -331,6 +342,9 @@ mod tests {
         let copied = collect_audio_files(std::slice::from_ref(&managed)).unwrap();
         assert_eq!(copied.len(), 1);
         assert_eq!(fs::read(&copied[0]).unwrap(), b"outside audio");
+        assert_eq!(paths.len(), 2);
+        assert!(paths.iter().any(|path| path.canonicalize().unwrap() == copied[0]));
+        assert!(paths.contains(&registered.join("Song.mp3").canonicalize().unwrap()));
         let unfiltered = import_managed_library(&[dropped], &managed, &cancel, |_| {}).unwrap();
         assert_eq!(
             (
@@ -340,6 +354,62 @@ mod tests {
             ),
             (1, 1, 0)
         );
+    }
+
+    #[test]
+    fn indexes_only_drop_paths_without_reconciling_other_library_records() {
+        use musicos_init::{
+            database::Db,
+            media::{index_library_paths_with_progress, ScanMode},
+        };
+
+        let temp = tempfile::tempdir().unwrap();
+        let managed = temp.path().join("managed");
+        let reference = temp.path().join("reference");
+        fs::create_dir_all(&reference).unwrap();
+        let previous = reference.join("Previous.mp3");
+        fs::write(&previous, b"previous audio").unwrap();
+        let database = temp.path().join("library.sqlite3");
+        let repo = crate::local::library::LocalLibraryRepository::new(&database, &managed);
+        let source = repo.add_reference_source(&reference).unwrap();
+        let cancel = AtomicBool::new(false);
+        assert_eq!(repo.scan(ScanMode::Changed, &cancel, |_| {}).unwrap().indexed, 1);
+        fs::remove_file(previous).unwrap();
+
+        let dropped_in_place = reference.join("Dropped in place.mp3");
+        let unrelated = reference.join("Not dropped.mp3");
+        let dropped_folder = temp.path().join("dropped-folder");
+        let dropped_to_copy = dropped_folder.join("disc-1").join("Dropped to copy.mp3");
+        fs::create_dir_all(dropped_to_copy.parent().unwrap()).unwrap();
+        for (path, contents) in [
+            (&dropped_in_place, "reference audio"),
+            (&unrelated, "unrelated audio"),
+            (&dropped_to_copy, "outside audio"),
+        ] {
+            fs::write(path, contents).unwrap();
+        }
+        let (_, paths) = import_managed_library_excluding(
+            &[dropped_in_place, dropped_folder],
+            &managed,
+            &[reference],
+            &cancel,
+            |_| {},
+        )
+        .unwrap();
+        let db = Db::open(database.to_str().unwrap()).unwrap();
+        let (scan, ids) = index_library_paths_with_progress(&db, &paths, &cancel, |_| {}).unwrap();
+        assert_eq!((scan.discovered, scan.indexed, ids.len()), (2, 2, 2));
+        let records = db.track_source_records().unwrap();
+        assert_eq!(records.len(), 3);
+        assert!(records.iter().any(|track| track.path.ends_with("Previous.mp3")));
+        assert!(records.iter().any(|track| {
+            track.path.ends_with("Dropped in place.mp3") && track.source_id == Some(source.id)
+        }));
+        assert!(records.iter().any(|track| track.path.ends_with("Dropped to copy.mp3")));
+        assert!(!records.iter().any(|track| track.path.ends_with("Not dropped.mp3")));
+        let (repeat, ids) = index_library_paths_with_progress(&db, &paths, &cancel, |_| {}).unwrap();
+        assert_eq!(repeat.indexed, 0);
+        assert!(ids.is_empty());
     }
 
 }

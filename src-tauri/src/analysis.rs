@@ -173,14 +173,32 @@ impl Analysis {
         tracks: Vec<(i64, String, i64)>,
         model_setup: Option<(PathBuf, PathBuf, bool)>,
     ) -> Result<()> {
-        self.start_options(db,tracks,model_setup,false,false)
+        self.start_options(db,tracks,model_setup,false,false,false)
+    }
+    pub fn analyze_imports(
+        &self,
+        db: PathBuf,
+        tracks: Vec<(i64, String, i64)>,
+        model: Option<(PathBuf, PathBuf, bool)>,
+    ) -> Result<()> {
+        if tracks.is_empty() {
+            return Ok(());
+        }
+        self.start_options(db, tracks, model, false, false, true)
     }
     pub fn rescan(&self,db:PathBuf,tracks:Vec<(i64,String,i64)>,model:Option<(PathBuf,PathBuf,bool)>,force:bool)->Result<()> {
-        self.start_options(db,tracks,model,true,force)
+        self.start_options(db,tracks,model,true,force,false)
     }
-    fn start_options(&self,db:PathBuf,tracks:Vec<(i64,String,i64)>,model_setup:Option<(PathBuf,PathBuf,bool)>,refresh_metadata:bool,force:bool)->Result<()> {
+    fn start_options(&self,db:PathBuf,tracks:Vec<(i64,String,i64)>,model_setup:Option<(PathBuf,PathBuf,bool)>,refresh_metadata:bool,force:bool,queue_if_running:bool)->Result<()> {
         {
             let mut s = self.status.lock().unwrap_or_else(|e| e.into_inner());
+            if s.running && queue_if_running {
+                if model_setup.is_some() {
+                    *self.model_setup.lock().unwrap_or_else(|e| e.into_inner()) = model_setup;
+                }
+                self.requested.lock().unwrap_or_else(|e| e.into_inner()).extend(tracks);
+                return Ok(());
+            }
             ensure!(
                 !s.running,
                 "Analysis is already running. Pause or cancel it first."
@@ -190,10 +208,10 @@ impl Analysis {
                 total: tracks.len(),
                 ..Default::default()
             };
+            self.cancel.store(false, Ordering::Relaxed);
+            self.paused.store(false, Ordering::Relaxed);
+            *self.model_setup.lock().unwrap_or_else(|e|e.into_inner())=model_setup.clone();
         }
-        self.cancel.store(false, Ordering::Relaxed);
-        self.paused.store(false, Ordering::Relaxed);
-        *self.model_setup.lock().unwrap_or_else(|e|e.into_inner())=model_setup.clone();
         let worker = self.clone();
         std::thread::Builder::new().name("musicos-audio-analysis".into()).spawn(move||{
    let mut model=model_setup.and_then(|(dir,runtime,evaluation)|match crate::spark_engine::Model::load(&dir,&runtime,evaluation){Ok(model)=>Some(model),Err(error)=>{worker.status.lock().unwrap_or_else(|e|e.into_inner()).errors.push(format!("Audio model: {error:#}"));None}});
@@ -774,6 +792,20 @@ mod tests {
         b.key_index = Some(6);
         assert!(compatibility(Some(&a), Some(&b)) > 1.);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn imports_join_running_analysis_without_replacing_seed_priority() {
+    let worker = Analysis::default();
+    worker.status.lock().unwrap().running = true;
+    worker.prioritize_seed(vec![1]);
+    let imported = vec![(2, "imported.flac".into(), 60)];
+    let model = Some(("model".into(), "runtime".into(), true));
+    worker.analyze_imports("library.db".into(), imported.clone(), model.clone()).unwrap();
+    assert_eq!(*worker.requested.lock().unwrap(), imported);
+    assert_eq!(*worker.model_setup.lock().unwrap(), model);
+    assert_eq!(*worker.seed_priority.lock().unwrap(), vec![1]);
 }
 
 #[cfg(test)]

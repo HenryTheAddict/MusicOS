@@ -675,6 +675,15 @@ impl Db {
         Ok(())
     }
 
+    pub(crate) fn restore_library_source_availability(&self, id: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE library_sources SET available = 1, last_error = NULL
+             WHERE id = ?1 AND enabled = 1 AND available = 0",
+            params![id],
+        )?;
+        Ok(())
+    }
+
     pub fn remove_library_source(&self, id: i64) -> Result<bool> {
         let Some(source) = self.library_source(id)? else {
             return Ok(false);

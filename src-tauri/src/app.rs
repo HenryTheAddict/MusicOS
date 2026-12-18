@@ -26,7 +26,7 @@ use musicos_desktop::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -95,6 +95,7 @@ pub struct AppState {
     runtime: Mutex<RuntimeManager>,
     cancel: AtomicBool,
     task: Mutex<Task>,
+    library_task_queue: Mutex<LibraryTaskQueue>,
     artwork: Mutex<HashSet<PathBuf>>,
     album_artwork: Mutex<std::collections::HashMap<i64,Option<PathBuf>>>,
     search_generation: AtomicU64,
@@ -160,6 +161,7 @@ impl AppState {
             runtime: Mutex::new(runtime),
             cancel: AtomicBool::new(false),
             task: Mutex::new(Task::default()),
+            library_task_queue: Mutex::new(LibraryTaskQueue::default()),
             artwork: Mutex::new(HashSet::new()),
             album_artwork: Mutex::new(Default::default()),
             search_generation: AtomicU64::new(0),
@@ -1098,6 +1100,22 @@ async fn sparklist(
 async fn audio_tempos(app:tauri::AppHandle)->ApiResult<Value>{
  blocking(move||{let state=app.state::<AppState>();let config=state.config();let database=musicos_init::database::Db::open(&config.db_path.to_string_lossy())?;let tracks=database.get_tracks()?;let tempos=crate::analysis::cached_rhythms(&config.db_path,&tracks.iter().map(|t|(t.id,t.path.as_str())).collect::<Vec<_>>())?;Ok(json!({"running":state.analysis.progress().running,"tempos":tempos.into_iter().map(|(track_id,bpm,beat_offset)|json!({"track_id":track_id,"bpm":bpm,"beat_offset":beat_offset})).collect::<Vec<_>>()}))}).await
 }
+fn installed_spark_model(
+    app: &tauri::AppHandle,
+    db: &Path,
+    state: &AppState,
+) -> Option<(PathBuf, PathBuf, bool)> {
+    let resources = app.path().resource_dir().ok()?;
+    let setup = crate::spark_commands::Setup::for_library(
+        db,
+        resources.join(crate::platform::onnx_resource()),
+        resources,
+        state.preferences.lock().unwrap_or_else(|e| e.into_inner()).sparklist_beta,
+    );
+    (setup.evaluation && setup.dir.join("manifest.json").is_file())
+        .then_some((setup.dir, setup.runtime, setup.evaluation))
+}
+
 #[tauri::command]
 async fn audio_analysis(
     app: tauri::AppHandle,
@@ -1128,19 +1146,7 @@ async fn audio_analysis(
             if let Some(ids) = &ids {
                 tracks.sort_by_key(|t| ids.iter().position(|id| *id == t.id).unwrap_or(usize::MAX));
             }
-            let setup = crate::spark_commands::Setup::for_library(
-                &config.db_path,
-                app.path()
-                    .resource_dir()?
-                    .join(crate::platform::onnx_resource()),
-                app.path().resource_dir()?,
-                state.preferences.lock().unwrap_or_else(|e|e.into_inner()).sparklist_beta,
-            );
-            let model = (setup.evaluation && setup.dir.join("manifest.json").is_file()).then_some((
-                setup.dir,
-                setup.runtime,
-                setup.evaluation,
-            ));
+            let model = installed_spark_model(&app, &config.db_path, &state);
             let tracks=tracks.into_iter().map(|t|(t.id,t.path,t.duration as i64)).collect();
             if action.starts_with("rescan") {
                 state.analysis.rescan(config.db_path.clone(),tracks,model,action=="rescan_all")?;
@@ -1185,6 +1191,26 @@ struct TaskRequest {
     #[serde(default)]
     dropped: bool,
 }
+
+#[derive(Default)]
+struct LibraryTaskQueue {
+    pending: VecDeque<TaskRequest>,
+}
+
+impl LibraryTaskQueue {
+    fn admit(&mut self, active: &Task, request: TaskRequest) -> Result<Option<TaskRequest>> {
+        if !active.running {
+            return Ok(Some(request));
+        }
+        anyhow::ensure!(
+            request.kind == "copy" && request.dropped && active.kind != "organize",
+            "Wait for the current task to finish, or cancel it first."
+        );
+        self.pending.push_back(request);
+        Ok(None)
+    }
+}
+
 fn begin_task(state: &AppState, kind: &str) -> Result<()> {
     anyhow::ensure!(!crate::file_organization::pending(&state.config().db_path)?,"Finish interrupted file organization before rescanning or importing. Open Smartly organize my files and retry recovery.");
     let mut task = state.task.lock().unwrap_or_else(|e| e.into_inner());
@@ -1221,21 +1247,55 @@ fn library_task(app: tauri::AppHandle, request: TaskRequest) -> ApiResult<()> {
             message: "Unknown task".into(),
         });
     }
-    begin_task(&app.state::<AppState>(), &request.kind).map_err(AppError::from)?;
-    let initial = app
-        .state::<AppState>()
-        .task
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
-    emit_task(&app, initial);
-    let task_app = app.clone();
+    let state = app.state::<AppState>();
+    let mut queue = state.library_task_queue.lock().unwrap_or_else(|e| e.into_inner());
+    let active = state.task.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let Some(mut request) = queue.admit(&active, request)? else {
+        return Ok(());
+    };
+    start_library_task(&app, &state, &request.kind)?;
+    drop(queue);
+    let app = app.clone();
     std::thread::spawn(move || {
-        let app = task_app;
         let state = app.state::<AppState>();
-        let config = state.config();
-        let kind = request.kind.clone();
-        let report = (|| -> Result<String> {
+        loop {
+            let mut finished = run_library_task(app.clone(), request);
+            let mut queue = state.library_task_queue.lock().unwrap_or_else(|e| e.into_inner());
+            finished.cancelled = state.cancel.load(Ordering::Relaxed);
+            let changed = finished.kind != "enrich";
+            emit_task(&app, finished);
+            if changed {
+                let _ = app.emit("library-changed",json!({"reason":"metadata"}));
+            }
+            let Some(next) = queue.pending.pop_front() else { break };
+            if let Err(error) = start_library_task(&app, &state, &next.kind) {
+                queue.pending.clear();
+                emit_task(&app, Task {
+                    kind: next.kind,
+                    message: "Queued imports could not start".into(),
+                    error: Some(format!("{error:#}")),
+                    ..Default::default()
+                });
+                break;
+            }
+            request = next;
+        }
+    });
+    Ok(())
+}
+
+fn start_library_task(app: &tauri::AppHandle, state: &AppState, kind: &str) -> Result<()> {
+    begin_task(state, kind)?;
+    let initial = state.task.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    emit_task(app, initial);
+    Ok(())
+}
+
+fn run_library_task(app: tauri::AppHandle, request: TaskRequest) -> Task {
+    let state = app.state::<AppState>();
+    let config = state.config();
+    let kind = request.kind.clone();
+    let report = (|| -> Result<String> {
             let repo = LocalLibraryRepository::new(&config.db_path, &config.media_dir);
             if kind == "sync" {
                 let root = request.root.as_deref().unwrap_or(&config.media_dir);
@@ -1327,6 +1387,20 @@ fn library_task(app: tauri::AppHandle, request: TaskRequest) -> ApiResult<()> {
                     repo.add_reference_source(path)?;
                 }
             }
+            let report_index = |p: musicos_init::media::ScanProgress| {
+                emit_task(
+                    &app,
+                    Task {
+                        running: true,
+                        kind: kind.clone(),
+                        processed: p.processed,
+                        total: p.discovered,
+                        message: p.current_root.unwrap_or_else(|| "Indexing music…".into()),
+                        ..Default::default()
+                    },
+                )
+            };
+            let mut drop_scan = None;
             if kind == "copy" {
                 let skip_library_files = request.dropped
                     && state
@@ -1334,8 +1408,16 @@ fn library_task(app: tauri::AppHandle, request: TaskRequest) -> ApiResult<()> {
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .copy_only_non_library_drops;
-                let sources = if request.root.is_some() || skip_library_files {
-                    repo.snapshot(&LibraryQuery::default())?.sources
+                let db = if request.dropped || request.root.is_some() {
+                    repo.ensure_ready()?;
+                    Some(musicos_init::database::Db::open_background(
+                        config.db_path.to_str().context("library database path is not valid UTF-8")?,
+                    )?)
+                } else {
+                    None
+                };
+                let sources = if let Some(db) = &db {
+                    db.library_sources()?
                 } else {
                     Vec::new()
                 };
@@ -1346,7 +1428,7 @@ fn library_task(app: tauri::AppHandle, request: TaskRequest) -> ApiResult<()> {
                     let known = sources.iter().any(|source| {
                         source.enabled
                             && source.available
-                            && source.path.canonicalize().is_ok_and(|p| p == target)
+                            && Path::new(&source.path).canonicalize().is_ok_and(|p| p == target)
                     });
                     anyhow::ensure!(
                         known,
@@ -1357,11 +1439,11 @@ fn library_task(app: tauri::AppHandle, request: TaskRequest) -> ApiResult<()> {
                     config.media_dir.clone()
                 };
                 let excluded_roots = if skip_library_files {
-                    sources.into_iter().map(|source| source.path).collect()
+                    sources.into_iter().map(|source| PathBuf::from(source.path)).collect()
                 } else {
                     Vec::new()
                 };
-                let p = musicos_desktop::library_import::import_managed_library_excluding(
+                let (p, paths) = musicos_desktop::library_import::import_managed_library_excluding(
                     &request.paths,
                     &target,
                     &excluded_roots,
@@ -1380,6 +1462,29 @@ fn library_task(app: tauri::AppHandle, request: TaskRequest) -> ApiResult<()> {
                         )
                     },
                 )?;
+                if request.dropped {
+                    let db = db.as_ref().context("Drop library is unavailable")?;
+                    let (scan, ids) = musicos_init::media::index_library_paths_with_progress(
+                        db,
+                        &paths,
+                        &state.cancel,
+                        report_index,
+                    )?;
+                    if !ids.is_empty() && !scan.cancelled {
+                        let mut tracks = Vec::new();
+                        for &id in &ids {
+                            if let Some(track) = db.get_track_by_id(id)? {
+                                tracks.push((id, track.path, track.duration as i64));
+                            }
+                        }
+                        state.analysis.analyze_imports(
+                            config.db_path.clone(),
+                            tracks,
+                            installed_spark_model(&app, &config.db_path, &state),
+                        )?;
+                    }
+                    drop_scan = Some((scan, ids));
+                }
                 anyhow::ensure!(
                     p.failed == 0,
                     "{} files could not be imported: {}",
@@ -1387,50 +1492,43 @@ fn library_task(app: tauri::AppHandle, request: TaskRequest) -> ApiResult<()> {
                     p.errors.join("; ")
                 );
             }
-            let p = repo.scan(musicos_init::media::ScanMode::Changed, &state.cancel, |p| {
-                emit_task(
-                    &app,
-                    Task {
-                        running: true,
-                        kind: kind.clone(),
-                        processed: p.processed,
-                        total: p.discovered,
-                        message: p.current_root.unwrap_or_else(|| "Indexing music…".into()),
-                        ..Default::default()
-                    },
-                )
-            })?;
-            if config.enrichment.enabled && !state.cancel.load(Ordering::Relaxed) {
-                let ids=repo.snapshot(&LibraryQuery::default())?.tracks.iter().map(|t|t.id).collect::<Vec<_>>();
+            let (p, drop_ids) = match drop_scan {
+                Some((scan, ids)) => (scan, Some(ids)),
+                None => {
+                    let mode = if kind == "rescan" {
+                        musicos_init::media::ScanMode::Full
+                    } else {
+                        musicos_init::media::ScanMode::Changed
+                    };
+                    (repo.scan(mode, &state.cancel, report_index)?, None)
+                }
+            };
+            if config.enrichment.enabled && !state.cancel.load(Ordering::Relaxed)
+                && drop_ids.as_ref().is_none_or(|ids| !ids.is_empty())
+            {
+                let ids = match drop_ids {
+                    Some(ids) => ids,
+                    None => repo.snapshot(&LibraryQuery::default())?.tracks.iter().map(|t|t.id).collect(),
+                };
                 let _=musicos_desktop::local::enrichment::find_metadata_suggestions(&config.db_path,&ids,&config.enrichment,&config.artwork,&state.cancel,false,|progress|emit_task(&app,Task{running:true,kind:kind.clone(),processed:progress.processed,total:progress.total,message:format!("Finding suggestions · {}",progress.current),..Default::default()}));
             }
             Ok(format!("{} files indexed. Metadata suggestions are ready for review.", p.indexed))
-        })();
-        let cancelled = state.cancel.load(Ordering::Relaxed);
-        let (message, error) = match report {
-            Ok(m) => (m, None),
-            Err(e) => ("Task failed".into(), Some(format!("{e:#}"))),
-        };
-        emit_task(
-            &app,
-            Task {
-                kind: kind.clone(),
-                running: false,
-                message,
-                error,
-                cancelled,
-                ..Default::default()
-            },
-        );
-        // Suggestion checks do not change the loaded library or its artwork.
-        if kind != "enrich" {
-            let _ = app.emit("library-changed",json!({"reason":"metadata"}));
-        }
-    });
-    Ok(())
+    })();
+    let (message, error) = match report {
+        Ok(m) => (m, None),
+        Err(e) => ("Task failed".into(), Some(format!("{e:#}"))),
+    };
+    Task {
+        kind,
+        message,
+        error,
+        ..Default::default()
+    }
 }
 #[tauri::command]
 fn cancel_task(state: State<AppState>) {
+    let mut queue = state.library_task_queue.lock().unwrap_or_else(|e| e.into_inner());
+    queue.pending.clear();
     state.cancel.store(true, Ordering::Relaxed)
 }
 #[tauri::command]
@@ -1955,7 +2053,7 @@ async fn relocate_source(app:tauri::AppHandle,id:i64,directory:String)->ApiResul
 }
 #[tauri::command]
 async fn organize_files(app:tauri::AppHandle,action:String,token:Option<String>)->ApiResult<Value>{
- blocking(move||{let state=app.state::<AppState>();let mut task=state.task.lock().unwrap_or_else(|e|e.into_inner());anyhow::ensure!(!task.running,"Wait for the current library task to finish");state.cancel.store(false,Ordering::Relaxed);*task=Task{running:true,kind:"organize".into(),message:"Preparing file organization".into(),..Default::default()};drop(task);
+ blocking(move||{let state=app.state::<AppState>();let queue=state.library_task_queue.lock().unwrap_or_else(|e| e.into_inner());let mut task=state.task.lock().unwrap_or_else(|e|e.into_inner());anyhow::ensure!(!task.running,"Wait for the current library task to finish");state.cancel.store(false,Ordering::Relaxed);*task=Task{running:true,kind:"organize".into(),message:"Preparing file organization".into(),..Default::default()};drop(task);drop(queue);
  let result=(||->Result<Value>{let config=state.config();if action=="preview"{return Ok(serde_json::to_value(crate::file_organization::preview_with_progress(&config.db_path,load_library(&app)?.as_ref(),&state.cancel,|processed,total|{let task=Task{running:true,kind:"organize".into(),processed,total,message:format!("Checking {processed} of {total} files"),..Default::default()};*state.task.lock().unwrap_or_else(|e|e.into_inner())=task.clone();let _=app.emit("task",task);})?)?);}
  let service=state.playback.lock().unwrap_or_else(|e|e.into_inner());anyhow::ensure!(!service.snapshot().is_playing,"Pause playback before moving music files");
  let result=match action.as_str(){"apply"=>crate::file_organization::apply_with_progress(&config.db_path,token.as_deref().context("Preview first")?,&state.cancel,|completed,total|{let progress=Task{running:true,kind:"organize".into(),message:format!("Organized {completed} of {total} files"),processed:completed,total,..Default::default()};*state.task.lock().unwrap_or_else(|e|e.into_inner())=progress.clone();let _=app.emit("task",progress);}),"undo"=>crate::file_organization::undo(&config.db_path),"recover"=>crate::file_organization::recover(&config.db_path).map(|_|0),_=>anyhow::bail!("Unknown organization action")};
@@ -2584,6 +2682,31 @@ fn listening_to_send(snapshot:&LocalPlaybackSnapshot,wanted:musicos_desktop::loc
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn additional_drops_queue_while_indexing_and_keep_their_destinations() {
+        let mut queue = LibraryTaskQueue::default();
+        let drop_request = |path: &str, root: &str| TaskRequest {
+            kind: "copy".into(),
+            paths: vec![path.into()],
+            root: Some(root.into()),
+            album_id: None,
+            dropped: true,
+        };
+        let first = queue.admit(&Task::default(), drop_request("first.mp3", "music")).unwrap();
+        assert!(first.is_some());
+        let active = Task { running: true, kind: "copy".into(), ..Default::default() };
+        assert!(queue.admit(&active, drop_request("second.mp3", "music")).unwrap().is_none());
+        assert!(queue.admit(&active, drop_request("folder", "other")).unwrap().is_none());
+        let mut manual = drop_request("manual", "music");
+        manual.dropped = false;
+        assert!(queue.admit(&active, manual).is_err());
+        assert_eq!(queue.pending.pop_front().unwrap().paths, [PathBuf::from("second.mp3")]);
+        let third = queue.pending.pop_front().unwrap();
+        assert_eq!(third.paths, [PathBuf::from("folder")]);
+        assert_eq!(third.root, Some(PathBuf::from("other")));
+        assert!(queue.pending.is_empty());
+    }
 
     #[test]
     fn gamescope_startup_requires_a_compositor_signal() {
