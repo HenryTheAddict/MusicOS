@@ -65,6 +65,7 @@ test('Tab stays in the app, wraps in the search dialog and restores focus on Esc
  await page.keyboard.press('Enter');
  const content=page.locator('#library-content');
  await expect(content).toBeFocused();
+ await expect(content.getByRole('region',{name:'Your collections'}).getByRole('button',{name:/Favorites/})).toBeVisible();
  await page.keyboard.press('Tab');
  expect(await content.evaluate(el=>el.contains(document.activeElement)&&el!==document.activeElement)).toBe(true);
 

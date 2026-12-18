@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Download musicOS and see screenshots of the local music player.">
+  <title>musicOS</title>
+  <link rel="icon" href="assets/mark.png">
+  <link rel="preload" href="assets/fonts/Figtree-Variable.ttf" as="font" type="font/ttf" crossorigin>
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="site-header wrap">
+    <a class="brand" href="#"><img src="assets/mark.png" width="30" height="30" alt="">musicOS</a>
+    <div class="header-actions">
+      <button class="pill theme-toggle" id="theme-toggle" type="button" aria-label="Switch to Dark mode">
+        <span class="icon" aria-hidden="true"></span>
+      </button>
+      <a class="pill" href="https://github.com/HenryTheAddict/MusicOS">GitHub</a>
+    </div>
+  </header>
+
+  <main id="main" class="wrap">
+    <section class="downloads" aria-labelledby="download-title">
+      <h1 id="download-title">musicOS</h1>
+      <p>Local music player for desktop, with Android and handheld companions.</p>
+      <div class="platforms">
+        <a href="https://github.com/HenryTheAddict/MusicOS/releases"><span class="icon download-icon" aria-hidden="true"></span><strong>macOS</strong><span>Apple Silicon · macOS 14+</span></a>
+        <a href="https://github.com/HenryTheAddict/MusicOS/releases"><span class="icon download-icon" aria-hidden="true"></span><strong>Windows</strong><span>x64 installer</span></a>
+        <a href="https://github.com/HenryTheAddict/MusicOS/releases"><span class="icon download-icon" aria-hidden="true"></span><strong>Linux</strong><span>x86-64 AppImage</span></a>
+        <a href="https://github.com/HenryTheAddict/MusicOS/blob/main/docs/android-offline-sync.md"><span class="icon phone-icon" aria-hidden="true"></span><strong>Android</strong><span>Offline companion</span></a>
+        <a href="https://github.com/HenryTheAddict/MusicOS/blob/main/docs/embedded-qemu-baseline.md"><span class="icon device-icon" aria-hidden="true"></span><strong>Handheld</strong><span>RG35XX 2024 / H700</span></a>
+      </div>
+    </section>
+
+    <section class="screenshots" aria-labelledby="screenshots-title">
+      <div class="section-heading">
+        <h2 id="screenshots-title">Screenshots</h2>
+        <div class="segments" id="gallery-filters" role="group" aria-label="Filter screenshots">
+          <button type="button" data-category="all" aria-pressed="true">All</button>
+          <button type="button" data-category="desktop" aria-pressed="false">Desktop</button>
+          <button type="button" data-category="compact" aria-pressed="false">Compact</button>
+          <button type="button" data-category="handheld" aria-pressed="false">Handheld</button>
+        </div>
+      </div>
+      <div class="gallery" id="gallery">
+        <a class="gallery-item" href="assets/screenshots/desktop-albums.png" data-category="desktop" aria-label="Open Albums screenshot">
+          <span class="gallery-image"><img src="assets/screenshots/desktop-albums.png" alt="Album library in a pink desktop window" loading="lazy"></span>
+          <span class="caption"><strong>Albums</strong><span class="icon fullscreen-icon" aria-hidden="true"></span></span>
+        </a>
+        <a class="gallery-item" href="assets/screenshots/desktop-lyrics.png" data-category="desktop" aria-label="Open Lyrics screenshot">
+          <span class="gallery-image"><img src="assets/screenshots/desktop-lyrics.png" alt="Synchronized lyrics beside album artwork" loading="lazy"></span>
+          <span class="caption"><strong>Lyrics</strong><span class="icon fullscreen-icon" aria-hidden="true"></span></span>
+        </a>
+        <a class="gallery-item" href="assets/screenshots/desktop-album.png" data-category="desktop" aria-label="Open Album screenshot">
+          <span class="gallery-image"><img src="assets/screenshots/desktop-album.png" alt="Tame Impala’s Deadbeat album page" loading="lazy"></span>
+          <span class="caption"><strong>Album</strong><span class="icon fullscreen-icon" aria-hidden="true"></span></span>
+        </a>
+        <a class="gallery-item" href="assets/screenshots/desktop-artist.png" data-category="desktop" aria-label="Open Artist screenshot">
+          <span class="gallery-image"><img src="assets/screenshots/desktop-artist.png" alt="PinkPantheress artist page" loading="lazy"></span>
+          <span class="caption"><strong>Artist</strong><span class="icon fullscreen-icon" aria-hidden="true"></span></span>
+        </a>
+        <a class="gallery-item" href="assets/screenshots/desktop-visualizer.png" data-category="desktop" aria-label="Open Visualizer screenshot">
+          <span class="gallery-image"><img src="assets/screenshots/desktop-visualizer.png" alt="Full-screen red visualizer" loading="lazy"></span>
+          <span class="caption"><strong>Visualizer</strong><span class="icon fullscreen-icon" aria-hidden="true"></span></span>
+        </a>
+        <a class="gallery-item" href="assets/screenshots/compact-albums.png" data-category="compact" aria-label="Open Compact screenshot">
+          <span class="gallery-image"><img src="assets/screenshots/compact-albums.png" alt="Album library in a compact blue window" loading="lazy"></span>
+          <span class="caption"><strong>Compact</strong><span class="icon fullscreen-icon" aria-hidden="true"></span></span>
+        </a>
+        <a class="gallery-item" href="assets/screenshots/compact-tall.png" data-category="compact" aria-label="Open Tall screenshot">
+          <span class="gallery-image"><img src="assets/screenshots/compact-tall.png" alt="Album library in a tall red window" loading="lazy"></span>
+          <span class="caption"><strong>Tall</strong><span class="icon fullscreen-icon" aria-hidden="true"></span></span>
+        </a>
+        <a class="gallery-item" href="assets/screenshots/handheld-home.png" data-category="handheld" aria-label="Open Handheld screenshot">
+          <span class="gallery-image"><img src="assets/screenshots/handheld-home.png" alt="Home screen on the handheld" loading="lazy"></span>
+          <span class="caption"><strong>Handheld</strong><span class="icon fullscreen-icon" aria-hidden="true"></span></span>
+        </a>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer wrap">
+    <a class="brand" href="#"><img src="assets/mark.png" width="30" height="30" alt="">musicOS</a>
+    <button class="pill" id="motion-toggle" type="button" aria-pressed="false"><span class="icon motion-icon" aria-hidden="true"></span>Reduced Motion</button>
+    <a class="pill" href="https://github.com/HenryTheAddict/MusicOS">GitHub</a>
+  </footer>
+
+  <dialog id="lightbox" class="lightbox" aria-labelledby="lightbox-title">
+    <div class="dialog-header">
+      <h2 id="lightbox-title">Screenshot</h2>
+      <form method="dialog"><button class="pill" type="submit" autofocus>Close</button></form>
+    </div>
+    <img id="lightbox-image" alt="">
+    <div class="lightbox-controls">
+      <button class="pill" id="gallery-prev" type="button" aria-label="Previous screenshot"><span class="icon prev-icon" aria-hidden="true"></span></button>
+      <span id="gallery-position" aria-live="polite"></span>
+      <button class="pill" id="gallery-next" type="button" aria-label="Next screenshot"><span class="icon next-icon" aria-hidden="true"></span></button>
+    </div>
+  </dialog>
+</body>
+</html>
