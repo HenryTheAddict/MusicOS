@@ -1631,6 +1631,34 @@ strong {
   margin: 0 0 1rem;
 }
 
+.duplicate-dialog {
+  width: min(38rem, 90vw);
+  max-width: none;
+  max-height: 85vh;
+}
+.duplicate-groups {
+  display: grid;
+  gap: .75rem;
+  margin: 1rem 0;
+  max-height: 48vh;
+  overflow: auto;
+}
+.duplicate-groups fieldset {
+  border: 1px solid #12202a40;
+  border-radius: .75rem;
+  min-width: 0;
+}
+.duplicate-groups label {
+  display: flex;
+  align-items: flex-start;
+  gap: .6rem;
+  padding: .4rem 0;
+}
+.duplicate-groups small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
 .queue-panel {
   display: flex;
   flex-direction: column;

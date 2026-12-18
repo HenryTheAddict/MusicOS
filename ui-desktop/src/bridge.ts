@@ -139,6 +139,7 @@ type Commands = {
   library_ready: {args:undefined;result:void};
   bootstrap_state: {args:undefined;result:Omit<Bootstrap,"library">};
   refresh_library: { args: undefined; result: Library };
+  remove_duplicate_tracks: { args: { trackIds: number[] }; result: number };
   save_preferences: { args: { preferences: Preferences }; result: Preferences };
   playback: { args: { action: PlaybackAction }; result: Playback };
   library_task: {

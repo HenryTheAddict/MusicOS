@@ -47,7 +47,29 @@ pub fn list(repo: &LocalLibraryRepository) -> Result<Vec<Collection>> {
     }
     let tracks=repo.snapshot(&Default::default())?.tracks;
     for s in read_sparks(repo.db_path())? { items.push(Collection { updated_at:0,last_added_order:None,id:s.id.clone(), name:s.definition.name.clone(), track_ids:s.definition.evaluate(&tracks).iter().map(|t|t.id).collect(), spark:Some(s.definition),kind:"rule".into(),description:String::new(),artwork:None,target_count:None,artwork_choice:cover_choice(repo,&s.id)? }); }
-    for item in crate::audio_collections::list(repo.db_path())? {items.push(Collection{updated_at:item.updated_at,last_added_order:None,id:item.id,name:item.name,track_ids:item.track_ids,spark:None,kind:"audio".into(),description:item.description,artwork:None,target_count:Some(item.generation.target_count),artwork_choice:Some(item.artwork_choice)});}
+    let audio_collections = crate::audio_collections::list(repo.db_path())?;
+    if !audio_collections.is_empty() {
+        let hidden = connection
+            .prepare("SELECT id FROM tracks WHERE deleted_at IS NOT NULL")?
+            .query_map([], |row| row.get::<_, i64>(0))?
+            .collect::<rusqlite::Result<std::collections::HashSet<_>>>()?;
+        for mut item in audio_collections {
+            item.track_ids.retain(|id| !hidden.contains(id));
+            items.push(Collection {
+                updated_at: item.updated_at,
+                last_added_order: None,
+                id: item.id,
+                name: item.name,
+                track_ids: item.track_ids,
+                spark: None,
+                kind: "audio".into(),
+                description: item.description,
+                artwork: None,
+                target_count: Some(item.generation.target_count),
+                artwork_choice: Some(item.artwork_choice),
+            });
+        }
+    }
     for item in &mut items {
         use rusqlite::OptionalExtension;
         let saved=connection.query_row("SELECT updated_at FROM desktop_collection_modified_v1 WHERE id=?",[&item.id],|r|r.get::<_,i64>(0)).optional()?;

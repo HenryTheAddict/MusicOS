@@ -13,6 +13,7 @@ import type {MetadataEntry} from './MetadataWorkspace';
 import {captureBackPage,savedBackTheme,useBackSwipe,type BackArtwork,type BackTheme} from './useBackSwipe';
 import Onboarding from './Onboarding';
 import LibraryEmptyState from './LibraryEmptyState';
+import DuplicateDetectorDialog from './DuplicateDetectorDialog';
 import {product} from './product';
 import {Wordmark} from './Wordmark';
 import {dropImportSource} from './importDestination';
@@ -1254,7 +1255,9 @@ export default function App() {
   ) as Scope;
   return (<SongPreviewProvider preferences={preferences} active={miniMode==='normal'&&!visualizerOpen}><><ViewActivity active={!visualizerOpen}>
     {miniMode!=='normal'&&(<div className="app-shell mini-shell" inert={visualizerOpen} style={{...playingStyle,background:"transparent"}} data-theme-mode={look.mode==='system'?(systemDark?'dark':'light'):look.mode}><MiniPlayer onViewChange={view=>{if(view!=='lyrics')changePreferences({...preferences,mini_player_view:view==='queue'?'queue':'artwork'});}} density={preferences.mini_player_density??"standard"} player={player} cover={playingCover} bpm={player.track?tempos.get(player.track.id):undefined} mode={miniMode} onMode={mode=>void changeMini(mode)} onAction={run} onFavorite={()=>{if(player.track)favorite(player.track);}} onAlbum={()=>void showPlaying('album')} onQueue={()=>void changeMini(miniMode==='queue'?'tall':'queue')} onMenuResize={async open=>{if(native)await call('mini_player',{mode:miniMode,menuOpen:open,pinned:miniPinned});}} pinned={miniPinned} onPin={()=>void toggleWindowPin()} onWindowError={setError} items={nowActions}/>{error&&<button className="mini-player-error" onClick={()=>{void changeMini('normal');}}>{error} · Return to musicOS</button>}</div>)}
-    <KeepView className="main-view" active={miniMode==='normal'}>{miniMode==='normal'&&<div
+    <KeepView className="main-view" active={miniMode==='normal'}>
+    <DuplicateDetectorDialog tracks={library.tracks} enabled={!loading&&!onboardingOpen&&!visualizerOpen&&miniMode==='normal'} onRemoved={() => void refresh()}/>
+    {miniMode==='normal'&&<div
       className="app-shell adaptive-shell" inert={visualizerOpen} ref={shell.root} data-layout={shell.layout} data-audio-sidebar={dockedAudio||undefined}
       style={{'--playing-favorite-tone':playingPalette?.accent??'var(--accent)'} as CSSProperties}
       data-size={preferences.interface_percent}
