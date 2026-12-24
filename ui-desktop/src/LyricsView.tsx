@@ -1,5 +1,5 @@
 import {useLyricGlow} from './useLyricGlow';
-import {lyricWordSegments,lyricWordEnd,lyricWordActive,wordProgress} from './lyricWords';
+import {thinTracking,lyricWordSegments,lyricWordEnd,lyricWordActive,wordProgress} from './lyricWords';
 import {useLyricFollow} from './useLyricFollow';
 import {appleCall} from './AppleEnrichment';
 import './lyrics.css';
@@ -68,7 +68,8 @@ export default function LyricsView({track,player,active,onSeek,onPlay,onEdit,var
  const displayedKey=useRef(''),displayedDoc=useRef(doc);if(displayedDoc.current!==doc){displayedDoc.current=doc;displayedKey.current='';}
  useLayoutEffect(()=>{
   if(!active||!current||!doc?.lines.length)return;
-  let frame=0,off:undefined|(()=>void),lastPane:string|undefined;
+  let frame=0,cue=0,off:undefined|(()=>void),lastPane:string|undefined;
+  const edges=doc.lines.flatMap(line=>line.end_ms===undefined?[line.start_ms]:[line.start_ms,line.end_ms]).sort((a,b)=>a-b);
   let words:{node:HTMLElement;start:number;end:number|undefined;progress:number;active:boolean;sung:boolean}[]=[];
   const update=()=>{
    if(document.hidden)return;
@@ -88,18 +89,11 @@ export default function LyricsView({track,player,active,onSeek,onPlay,onEdit,var
    for(const word of words){
     const progress=Math.round(wordProgress(word.start,word.end,lyricTime)*1000)/10;
     if(progress!==word.progress){
-     const feather=progress>0&&progress<100,previous=word.progress>0&&word.progress<100;
+     // The wipe is the only thing that moves. Both weights are already laid out.
      word.node.style.setProperty('--word-progress',`${progress}%`);
-     if(variant==='full'){
-      const sung=progress/100;
-      const eased=sung*sung*(3-2*sung);
-      word.node.style.setProperty('--word-paint-position',feather?String(sung):'.5');
-      word.node.style.setProperty('--word-weight',String(Math.round(300+eased*400)));
-      word.node.style.setProperty('--word-ink',String(.82+eased*.18));
-     }
-     if(word.progress<0||previous!==feather){
-      word.node.style.setProperty('--word-feather',feather?'8%':'0%');
-      if(variant==='full')word.node.style.setProperty('--word-paint-feather',feather?'.08':'0');
+     if(variant!=='full'){
+      const feather=progress>0&&progress<100;
+      if(word.progress<0||feather!==(word.progress>0&&word.progress<100))word.node.style.setProperty('--word-feather',feather?'8%':'0%');
      }
      word.progress=progress;
     }
@@ -110,13 +104,19 @@ export default function LyricsView({track,player,active,onSeek,onPlay,onEdit,var
    if(words.length)glowTick.current(lyricTime);
    const key=`${track?.id}:${lyricIndex(doc,pos)}:${activeLyricIndices(doc,pos).join(',')}:${lyricPauseAt(pauses,pos)?.before??''}`;
    if(key!==displayedKey.current){displayedKey.current=key;setPosition(pos);}
+   clearTimeout(cue);
    if(value.playing&&words.length&&!frame)frame=requestAnimationFrame(()=>{frame=0;update();});
+   else if(value.playing&&!words.length&&value.speed>0){
+    // Without words to paint there is no frame loop, so wake exactly when the next line starts.
+    const next=edges.find(edge=>edge>lyricTime);
+    if(next!==undefined&&next-lyricTime<=500*value.speed)cue=window.setTimeout(update,(next-lyricTime)/value.speed+1);
+   }
   };
-  const visibility=()=>{off?.();off=undefined;cancelAnimationFrame(frame);frame=0;if(!document.hidden){off=subscribePlaybackClock(update);update();}};
+  const visibility=()=>{off?.();off=undefined;clearTimeout(cue);cancelAnimationFrame(frame);frame=0;if(!document.hidden){off=subscribePlaybackClock(update);update();}};
   updateClock.current=update;
   visibility();
   document.addEventListener('visibilitychange',visibility);
-  return()=>{updateClock.current=null;off?.();cancelAnimationFrame(frame);document.removeEventListener('visibilitychange',visibility);};
+  return()=>{updateClock.current=null;off?.();clearTimeout(cue);cancelAnimationFrame(frame);document.removeEventListener('visibilitychange',visibility);};
  },[active,current,player.is_playing,track?.id,doc,pauses,variant]);
 
  const index=doc&&current?lyricIndex(doc,position):-1,activeLines=doc&&current&&!pause?activeLyricIndices(doc,position):[],activeKey=activeLines.join(','),activeSet=new Set(activeLines),focusLines=activeLines.length?activeLines:[Math.max(0,index)];
@@ -158,9 +158,12 @@ export default function LyricsView({track,player,active,onSeek,onPlay,onEdit,var
   if(!active||variant!=='full')return;
   const words=Array.from(scroll.current?.querySelectorAll<HTMLElement>('.lyric-word,.lyric-line-ink')??[]);
   const singleRun=words.map(word=>word.getClientRects().length===1);
+  const tracking=thinTracking(words);
   for(const [i,word] of words.entries()){
-   if(singleRun[i])word.dataset.weightText=word.textContent??'';
-   else delete word.dataset.weightText;
+   if(singleRun[i]){
+    word.dataset.weightText=word.textContent??'';
+    word.style.setProperty('--thin-tracking',tracking(word.textContent??''));
+   }else delete word.dataset.weightText;
   }
   return()=>{for(const word of words)delete word.dataset.weightText;};
  },[active,variant,doc,layoutEpoch]);

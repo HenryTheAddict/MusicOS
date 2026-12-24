@@ -35,6 +35,7 @@ export function useLyricGlow(pane:RefObject<HTMLElement|null>,scroll:RefObject<H
     }
    }
    const base=root.getBoundingClientRect(),box=viewport.getBoundingClientRect(),style=getComputedStyle(source);bounds={top:box.top,bottom:box.bottom};
+   layer.dataset.scheme=style.colorScheme==='dark'?'dark':'light';
    for(const key of ['--ink','--accent'])layer.style.setProperty(key,style.getPropertyValue(key));
    for(const line of viewport.querySelectorAll<HTMLElement>('.lyric-line[data-current=true]')){
     if(!line.querySelector('.lyric-word'))continue;observer.observe(line);

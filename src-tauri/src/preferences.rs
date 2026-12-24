@@ -45,6 +45,7 @@ pub struct Preferences {
     pub onboarding_version: u32,
     pub mini_player_view: String,
     pub mini_player_density: String,
+    pub mini_player_cover_colors: bool,
     pub now_playing_artwork_action: String,
     pub player_background: String,
     pub display_name: String,
@@ -79,6 +80,7 @@ impl Default for Preferences {
             onboarding_version: 0,
             mini_player_view: "artwork".into(),
             mini_player_density: crate::product::config().defaults.mini_player_density.clone(),
+            mini_player_cover_colors: true,
             now_playing_artwork_action: "album".into(),
             player_background: "flowing".into(),
             display_name: String::new(),
@@ -199,6 +201,7 @@ pub fn load_from(path: &Path, legacy: Option<&Path>) -> Preferences {
             }
             p.onboarding_version=v.get("onboarding_version").and_then(|n|n.as_u64()).unwrap_or(crate::product::config().onboarding.version as u64).min(crate::product::config().onboarding.version as u64) as u32;
             if let Some(s)=v["mini_player_density"].as_str(){p.mini_player_density=s.into();}
+            if let Some(b)=v["mini_player_cover_colors"].as_bool(){p.mini_player_cover_colors=b;}
             if let Some(s)=v["mini_player_view"].as_str(){p.mini_player_view=s.into();}
             if let Some(s)=v["now_playing_artwork_action"].as_str(){p.now_playing_artwork_action=s.into();}
             if let Some(s) = v["display_name"].as_str() {
@@ -481,6 +484,7 @@ mod tests {
 #[cfg(test)]
 mod density_tests {
  use super::*;
+ #[test]fn mini_player_cover_colors_start_on_and_stay_off_once_turned_off(){let root=tempfile::tempdir().unwrap();let path=root.path().join("prefs.json");std::fs::write(&path,r#"{"display_name":"Listener"}"#).unwrap();let mut value=load_from(&path,None);assert!(value.mini_player_cover_colors);value.mini_player_cover_colors=false;atomic_write_json(&path,&value).unwrap();assert!(!load_from(&path,None).mini_player_cover_colors);}
  #[test]fn compact_density_round_trips_without_inventing_a_name(){let root=tempfile::tempdir().unwrap();let path=root.path().join("prefs.json");let initial=load_from(&path,None);assert!(initial.display_name.is_empty());assert_eq!(initial.mini_player_density,"standard");std::fs::write(&path,r#"{"mini_player_density":"compact","display_name":"Zoë","mini_player_view":"queue"}"#).unwrap();let value=load_from(&path,None);assert_eq!(value.mini_player_density,"compact");assert_eq!(value.display_name,"Zoë");assert_eq!(value.mini_player_view,"queue");atomic_write_json(&path,&value).unwrap();assert_eq!(load_from(&path,None),value);std::fs::write(&path,r#"{"mini_player_density":"slim"}"#).unwrap();assert_eq!(load_from(&path,None).mini_player_density,"standard");}
 }
 

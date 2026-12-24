@@ -16,6 +16,26 @@ fn revision(name: &str, ids: &[i64]) -> String {
         Sha256::digest(serde_json::to_vec(&(name, ids)).unwrap())
     )
 }
+/// Every playlist order a phone saved with repeated songs, which the playlist table cannot hold.
+pub fn sequences(path: &Path) -> Result<std::collections::HashMap<i64, (String, Vec<i64>)>> {
+    let c = connection(path)?;
+    let rows = c
+        .prepare("SELECT playlist_id,base,ids FROM desktop_companion_sequences_v1")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    rows.into_iter()
+        .map(|(id, base, ids)| Ok((id, (base, serde_json::from_str(&ids)?))))
+        .collect()
+}
+/// Keeps repeated songs after a playlist is rearranged on this computer.
+pub fn save_sequence(path: &Path, id: i64, name: &str, unique: &[i64], ids: &[i64]) -> Result<()> {
+    connection(path)?.execute(
+        "INSERT INTO desktop_companion_sequences_v1 VALUES (?,?,?) ON CONFLICT(playlist_id) DO UPDATE SET base=excluded.base,ids=excluded.ids",
+        params![id, revision(name, unique), serde_json::to_string(ids)?],
+    )?;
+    Ok(())
+}
+#[cfg(test)]
 pub fn sequence(path: &Path, id: i64, name: &str, ids: Vec<i64>) -> Result<Vec<i64>> {
     let c = connection(path)?;
     let stored: Option<(String, String)> = c

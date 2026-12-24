@@ -76,6 +76,7 @@ export interface Preferences {
   trackpad_feedback?:import('./haptics').FeedbackSettings;
   mini_player_density?:"standard"|"compact"|"wide";
   mini_player_view?:"artwork"|"queue";
+  mini_player_cover_colors?:boolean;
   player_background?:"solid"|"flowing";
   now_playing_artwork_action?:"album"|"mini_player"|"artwork";
   appearance?:Appearance;
@@ -268,7 +269,7 @@ export type IntegrationRequest =
   | { action: "disconnect_lastfm" };
 
 export interface ICloudCopy {device:string;name:string;songs:number;updated:number;current:boolean}
-export interface ICloudStatus {phase:'idle'|'syncing'|'error';automatic:boolean;connected:boolean;detected:boolean;folder:string|null;last_saved:number|null;copies:ICloudCopy[];completed:number;total:number;message:string|null}
+export interface ICloudStatus {phase:'idle'|'syncing'|'error';automatic:boolean;connected:boolean;detected:boolean;folder:string|null;last_saved:number|null;copies:ICloudCopy[];completed:number;total:number;waiting:number;message:string|null}
 export type ICloudRequest =
   | {action:'status'} | {action:'connect';folder?:string} | {action:'automatic';enabled:boolean}
   | {action:'sync'}

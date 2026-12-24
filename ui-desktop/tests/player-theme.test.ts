@@ -1,6 +1,6 @@
 import {expect,test} from 'vitest';
 import {themePalette,defaultAppearance,contrast} from '../src/appearance';
-import {transportTones} from '../src/playerTheme';
+import {coverPalette,transportTones} from '../src/playerTheme';
 test('two-tone transport follows the design hue and stays readable in both appearances',()=>{
  for(const mode of ['light','dark'] as const){
   const colors=[];
@@ -22,4 +22,16 @@ test('extreme custom themes keep a distinct outline and readable fill',()=>{
   expect(contrast(tones.stroke,p.background)).toBeGreaterThanOrEqual(3);
   expect(tones.fill).not.toBe(tones.stroke);
  }
+});
+test('cover colors come from the artwork, stay readable, and leave gray covers gray',()=>{
+ expect(coverPalette(null)).toBeNull();
+ const art=(accent:string,blob:string,swatches?:string[])=>({background:'#ffffff',accent,blob,text:'#12202a',swatches});
+ const covers=[art('#20574d','#55937a',['#1a6944','#dea72b','#23589a']),art('#660000','#ff5555'),art('#666600','#ffff66'),art('#000066','#9999ff'),art('#006666','#55ffff',['#ffffff','#000000','#00ffff'])];
+ for(const cover of covers){
+  const p=coverPalette(cover)!;
+  for(const surface of [p.background,p.blob]){expect(contrast(p.text,surface)).toBeGreaterThanOrEqual(5.5);expect(contrast(p.accent,surface)).toBeGreaterThanOrEqual(4.5);}
+ }
+ expect(new Set(covers.map(cover=>coverPalette(cover)!.background)).size).toBe(covers.length);
+ const gray=coverPalette(art('#333333','#cccccc',['#000000','#808080','#ffffff']))!;
+ for(const color of [gray.background,gray.blob]){const c=[1,3,5].map(i=>parseInt(color.slice(i,i+2),16));expect(Math.max(...c)-Math.min(...c)).toBeLessThan(14);}
 });

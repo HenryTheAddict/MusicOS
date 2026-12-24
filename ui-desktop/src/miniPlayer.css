@@ -160,3 +160,8 @@
 .mini-player[data-density=standard] .mini-player-art{width:min(100%,calc(var(--mini-player-height,100dvh) - 126px));}
 .mini-player .player-view-cycle>.icon{width:22px;height:22px;}
 .retained-panel-lyrics{display:flex;flex:1;min-height:0;}.retained-panel-lyrics[hidden]{display:none;}.retained-panel-lyrics>.lyrics-pane{flex:1;min-height:0;}
+/* Colors only: the cover tints the same layout in every size and view. The
+   repeated class outranks the dark theme and Settings preview surfaces. */
+[data-cover-colors] .mini-player.mini-player.mini-player{--ink:#faf6f0;--icon-fill:#faf6f0;--icon-stroke:#faf6f0;--control-surface:color-mix(in srgb,var(--ink) 12%,transparent);color:var(--ink);background:var(--surface-color) linear-gradient(165deg,var(--surface-color) 25%,var(--blob-color));}
+[data-cover-colors] .mini-player .progress-rail{background:color-mix(in srgb,var(--ink) 26%,transparent);}
+[data-cover-colors] .mini-player .mini-actions-popover{background:var(--surface-color);}

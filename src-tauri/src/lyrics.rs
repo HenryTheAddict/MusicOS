@@ -607,6 +607,37 @@ fn save(
     tx.commit()?;
     response(c, id, Some(doc), Some(source), "ready")
 }
+/// Lyrics chosen or edited in musicOS, as stored. Provider results are looked up on each device.
+pub(crate) fn chosen(db: &Path) -> Result<Vec<(i64, Document, String)>> {
+    let c = store(db)?;
+    let mut query = c.prepare("SELECT track_id,document,source FROM selections WHERE document IS NOT NULL AND source IS NOT NULL")?;
+    let rows = query
+        .query_map([], |r| Ok((r.get(0)?, r.get::<_, String>(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(id, doc, source)| Some((id, serde_json::from_str(&doc).ok()?, source)))
+        .collect())
+}
+/// Saves lyrics from another device through the normal history, so they can be undone.
+pub(crate) fn adopt(db: &Path, id: i64, lyrics: Option<(Document, &str)>) -> Result<()> {
+    let mut c = store(db)?;
+    let (revision, before, before_source) = current(&c, id)?;
+    match lyrics {
+        Some((doc, source)) => {
+            let source = serde_json::from_str(source)?;
+            save(&mut c, id, revision, doc, source)?;
+        }
+        None if before.is_some() => {
+            let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            tx.execute("INSERT INTO history(track_id,at,before_doc,before_source,after_doc,after_source,revision) VALUES(?,?,?,?,NULL,NULL,?)",params![id,now(),before,before_source,revision+1])?;
+            tx.execute("UPDATE selections SET revision=revision+1,document=NULL,source=NULL WHERE track_id=?", [id])?;
+            tx.commit()?;
+        }
+        None => {}
+    }
+    Ok(())
+}
 fn apple_response(c:&Connection,id:i64,doc:Document)->Result<Response> {
     response(c,id,Some(doc),Some(Source{kind:"apple".into(),label:"Apple Music".into(),url:None,provider_id:None}),"ready")
 }

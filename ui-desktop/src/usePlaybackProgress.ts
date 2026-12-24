@@ -18,8 +18,13 @@ export function usePlaybackProgress({clock,position,maximum,draft=null}:{clock?:
  useLayoutEffect(()=>{
   if(!interpolate||anchor>=maximum)return;
   const source={receivedAt,position:anchor,speed,correction,playing:true,trackId};
+  // A quarter pixel on a 1,000 pixel bar, or the next second on the clock. Anything finer costs
+  // a render without showing.
+  const step=Math.min(.25,maximum/4000);
+  let shown=-1;
   let frame=requestAnimationFrame(function draw(at){
-   setFrameTime(at);
+   const next=sourcePosition(source,at);
+   if(shown<0||Math.abs(next-shown)>=step||Math.floor(next)!==Math.floor(shown)||next>=maximum){shown=next;setFrameTime(at);}
    if(at-receivedAt<SOURCE_LOOKAHEAD_MS&&sourcePosition(source,at)<maximum)frame=requestAnimationFrame(draw);
   });
   return()=>cancelAnimationFrame(frame);

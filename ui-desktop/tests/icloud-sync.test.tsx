@@ -7,7 +7,7 @@ vi.mock('../src/components',()=>({Icon:()=>null}));
 vi.mock('../src/bridge',()=>({call:mocks.call,native:true,errorText:String,subscribe:()=>Promise.resolve(()=>{})}));
 vi.mock('@tauri-apps/plugin-dialog',()=>({open:mocks.open}));
 import ICloudSync from '../src/ICloudSync';
-const idle:ICloudStatus={phase:'idle',automatic:false,connected:false,detected:true,folder:null,last_saved:null,copies:[],completed:0,total:0,message:null};
+const idle:ICloudStatus={phase:'idle',automatic:false,connected:false,detected:true,folder:null,last_saved:null,copies:[],completed:0,total:0,waiting:0,message:null};
 const phone={device:'3F2504E0-4F89-41D3-9A0C-0305E82C3301',name:'Henry’s iPhone',songs:42,updated:1_790_000_000,current:false};
 const connected:ICloudStatus={...idle,connected:true,folder:'iCloud Drive',copies:[phone,{...phone,device:'A',name:'This Mac',current:true}]};
 afterEach(()=>{cleanup();mocks.call.mockReset();mocks.open.mockReset();});
