@@ -1,3 +1,4 @@
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -33,17 +34,22 @@ pub fn export_m3u(
 }
 
 pub fn import_m3u(repository: &LocalLibraryRepository, path: &Path) -> Result<M3uImportResult> {
-    let body =
-        fs::read_to_string(path).with_context(|| format!("reading playlist {}", path.display()))?;
+    let bytes = fs::read(path).with_context(|| format!("reading playlist {}", path.display()))?;
+    // Plain .m3u files are often Latin-1, where every byte is the character with the same number.
+    let body = String::from_utf8(bytes)
+        .unwrap_or_else(|error| error.into_bytes().iter().map(|byte| char::from(*byte)).collect());
     let db=musicos_init::database::Db::open(&repository.db_path().to_string_lossy())?;
-    let tracks = db.get_tracks()?;
-    let playlist_name = path
-        .file_stem()
-        .and_then(|value| value.to_str())
-        .unwrap_or("Imported playlist");
-    let playlist = repository.create_playlist(playlist_name)?;
+    let tracks: HashMap<PathBuf, i64> = db
+        .get_tracks()?
+        .into_iter()
+        .map(|track| {
+            let path = PathBuf::from(track.path);
+            (path.canonicalize().unwrap_or(path), track.id)
+        })
+        .collect();
     let base = path.parent().unwrap_or_else(|| Path::new("."));
     let mut ids = Vec::new();
+    let mut seen = HashSet::new();
     let mut missing = Vec::new();
     for line in body.trim_start_matches('\u{feff}').lines().map(str::trim) {
         if line.is_empty() || line.starts_with('#') {
@@ -55,18 +61,34 @@ pub fn import_m3u(repository: &LocalLibraryRepository, path: &Path) -> Result<M3
             base.join(line)
         };
         let canonical = candidate.canonicalize().unwrap_or(candidate);
-        if let Some(track) = tracks.iter().find(|track| {
-            Path::new(&track.path)
-                .canonicalize()
-                .unwrap_or_else(|_| PathBuf::from(&track.path))
-                == canonical
-        }) {
-            if !ids.contains(&track.id){ids.push(track.id);}
-        } else {
-            missing.push(canonical);
+        match tracks.get(&canonical) {
+            Some(id) if seen.insert(*id) => ids.push(*id),
+            Some(_) => {}
+            None => missing.push(canonical),
         }
     }
-    repository.add_tracks(playlist.id, &ids)?;
+    // Create the playlist only once the file has been read, and never add to one that exists.
+    let taken: HashSet<String> = db.get_playlists()?.into_iter().map(|p| p.name).collect();
+    let stem: String = path
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("Imported playlist")
+        .chars()
+        .take(110)
+        .collect();
+    let mut name = stem.clone();
+    let mut suffix = 2;
+    while taken.contains(&name) {
+        name = format!("{stem} {suffix}");
+        suffix += 1;
+    }
+    let playlist = repository.create_playlist(&name)?;
+    if let Err(error) = repository.add_tracks(playlist.id, &ids) {
+        repository.delete_playlist(playlist.id)?;
+        return Err(error);
+    }
     Ok(M3uImportResult {
         playlist_id: playlist.id,
         imported: ids.len(),

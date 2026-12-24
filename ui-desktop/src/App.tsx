@@ -38,7 +38,7 @@ import ActionSurface from './ActionSurface';
 import useSparkRecommendations from './useSparkRecommendations';
 import FavoriteButton from './FavoriteButton';
 import OverflowLabel from './OverflowLabel';
-import {playerTheme} from './playerTheme';
+import {coverPalette,miniCoverColors,playerTheme} from './playerTheme';
 import {invalidateDisplay,type LibraryChanged} from './displayData';
 import {KeepView,ViewActivity} from './ViewScope';
 import {captureAlbumCover,captureAlbumReturn,captureArtistCover,captureArtistReturn,captureLibraryToolbar} from './albumTransitions';
@@ -565,6 +565,7 @@ export default function App() {
     player.track?.cover_art_path;
   const [playingArtwork,setPlayingArtwork]=useState<(BackArtwork&{epoch:number})|null>(null);
   const playingArtPalette=playingArtwork?.result?.palette??null;
+  const coverMini=miniCoverColors(preferences);
   const playingThemeRequest=JSON.stringify([[playingCover??null,null],playingAlbum?.track_ids[0]??player.track?.id]);
   function swipeThemeKey(page:Route|undefined){
     if(!page||look.source!=='artwork')return '';
@@ -573,15 +574,17 @@ export default function App() {
   const previousRoute=navigation.history.at(-1);
   useEffect(()=>{
     let gone=false;
-    if(loading||look.source!=='artwork'){setPlayingArtwork(null);return;}
+    if(loading||(look.source!=='artwork'&&!coverMini)){setPlayingArtwork(null);return;}
     const [paths,id]=JSON.parse(playingThemeRequest) as [(string|null)[],number|null];
     void resolveArtworkTheme(paths,id??undefined).then(result=>{
       if(!gone&&(result||id===null))setPlayingArtwork(result?{result,request:playingThemeRequest,epoch:themeEpoch}:null);
     });
     return()=>{gone=true;};
-  },[loading,look.source,playingThemeRequest,themeEpoch]);
+  },[loading,look.source,coverMini,playingThemeRequest,themeEpoch]);
   const playingPalette=useMemo(()=>themePalette(look,playingArtPalette,systemDark),[look.mode,look.source,look.accent,look.saturation,look.tint,playingArtPalette,systemDark]);
   const playingStyle=useMemo(()=>playerTheme(playingPalette),[playingPalette]);
+  const miniArt=coverMini?playingArtPalette??(player.track?null:artPalette):null;
+  const miniStyle=useMemo(()=>miniArt?playerTheme(coverPalette(miniArt)):null,[miniArt]);
   const appliedPlayerTheme=useRef<{appearance:string;palette:Palette|null}|null>(null);
   useLayoutEffect(()=>{
     const previous=appliedPlayerTheme.current,root=document.documentElement;
@@ -1254,7 +1257,7 @@ export default function App() {
       : route.view
   ) as Scope;
   return (<SongPreviewProvider preferences={preferences} active={miniMode==='normal'&&!visualizerOpen}><><ViewActivity active={!visualizerOpen}>
-    {miniMode!=='normal'&&(<div className="app-shell mini-shell" inert={visualizerOpen} style={{...playingStyle,background:"transparent"}} data-theme-mode={look.mode==='system'?(systemDark?'dark':'light'):look.mode}><MiniPlayer onViewChange={view=>{if(view!=='lyrics')changePreferences({...preferences,mini_player_view:view==='queue'?'queue':'artwork'});}} density={preferences.mini_player_density??"standard"} player={player} cover={playingCover} bpm={player.track?tempos.get(player.track.id):undefined} mode={miniMode} onMode={mode=>void changeMini(mode)} onAction={run} onFavorite={()=>{if(player.track)favorite(player.track);}} onAlbum={()=>void showPlaying('album')} onQueue={()=>void changeMini(miniMode==='queue'?'tall':'queue')} onMenuResize={async open=>{if(native)await call('mini_player',{mode:miniMode,menuOpen:open,pinned:miniPinned});}} pinned={miniPinned} onPin={()=>void toggleWindowPin()} onWindowError={setError} items={nowActions}/>{error&&<button className="mini-player-error" onClick={()=>{void changeMini('normal');}}>{error} · Return to musicOS</button>}</div>)}
+    {miniMode!=='normal'&&(<div className="app-shell mini-shell" inert={visualizerOpen} data-cover-colors={miniStyle?true:undefined} style={{...(miniStyle??playingStyle),background:"transparent"}} data-theme-mode={miniStyle?'dark':look.mode==='system'?(systemDark?'dark':'light'):look.mode}><MiniPlayer onViewChange={view=>{if(view!=='lyrics')changePreferences({...preferences,mini_player_view:view==='queue'?'queue':'artwork'});}} density={preferences.mini_player_density??"standard"} player={player} cover={playingCover} bpm={player.track?tempos.get(player.track.id):undefined} mode={miniMode} onMode={mode=>void changeMini(mode)} onAction={run} onFavorite={()=>{if(player.track)favorite(player.track);}} onAlbum={()=>void showPlaying('album')} onQueue={()=>void changeMini(miniMode==='queue'?'tall':'queue')} onMenuResize={async open=>{if(native)await call('mini_player',{mode:miniMode,menuOpen:open,pinned:miniPinned});}} pinned={miniPinned} onPin={()=>void toggleWindowPin()} onWindowError={setError} items={nowActions}/>{error&&<button className="mini-player-error" onClick={()=>{void changeMini('normal');}}>{error} · Return to musicOS</button>}</div>)}
     <KeepView className="main-view" active={miniMode==='normal'}>
     <DuplicateDetectorDialog tracks={library.tracks} enabled={!loading&&!onboardingOpen&&!visualizerOpen&&miniMode==='normal'} onRemoved={() => void refresh()}/>
     {miniMode==='normal'&&<div
@@ -1481,7 +1484,8 @@ export default function App() {
                   error={saveError}
                   cover={playingCover ?? resolvedThemeCover}
                   playback={player}
-                  miniTheme={playingStyle}
+                  miniTheme={miniStyle??playingStyle}
+                  miniCovered={!!miniStyle}
                   onVolume={volume=>run({type:"volume",volume})}
                   palette={palette}
                   audioContent={<AudioAnalysis library={library}/>}

@@ -24,6 +24,12 @@ export async function playlistFile(action:'import'|'export'|'artwork',id?:string
  if(!path||Array.isArray(path))return null;
  return call('playlist_file',{action,id,path});
 }
+/** What an M3U import could not match, short enough to read. */
+export function missingSongs({imported,missing}:{imported:number;missing:string[]}){
+ if(!missing.length)return '';
+ const names=missing.slice(0,3).map(path=>path.split(/[\\/]/).pop()).join(', ');
+ return `Imported ${imported} ${imported===1?'song':'songs'}. ${missing.length} ${missing.length===1?'was':'were'} not in your library: ${names}${missing.length>3?` and ${missing.length-3} more`:''}.`;
+}
 export const PlaylistArtwork=memo(function PlaylistArtwork({item,library}:{item:SavedCollection;library:Library}){
  const tone=useCollectionTone(item.kind==='audio',`${item.artwork_choice}|${item.artwork}|${item.track_ids.join(',')}`);
  const tracks=item.track_ids.map(id=>library.tracks.find(t=>t.id===id)).filter((t):t is Track=>!!t);

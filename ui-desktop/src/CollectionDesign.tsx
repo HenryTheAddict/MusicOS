@@ -3,7 +3,7 @@ import {useEffect,useRef,useState,type ReactNode} from 'react';
 import {call,errorText} from './bridge';
 import {Icon,collectionDuration} from './components';
 import SongSelector from './SongSelector';
-import {playlistFile,PlaylistArtwork} from './PlaylistLibrary';
+import {missingSongs,playlistFile,PlaylistArtwork} from './PlaylistLibrary';
 import type {Library,SavedCollection} from './types';
 const files=import.meta.glob('../../assets/covers/playlists/*.png',{eager:true,query:'?url',import:'default'}) as Record<string,string>;
 const thumbnails=import.meta.glob('../../assets/covers/playlists/thumbnails/*.webp',{eager:true,query:'?url',import:'default'}) as Record<string,string>;
@@ -29,7 +29,7 @@ export default function CollectionCreate({kind,library,items,onChange,onOpen,onC
  const selectedTracks=library.tracks.filter(track=>songs.includes(track.id));
  const draft:SavedCollection={id:'draft',name:name.trim()||'New playlist',track_ids:songs,spark:null,kind:'manual',artwork_choice:choice};
  async function create(){if(busy||!name.trim())return;setBusy(true);setError('');try{const next=await call('collections',{request:{action:'create',name:name.trim(),artwork_choice:choice,track_ids:songs}});onChange(next);const added=next.find(c=>!items.some(old=>old.id===c.id));if(added)onOpen(added);onClose();}catch(e){setError(errorText(e));}finally{setBusy(false);}}
- async function importPlaylist(){if(busy)return;setBusy(true);setError('');try{const result=await playlistFile('import');if(result){onChange(result.items);if(result.missing.length)setError(`Imported ${result.imported} songs. Unmatched entries: ${result.missing.join(', ')}`);else{const added=result.items.find(c=>!items.some(old=>old.id===c.id));if(added)onOpen(added);onClose();}}}catch(e){setError(errorText(e));}finally{setBusy(false);}}
+ async function importPlaylist(){if(busy)return;setBusy(true);setError('');try{const result=await playlistFile('import');if(result){onChange(result.items);if(result.missing.length)setError(missingSongs(result));else{const added=result.items.find(c=>!items.some(old=>old.id===c.id));if(added)onOpen(added);onClose();}}}catch(e){setError(errorText(e));}finally{setBusy(false);}}
  return <dialog ref={dialog} className={`collection-create ${kind==='spark'?'spark-create':''}`} aria-label={kind==='spark'?'Create Sparklist':'Create playlist'} onCancel={e=>{e.preventDefault();onClose();}} onClick={e=>{if(e.target===dialog.current){const r=dialog.current.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)onClose();}}}>
   {kind==='spark'?sparkContent:<form className="playlist-composer" onSubmit={e=>{e.preventDefault();void create();}}>
    <header className="playlist-composer-heading"><span className="playlist-composer-mark"><Icon name="Playlist"/></span><h2>Create playlist</h2><button type="button" className="playlist-close" aria-label="Close playlist creator" onClick={onClose}><Icon name="controlClose"/></button></header>

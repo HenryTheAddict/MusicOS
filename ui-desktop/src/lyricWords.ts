@@ -42,3 +42,26 @@ export function wordGlow(start:number,end:number|undefined,time:number){
  const smooth=(v:number)=>{v=Math.max(0,Math.min(1,v));return v*v*(3-2*v);};
  return .48*smooth((time-start)/attack)*(1-smooth((time-(start+duration-release))/(release+90)));
 }
+
+const spaced=/^[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}\p{M}\p{N}\p{P}\p{S}]+$/u;
+/** Thin letters are narrower than bold ones. Extra tracking spreads the difference so each thin
+ * letter sits under its bold one. Joined scripts keep their own shaping. */
+export function thinTracking(nodes:HTMLElement[]):(text:string)=>string {
+ const node=nodes[0],context=node&&typeof CanvasRenderingContext2D!=='undefined'?document.createElement('canvas').getContext('2d'):null;
+ if(!context)return()=>'0em';
+ const style=getComputedStyle(node),size=parseFloat(style.fontSize),known=new Map<string,string>();
+ return text=>{
+  let value=known.get(text);
+  if(value===undefined){
+   const letters=Array.from(text).length;
+   if(!letters||!size||!spaced.test(text))value='0em';
+   else {
+    context.font=`700 ${size}px ${style.fontFamily}`;const bold=context.measureText(text).width;
+    context.font=`300 ${size}px ${style.fontFamily}`;const thin=context.measureText(text).width;
+    value=`${((bold-thin)/letters/size).toFixed(4)}em`;
+   }
+   known.set(text,value);
+  }
+  return value;
+ };
+}

@@ -60,6 +60,8 @@ pub mod artwork_renditions;
 #[cfg(test)]mod reliability_tests;
 
 pub mod wifi;
+pub mod cloud_ledger;
+pub mod cloud_library;
 pub mod icloud;
 
 pub mod lyrics;

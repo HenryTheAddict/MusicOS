@@ -41,7 +41,7 @@ export default function ICloudSync() {
   const phase = !status ? 'Checking iCloud Drive…'
     : status.phase === 'syncing' ? `Syncing with iCloud Drive…${status.total ? ` ${status.completed} of ${status.total} songs` : ''}`
     : !status.connected ? 'Not connected'
-    : status.last_saved ? `${status.folder} · Synced ${when(status.last_saved)}` : `${status.folder} · Not synced yet`;
+    : status.last_saved ? `${status.folder} · Synced ${when(status.last_saved)}${status.waiting ? ` · ${status.waiting} ${status.waiting === 1 ? 'file' : 'files'} still on the way` : ''}` : `${status.folder} · Not synced yet`;
   return <article className="integration-card icloud-sync">
     <div className="integration-heading"><Icon name="Cloud"/><div><h3>iCloud Drive</h3><p>One library across musicOS on iPhone and your other computers.</p></div>
       <ThemedSwitch label="Keep in sync" checked={status?.automatic ?? false} disabled={!status?.connected || busy} onChange={enabled => void send({action: 'automatic', enabled})}/>
@@ -61,7 +61,7 @@ export default function ICloudSync() {
         {others.map(c => <li key={c.device}><div><strong>{c.name}</strong><span>{c.songs} songs · Updated {when(c.updated)}</span></div></li>)}
       </ul>}
       <details className="integration-setup"><summary><Icon name="Back"/>Manage iCloud Drive</summary><div className="integration-setup-body">
-        <p className="integration-privacy">Songs (in their original quality), cover art, favorites and playlists live in “musicOS Library” in this folder, and changes from every device appear on all of them. Accounts, keys and playback history stay on this computer. On iPhone, choose the same folder in musicOS iCloud settings.</p>
+        <p className="integration-privacy">Songs (in their original quality), cover art, favorites, lyrics, song details, playlists and smart playlists live in “musicOS Library” in this folder. Your computers stay matched: renaming, reordering, removing or deleting a playlist on one does the same on the others. Deleting a song only affects this computer. Sparklists, accounts, keys and playback history stay here. On iPhone, choose the same folder in musicOS iCloud settings.</p>
         <button className="text-link" disabled={busy || !native} onClick={() => void choose()}>Choose another folder…</button>
         <button disabled={busy} onClick={() => void send({action: 'disconnect'})}>Disconnect folder</button>
       </div></details>

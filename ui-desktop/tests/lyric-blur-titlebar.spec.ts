@@ -12,7 +12,7 @@ test('full lyrics progressively blur upcoming cues and clear them during manual 
  await expect(current).toHaveCSS('filter','none');
  await expect(lines.first()).toHaveCSS('filter','none');
  const upcoming=pane.locator('.lyric-line:not([data-current=true],[data-past=true])');
- expect(await upcoming.first().locator('.lyric-word').first().evaluate(el=>getComputedStyle(el,'::after').fontWeight)).toBe('300');
+ expect(await upcoming.first().locator('.lyric-word').first().evaluate(el=>[getComputedStyle(el,'::before').opacity,getComputedStyle(el,'::after').opacity])).toEqual(['1','0']);
  expect(await current.evaluate(el=>getComputedStyle(el,'::before').content)).toBe('none');
  await expect(upcoming).toHaveCount(2);
  await expect(upcoming.first()).toHaveCSS('filter','blur(0.55px)');

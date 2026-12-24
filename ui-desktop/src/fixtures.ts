@@ -171,7 +171,7 @@ const library: Library = {
     },
   ],
 };
-let icloud:ICloudStatus={phase:'idle',automatic:false,connected:false,detected:true,folder:null,last_saved:null,copies:[],completed:0,total:0,message:null};
+let icloud:ICloudStatus={phase:'idle',automatic:false,connected:false,detected:true,folder:null,last_saved:null,copies:[],completed:0,total:0,waiting:0,message:null};
 let integrationStatus = {
   config: { discord_enabled: false, discord_client_id: "", lastfm_enabled: false, lastfm_username: null },
   discord: "Off", lastfm: "Off", queued: 0,

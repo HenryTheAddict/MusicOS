@@ -1,6 +1,10 @@
 //! One musicOS library shared through iCloud Drive. Each device publishes its index in the
 //! format the iPhone app reads, and every device applies the others' changes automatically.
 //! Credentials, playback state and device settings never enter the folder.
+//!
+//! The index also carries a `sync` ledger (see `cloud_ledger`). iPhones and older versions ignore
+//! it; for those, changes are worked out by comparing their index with the previous one.
+use crate::{cloud_ledger::Ledger, cloud_library::Blob};
 use anyhow::{ensure, Context, Result};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
@@ -168,6 +172,10 @@ impl HashCache {
             .filter(|(s, m, _)| *s == size && *m == modified)
             .map(|v| v.2.clone())
     }
+    /// The file's hash, or `None` when it cannot be read right now.
+    pub fn hash_of(&mut self, path: &Path, cancel: &AtomicBool) -> Option<String> {
+        self.hash(path, cancel).ok().map(|asset| asset.hash)
+    }
     fn hash(&mut self, path: &Path, cancel: &AtomicBool) -> Result<Asset> {
         let key = path.to_string_lossy().to_string();
         let stamp = Self::stamp(path).context("A library file is unavailable.")?;
@@ -181,7 +189,7 @@ impl HashCache {
         let (hash, bytes) = sha256_file(path, cancel)?;
         ensure!(
             Self::stamp(path) == Some(stamp),
-            "A music file changed while saving. Try again."
+            "{CHANGED}"
         );
         self.0.insert(key, (stamp.0, stamp.1, hash.clone()));
         Ok(Asset {
@@ -191,6 +199,8 @@ impl HashCache {
         })
     }
 }
+
+const MISMATCH: &str = "An iCloud file did not match its library index. Wait for iCloud Drive to finish and try again.";
 
 /// Copies through a hidden partial file on the destination volume and checks the hash.
 fn copy_verified(
@@ -206,7 +216,7 @@ fn copy_verified(
         let meta = fs::metadata(source)?;
         ensure!(
             meta.is_file() && meta.len() as i64 == expected.bytes,
-            "An iCloud file did not match its library index. Wait for iCloud Drive to finish and try again."
+            "{MISMATCH}"
         );
         // `fs::copy` clones on APFS, Btrfs, XFS and ReFS, so the library and iCloud Drive
         // share one set of disk blocks instead of holding two copies of each song.
@@ -219,7 +229,7 @@ fn copy_verified(
         let (hash, bytes) = sha256_file(&staged, cancel)?;
         ensure!(
             hash == expected.hash && bytes as i64 == expected.bytes,
-            "An iCloud file did not match its library index. Wait for iCloud Drive to finish and try again."
+            "{MISMATCH}"
         );
         fs::rename(&staged, target)?;
         Ok(())
@@ -251,26 +261,68 @@ fn read_manifest(file: &Path, device: &str) -> Result<Manifest> {
     Ok(manifest)
 }
 
-/// Every device's library copy in the folder, newest first. Unreadable copies are skipped.
-pub fn index(folder: &Path) -> Result<Vec<Manifest>> {
-    if !folder.is_dir() {
-        return Ok(vec![]);
+/// Asks macOS to fetch a file older iCloud versions replaced with a `.name.icloud` placeholder.
+/// Newer ones download as soon as the file is opened.
+fn request_download(path: &Path) {
+    let placeholder = path
+        .file_name()
+        .map(|name| path.with_file_name(format!(".{}.icloud", name.to_string_lossy())));
+    if cfg!(target_os = "macos") && placeholder.is_some_and(|p| p.exists()) {
+        let _ = std::process::Command::new("/usr/bin/brctl")
+            .arg("download")
+            .arg(path)
+            .status();
     }
-    let mut copies = vec![];
+}
+
+/// Small verified content from the shared folder, or `None` until iCloud Drive delivers it.
+pub fn blob(folder: &Path, kind: &str, hash: &str) -> Option<Vec<u8>> {
+    if !valid_hash(hash) {
+        return None;
+    }
+    let path = folder.join("Files").join(format!("{kind}-{hash}"));
+    if !path.is_file() {
+        request_download(&path);
+        return None;
+    }
+    if fs::metadata(&path).ok()?.len() > 20 * 1024 * 1024 {
+        return None;
+    }
+    let bytes = fs::read(&path).ok()?;
+    (hex(&Sha256::digest(&bytes)) == hash).then_some(bytes)
+}
+
+/// Every device's library copy in the folder, newest first, and how many could not be read yet.
+pub fn index(folder: &Path) -> Result<(Vec<Manifest>, usize)> {
+    if !folder.is_dir() {
+        return Ok((vec![], 0));
+    }
+    let (mut copies, mut unreadable) = (vec![], 0);
     for entry in fs::read_dir(folder)? {
         let path = entry?.path();
+        if let Some(hidden) = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.strip_prefix('.')?.strip_suffix(".json.icloud"))
+            .filter(|n| valid_device(n))
+        {
+            request_download(&folder.join(format!("{hidden}.json")));
+            unreadable += 1;
+            continue;
+        }
         let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
             continue;
         };
         if path.extension().and_then(|e| e.to_str()) != Some("json") || !valid_device(stem) {
             continue;
         }
-        if let Ok(manifest) = read_manifest(&path, stem) {
-            copies.push(manifest);
+        match read_manifest(&path, stem) {
+            Ok(manifest) => copies.push(manifest),
+            Err(_) => unreadable += 1,
         }
     }
     copies.sort_by(|a, b| b.updated.total_cmp(&a.updated));
-    Ok(copies)
+    Ok((copies, unreadable))
 }
 
 pub fn unix_time(manifest: &Manifest) -> f64 {
@@ -299,17 +351,23 @@ pub struct Upload<'a> {
     pub name: &'a str,
     /// The Wi-Fi sync identity, so iPhones match these songs to ones synced over Wi-Fi.
     pub server: Option<&'a str>,
+    pub ledger: &'a Ledger,
+    /// The shared identity of each song.
+    pub uids: &'a HashMap<i64, String>,
+    /// Chosen lyrics and custom playlist pictures the ledger refers to.
+    pub blobs: &'a BTreeMap<(&'static str, String), Blob>,
 }
 
 /// Publishes the available songs, playlists, favorites, cover art and artist
-/// portraits. Unchanged libraries leave the index untouched.
+/// portraits. Unchanged libraries leave the index untouched. Also returns how many songs could
+/// not be read, for example because they changed while saving; they are published next time.
 pub fn upload(
     folder: &Path,
     request: Upload,
     hashes: &mut HashCache,
     cancel: &AtomicBool,
     progress: &dyn Fn(usize, usize),
-) -> Result<Manifest> {
+) -> Result<(Manifest, usize)> {
     let files = folder.join("Files");
     fs::create_dir_all(&files)?;
     let mut published = BTreeMap::<String, Asset>::new();
@@ -339,6 +397,32 @@ pub fn upload(
         .iter()
         .filter(|t| transferable(t))
         .collect();
+    let mut lyrics = BTreeMap::new();
+    for ((kind, hash), content) in request.blobs {
+        let asset = match content {
+            Blob::Path(path) => publish(path, kind, &mut published).ok(),
+            Blob::Bytes(bytes) => {
+                let asset = Asset {
+                    kind: (*kind).into(),
+                    hash: hash.clone(),
+                    bytes: bytes.len() as i64,
+                };
+                let target = files.join(asset.name());
+                if !target.is_file() {
+                    let staged = files.join(format!(".musicOS-{}.partial", new_device_id()));
+                    fs::write(&staged, bytes)?;
+                    fs::rename(&staged, &target)?;
+                }
+                published.insert(asset.name(), asset);
+                Some(hash.clone())
+            }
+        };
+        if let Some(asset) = asset.filter(|_| *kind == "lyrics") {
+            lyrics.insert(hash.clone(), asset);
+        }
+    }
+    let mut unread = 0;
+    let mut available = HashSet::new();
     let mut rows = vec![];
     for (done, track) in tracks.iter().enumerate() {
         ensure!(
@@ -347,6 +431,20 @@ pub fn upload(
         );
         progress(done, tracks.len());
         let path = Path::new(&track.path);
+        let audio = match publish(path, "audio", &mut published) {
+            Ok(hash) => hash,
+            Err(error) => {
+                // One song being edited or on a disconnected drive must not stop the others.
+                // Anything else, such as a full disk, would fail for every song.
+                let changing = !path.is_file() || hashes_changed(&error);
+                if cancel.load(Ordering::Relaxed) || !changing {
+                    return Err(error);
+                }
+                unread += 1;
+                continue;
+            }
+        };
+        available.insert(track.id);
         let mut row = Map::new();
         row.insert("id".into(), json!(track.id));
         if let Some(server) = request.server {
@@ -376,10 +474,19 @@ pub fn upload(
         row.insert("mime".into(), json!(crate::wifi::mime(path)));
         row.insert("favorited".into(), json!(track.favorited));
         row.insert("play_count".into(), json!(track.play_count));
-        row.insert(
-            "sha256".into(),
-            json!(publish(path, "audio", &mut published)?),
-        );
+        row.insert("sha256".into(), json!(audio));
+        if let Some(uid) = request.uids.get(&track.id) {
+            row.insert("sync_id".into(), json!(uid));
+            if let Some(hash) = request
+                .ledger
+                .lyrics
+                .get(uid)
+                .and_then(|entry| entry.v.as_ref())
+                .and_then(|chosen| lyrics.get(&chosen.sha256))
+            {
+                row.insert("lyrics_sha256".into(), json!(hash));
+            }
+        }
         if let Some(cover) = track.cover_art_path.as_deref().filter(|p| p.is_file()) {
             if let Ok(hash) = publish(cover, "artwork", &mut published) {
                 row.insert("artwork_sha256".into(), json!(hash));
@@ -388,7 +495,6 @@ pub fn upload(
         rows.push(Value::Object(row));
     }
     progress(tracks.len(), tracks.len());
-    let available: HashSet<i64> = tracks.iter().map(|t| t.id).collect();
     let collections: Vec<Value> = request
         .collections
         .iter()
@@ -399,6 +505,11 @@ pub fn upload(
                     "revision": crate::companion_sync::collection_revision(&c.name, &c.track_ids), "complete": ids.len() == c.track_ids.len()});
                 if let Some(choice) = &c.artwork_choice {
                     row["artwork_choice"] = json!(choice);
+                }
+                if c.artwork_choice.as_deref() == Some("custom") {
+                    if let Some(hash) = c.artwork.as_deref().and_then(|path| publish(Path::new(path), "artwork", &mut published).ok()) {
+                        row["artwork_sha256"] = json!(hash);
+                    }
                 }
                 row
             })
@@ -418,7 +529,7 @@ pub fn upload(
         }
     }
     let catalogue = serde_json::to_vec(
-        &json!({"tracks": rows, "collections": collections, "portraits": portraits}),
+        &json!({"tracks": rows, "collections": collections, "portraits": portraits, "sync": request.ledger}),
     )?;
     ensure!(
         catalogue.len() as u64 <= DOCUMENT_LIMIT,
@@ -428,7 +539,7 @@ pub fn upload(
     let assets: Vec<Asset> = published.into_values().collect();
     if let Ok(old) = read_manifest(&remote, request.device) {
         if old.catalogue == catalogue && old.assets == assets && old.name == request.name {
-            return Ok(old);
+            return Ok((old, unread));
         }
     }
     let manifest = Manifest {
@@ -454,28 +565,45 @@ pub fn upload(
     fs::rename(&staged, &remote).inspect_err(|_| {
         let _ = fs::remove_file(&staged);
     })?;
-    Ok(manifest)
+    Ok((manifest, unread))
+}
+
+const CHANGED: &str = "A music file changed while saving. Try again.";
+fn hashes_changed(error: &anyhow::Error) -> bool {
+    let text = error.to_string();
+    text == CHANGED || text == MISMATCH
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct IncomingTrack {
     pub id: i64,
     pub sha256: String,
-    /// Set when the song was downloaded; existing songs are matched by hash.
+    /// The song's shared identity. It stays the same when a device edits the file's tags.
+    pub uid: String,
+    /// Set when the song was downloaded; songs already here are matched instead.
     pub path: Option<PathBuf>,
-    pub favorited: bool,
-}
-#[derive(Debug, Clone, PartialEq)]
-pub struct IncomingCollection {
-    pub name: String,
-    pub track_ids: Vec<i64>,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
 }
 #[derive(Debug, Default)]
 pub struct Incoming {
-    pub name: String,
     pub tracks: Vec<IncomingTrack>,
-    pub collections: Vec<IncomingCollection>,
+    /// Songs in a format this computer cannot store.
     pub skipped: usize,
+    /// Songs iCloud Drive has not delivered yet.
+    pub waiting: usize,
+    /// The device's merged state, when it publishes one.
+    pub ledger: Option<Ledger>,
+    pub catalogue: Value,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wanted {
+    Download,
+    /// Already here.
+    Held,
+    /// Removed here on purpose, so it stays removed.
+    Declined,
 }
 
 fn extension(mime: &str) -> Option<&'static str> {
@@ -512,14 +640,14 @@ fn file_part(value: &str, fallback: &str) -> String {
     }
 }
 
-/// Downloads and verifies the songs this library does not already hold.
-/// `known` lists the audio hashes already in the library.
+/// Downloads and verifies the songs this library does not already hold. `wanted` decides by
+/// shared identity and audio hash. A song that has not arrived never holds up the others.
 pub fn download(
     folder: &Path,
     device: &str,
     updated: f64,
     destination: &Path,
-    known: &HashSet<String>,
+    wanted: &mut dyn FnMut(&Value, &str, &str) -> Wanted,
     cancel: &AtomicBool,
     progress: &dyn Fn(usize, usize),
 ) -> Result<Incoming> {
@@ -532,7 +660,7 @@ pub fn download(
         (unix_time(&manifest) - updated).abs() < 0.001,
         "Another device changed the iCloud library during this sync. It will sync again shortly."
     );
-    let state: Value = serde_json::from_slice(&manifest.catalogue)
+    let mut state: Value = serde_json::from_slice(&manifest.catalogue)
         .context("The iCloud library data is invalid.")?;
     let assets: HashMap<String, &Asset> = manifest.assets.iter().map(|a| (a.name(), a)).collect();
     let rows = state["tracks"]
@@ -543,10 +671,7 @@ pub fn download(
         "The iCloud library index is incomplete."
     );
     let root = destination.join(file_part(&manifest.name, "iCloud"));
-    let mut incoming = Incoming {
-        name: manifest.name.clone(),
-        ..Default::default()
-    };
+    let mut incoming = Incoming::default();
     let mut seen = HashSet::new();
     for (done, row) in rows.iter().enumerate() {
         ensure!(
@@ -569,9 +694,13 @@ pub fn download(
             incoming.skipped += 1;
             continue;
         };
-        let favorited = row["favorited"].as_bool().unwrap_or(false);
+        let uid = row["sync_id"].as_str().filter(|v| !v.is_empty() && v.len() <= 200).unwrap_or(hash);
         let mut path = None;
-        if !known.contains(hash) {
+        let want = wanted(row, uid, hash);
+        if want == Wanted::Declined {
+            continue;
+        }
+        if want == Wanted::Download {
             let Some(ext) = row["mime"].as_str().and_then(extension) else {
                 incoming.skipped += 1;
                 continue;
@@ -592,38 +721,38 @@ pub fn download(
             // The name carries the song's original hash, so an existing file is this song,
             // possibly with tags edited since. Keep it rather than overwriting the edits.
             if !target.exists() {
-                copy_verified(
-                    &folder.join("Files").join(asset.name()),
-                    &target,
-                    asset,
-                    cancel,
-                )?;
+                let source = folder.join("Files").join(asset.name());
+                if !source.is_file() {
+                    request_download(&source);
+                    incoming.waiting += 1;
+                    continue;
+                }
+                if let Err(error) = copy_verified(&source, &target, asset, cancel) {
+                    if cancel.load(Ordering::Relaxed) || !hashes_changed(&error) {
+                        return Err(error);
+                    }
+                    incoming.waiting += 1;
+                    continue;
+                }
             }
             path = Some(target);
         }
         incoming.tracks.push(IncomingTrack {
             id,
             sha256: hash.into(),
+            uid: uid.into(),
             path,
-            favorited,
+            title: title.into(),
+            artist: row["artist"].as_str().unwrap_or("").into(),
+            album: row["album"].as_str().unwrap_or("").into(),
         });
     }
     progress(rows.len(), rows.len());
-    for row in state["collections"].as_array().into_iter().flatten() {
-        let (Some(name), Some(ids)) = (row["name"].as_str(), row["track_ids"].as_array()) else {
-            continue;
-        };
-        if row["kind"].as_str().is_some_and(|k| k != "manual") {
-            continue;
-        }
-        let ids: Vec<i64> = ids.iter().filter_map(Value::as_i64).collect();
-        if !ids.is_empty() && !name.trim().is_empty() {
-            incoming.collections.push(IncomingCollection {
-                name: name.trim().into(),
-                track_ids: ids,
-            });
-        }
-    }
+    incoming.ledger = state
+        .as_object_mut()
+        .and_then(|state| state.remove("sync"))
+        .and_then(|ledger| serde_json::from_value(ledger).ok());
+    incoming.catalogue = state;
     Ok(incoming)
 }
 
@@ -658,6 +787,8 @@ pub struct Status {
     pub copies: Vec<Copy>,
     pub completed: usize,
     pub total: usize,
+    /// Songs and files other devices saved that iCloud Drive has not delivered here yet.
+    pub waiting: usize,
     pub message: Option<String>,
 }
 
@@ -686,6 +817,7 @@ struct Inner {
     copies: Vec<Copy>,
     completed: usize,
     total: usize,
+    waiting: usize,
     /// Size and modification time of every index seen at the last sync.
     remote: Vec<(String, u64, u128)>,
     /// Failed syncs in a row, and when the next automatic retry may start.
@@ -761,6 +893,9 @@ impl Service {
     pub fn hash_cache_path(&self) -> PathBuf {
         self.directory.join("icloud-hashes-v1.json")
     }
+    pub fn state_path(&self) -> PathBuf {
+        self.directory.join("icloud-state-v1.json")
+    }
     pub fn device(&self) -> String {
         self.lock().settings.device.clone()
     }
@@ -794,6 +929,7 @@ impl Service {
             copies: inner.copies.clone(),
             completed: inner.completed,
             total: inner.total,
+            waiting: inner.waiting,
             message: inner.message.clone(),
         }
     }
@@ -824,7 +960,15 @@ impl Service {
                 settings.last_saved = None;
                 settings.applied.clear();
                 self.persist(&settings)?;
+                // Connecting again is how songs removed from this computer are brought back.
+                let path = self.state_path();
+                let mut state = crate::cloud_library::State::load(&path)?;
+                if !state.held.is_empty() {
+                    state.held.clear();
+                    state.save(&path)?;
+                }
                 inner.settings = settings;
+                inner.waiting = 0;
                 inner.copies.clear();
                 inner.remote.clear();
                 inner.failures = 0;
@@ -947,6 +1091,10 @@ impl Service {
             inner.remote.sort();
         }
     }
+    /// Keeps a sync due while files are still on their way. Call before `finish`.
+    pub fn waiting(&self, files: usize) {
+        self.lock().waiting = files;
+    }
     pub fn finish(&self, result: Result<String>) {
         let mut inner = self.lock();
         let cancelled = self.cancel.swap(false, Ordering::Relaxed);
@@ -954,8 +1102,17 @@ impl Service {
             Ok(message) => {
                 inner.phase = "idle".into();
                 inner.message = (!message.is_empty()).then_some(message);
-                inner.failures = 0;
-                inner.retry_at = None;
+                if inner.waiting > 0 {
+                    // Everything else is in place, so only look again: after one minute, then
+                    // two, then every four.
+                    self.dirty.store(true, Ordering::Relaxed);
+                    let wait = Duration::from_secs(60) * 2u32.pow(inner.failures.min(2));
+                    inner.failures += 1;
+                    inner.retry_at = Some(Instant::now() + wait);
+                } else {
+                    inner.failures = 0;
+                    inner.retry_at = None;
+                }
             }
             Err(_) if cancelled => {
                 inner.phase = "idle".into();
@@ -976,6 +1133,17 @@ impl Service {
     }
     pub fn mark_dirty(&self) {
         self.dirty.store(true, Ordering::Relaxed);
+    }
+    /// Whether another device published something new. Cheap enough to check often.
+    pub fn remote_changed(&self) -> bool {
+        let (folder, known) = {
+            let inner = self.lock();
+            if !inner.settings.automatic || Self::busy(&inner) {
+                return false;
+            }
+            (inner.settings.folder.clone(), inner.remote.clone())
+        };
+        folder.is_some_and(|f| index_signature(&f.join(LIBRARY_FOLDER)) != known)
     }
     /// Takes a pending sync once this library or another device's index has changed.
     pub fn automatic_job(&self) -> Option<Job> {
@@ -1030,6 +1198,10 @@ mod tests {
         })
     }
 
+    fn holding(known: &HashSet<String>) -> impl FnMut(&Value, &str, &str) -> Wanted + '_ {
+        |_, _, hash| if known.contains(hash) { Wanted::Held } else { Wanted::Download }
+    }
+
     #[test]
     fn manifest_matches_the_iphone_format_and_repeat_saves_are_unchanged() {
         let temp = std::env::temp_dir().join(format!("musicos-icloud-{}", new_device_id()));
@@ -1051,15 +1223,19 @@ mod tests {
         let device = new_device_id();
         let cancel = AtomicBool::new(false);
         let mut hashes = HashCache::default();
+        let (ledger, uids, blobs) = (Ledger::default(), HashMap::new(), BTreeMap::new());
         let request = || Upload {
+            ledger: &ledger,
+            uids: &uids,
+            blobs: &blobs,
             library: &library,
             collections: &collections,
             device: &device,
             name: "Studio Mac",
             server: Some("wifi-server"),
         };
-        let first = upload(&folder, request(), &mut hashes, &cancel, &|_, _| {}).unwrap();
-        let again = upload(&folder, request(), &mut hashes, &cancel, &|_, _| {}).unwrap();
+        let (first, _) = upload(&folder, request(), &mut hashes, &cancel, &|_, _| {}).unwrap();
+        let (again, _) = upload(&folder, request(), &mut hashes, &cancel, &|_, _| {}).unwrap();
         assert_eq!(first.updated, again.updated);
         assert_eq!(first.assets.len(), 2);
         let raw: Value =
@@ -1077,7 +1253,7 @@ mod tests {
         );
         assert_eq!(catalogue["collections"][0]["track_ids"], json!([7]));
         assert_eq!(catalogue["collections"][0]["complete"], json!(false));
-        assert_eq!(index(&folder).unwrap().len(), 1);
+        assert_eq!(index(&folder).unwrap().0.len(), 1);
         assert_eq!(lossless_songs(&library), 1);
 
         let known = HashSet::new();
@@ -1087,7 +1263,7 @@ mod tests {
             &device,
             unix_time(&first),
             &destination,
-            &known,
+            &mut holding(&known),
             &cancel,
             &|_, _| {},
         )
@@ -1100,20 +1276,13 @@ mod tests {
             b"fLaC fixture audio",
             "transfers are bit-for-bit"
         );
-        assert_eq!(
-            incoming.collections,
-            vec![IncomingCollection {
-                name: "Night".into(),
-                track_ids: vec![7]
-            }]
-        );
         let known: HashSet<_> = incoming.tracks.iter().map(|t| t.sha256.clone()).collect();
         let again = download(
             &folder,
             &device,
             unix_time(&first),
             &destination,
-            &known,
+            &mut holding(&known),
             &cancel,
             &|_, _| {},
         )
@@ -1129,7 +1298,7 @@ mod tests {
             &device,
             unix_time(&first),
             &destination,
-            &HashSet::new(),
+            &mut holding(&HashSet::new()),
             &cancel,
             &|_, _| {},
         )
@@ -1145,7 +1314,7 @@ mod tests {
             &device,
             unix_time(&first) + 5.,
             &destination,
-            &known,
+            &mut holding(&known),
             &cancel,
             &|_, _| {}
         )
@@ -1194,33 +1363,39 @@ mod tests {
             serde_json::to_vec(&manifest).unwrap(),
         )
         .unwrap();
-        let copies = index(&folder).unwrap();
+        let (copies, unreadable) = index(&folder).unwrap();
+        assert_eq!(unreadable, 0);
         assert_eq!(copies[0].name, "Henry’s iPhone");
         let cancel = AtomicBool::new(false);
         let updated = unix_time(&copies[0]);
-        assert!(download(
+        let early = download(
             &folder,
             device,
             updated,
             &temp.join("media"),
-            &HashSet::new(),
+            &mut holding(&HashSet::new()),
             &cancel,
-            &|_, _| {}
+            &|_, _| {},
         )
-        .is_err());
+        .unwrap();
+        assert_eq!(
+            (early.tracks.len(), early.waiting),
+            (0, 1),
+            "a song that has not arrived intact is waited for, not imported"
+        );
         fs::write(folder.join(format!("Files/audio-{hash}")), &audio).unwrap();
         let incoming = download(
             &folder,
             device,
             updated,
             &temp.join("media"),
-            &HashSet::new(),
+            &mut holding(&HashSet::new()),
             &cancel,
             &|_, _| {},
         )
         .unwrap();
         assert!(
-            incoming.tracks[0].favorited
+            incoming.ledger.is_none()
                 && incoming.tracks[0]
                     .path
                     .as_ref()

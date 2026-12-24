@@ -1,6 +1,6 @@
 import type {CSSProperties} from 'react';
 import {readableInk,contrast,luminance,secondaryInk} from './appearance';
-import type {Palette} from './types';
+import type {Palette,Preferences} from './types';
 const mix=(a:string,b:string,t:number)=>'#'+[1,3,5].map(i=>Math.round(parseInt(a.slice(i,i+2),16)*(1-t)+parseInt(b.slice(i,i+2),16)*t).toString(16).padStart(2,'0')).join('');
 /** Retain the design's hue in both tones while bounding their surface contrast. */
 export function transportTones(palette:Palette|null){
@@ -32,4 +32,31 @@ export function playerTheme(palette:Palette|null):CSSProperties{
   '--fade-secondary-ink':secondaryInk(ink,surface,blob,dark),'--secondary-ink':'var(--fade-secondary-ink)',
   color:ink,background:'var(--surface-color)',
  } as CSSProperties;
+}
+
+export const miniCoverColors=(preferences:Preferences)=>preferences.mini_player_cover_colors!==false;
+const channels=(color:string)=>[1,3,5].map(i=>parseInt(color.slice(i,i+2),16));
+const colorful=(color:string)=>{const c=channels(color),hi=Math.max(...c);return hi>=32&&(hi-Math.min(...c))/hi>=.18;};
+/** The color's hue at a chosen strength, with saturation kept comfortable. */
+function toned(color:string,peak:number){
+ const c=channels(color),hi=Math.max(1,...c),floor=Math.max(.38,Math.min(...c)/hi);
+ const lo=Math.min(...c),range=Math.max(1,hi-lo);
+ return '#'+c.map(v=>Math.round(peak*(floor+(v-lo)/range*(1-floor))).toString(16).padStart(2,'0')).join('');
+}
+const hueDistance=(a:string,b:string)=>{const x=channels(toned(a,200)),y=channels(toned(b,200));return x.reduce((sum,v,i)=>sum+(v-y[i])**2,0);};
+/** Rich surfaces from the cover itself, independent of the interface theme.
+ * Null without artwork, so the Mini Player keeps the theme's colors. */
+export function coverPalette(art:Palette|null):Palette|null{
+ if(!art)return null;
+ const text='#faf6f0',found=[art.accent,...(art.swatches??[]),art.blob].filter(color=>/^#[\da-f]{6}$/i.test(color)&&colorful(color));
+ // Gray covers stay gray instead of borrowing an unrelated hue.
+ if(!found.length)return {background:'#2b2d32',blob:'#44474f',accent:'#d6d8de',text};
+ const main=found[0],second=found.reduce((best,color)=>hueDistance(main,color)>hueDistance(main,best)?color:best,main);
+ // The second color leads the controls and only warms or cools the surface;
+ // opposite hues at full strength blend into mud.
+ let background=toned(main,92),blob=mix(toned(main,122),toned(second,122),.3),accent=toned(second,236);
+ for(let n=0;n<40&&contrast(text,background)<7;n++)background=mix(background,'#000000',.05);
+ for(let n=0;n<40&&contrast(text,blob)<5.5;n++)blob=mix(blob,'#000000',.05);
+ for(let n=0;n<40&&Math.min(contrast(accent,background),contrast(accent,blob))<4.5;n++)accent=mix(accent,'#ffffff',.08);
+ return {background,blob,accent,text};
 }

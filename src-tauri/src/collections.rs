@@ -9,7 +9,7 @@ pub struct Collection { pub updated_at:i64, #[serde(skip_serializing_if="Option:
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Request { pub action: String, pub id: Option<String>, pub name: Option<String>, pub track_ids: Option<Vec<i64>>, pub definition: Option<SmartPlaylistDef>, pub description: Option<String>, pub artwork_choice: Option<String>, pub target_count: Option<usize> }
-fn presentation(repo:&LocalLibraryRepository)->Result<musicos_init::database::Connection>{
+pub(crate) fn presentation(repo:&LocalLibraryRepository)->Result<musicos_init::database::Connection>{
     let connection=musicos_init::database::Connection::open(repo.db_path())?;
     connection.busy_timeout(std::time::Duration::from_secs(5))?;
     connection.execute_batch("PRAGMA foreign_keys=ON; CREATE TABLE IF NOT EXISTS desktop_playlist_details_v1 (playlist_id INTEGER PRIMARY KEY REFERENCES playlists(id) ON DELETE CASCADE, description TEXT NOT NULL DEFAULT '', artwork TEXT);")?;
@@ -18,7 +18,7 @@ fn presentation(repo:&LocalLibraryRepository)->Result<musicos_init::database::Co
     Ok(connection)
 }
 const COVERS:&[&str]=&["Apart","Baltimore","Beach","Biggest","Bird","Cave","Clouds","Crowd","Flamingo","Flock","Hills","Hungry","Lake","Lama","Luck","Monk","Overcast","Pier","Pup","Rocks","SaltyRoads","Sand","Sea","State","Stop","Towers","Vacate","butterfly","poletower","skate","sky","tritower"];
-fn validate_cover(choice:&str)->Result<()> {
+pub(crate) fn validate_cover(choice:&str)->Result<()> {
     ensure!(choice=="collage"||choice=="custom"||COVERS.iter().any(|name|choice==format!("playlist/{name}"))||(1..=9).any(|n|choice==format!("auto/{n}")),"Choose an available collection cover");Ok(())
 }
 fn cover_choice(repo:&LocalLibraryRepository,id:&str)->Result<Option<String>> {
@@ -29,55 +29,94 @@ fn save_cover(repo:&LocalLibraryRepository,id:&str,choice:&str)->Result<()> {
     validate_cover(choice)?;
     presentation(repo)?.execute("INSERT INTO desktop_collection_art_v1 VALUES (?,?) ON CONFLICT(collection_id) DO UPDATE SET choice=excluded.choice",rusqlite::params![id,choice])?;Ok(())
 }
-fn spark_path(db: &Path) -> std::path::PathBuf { db.with_extension("sparklists.json") }
-fn read_sparks(db: &Path) -> Result<Vec<Spark>> {
+pub(crate) fn spark_path(db: &Path) -> std::path::PathBuf { db.with_extension("sparklists.json") }
+pub(crate) fn read_sparks(db: &Path) -> Result<Vec<Spark>> {
     let path=spark_path(db);
     if !path.exists() { return Ok(vec![]); }
     Ok(serde_json::from_slice(&std::fs::read(path)?)?)
 }
 pub fn list(repo: &LocalLibraryRepository) -> Result<Vec<Collection>> {
-    let mut items=Vec::new();
-    let connection=presentation(repo)?;
-    let db=musicos_init::database::Db::open(&repo.db_path().to_string_lossy())?;
-    for p in repo.playlists()? {
-        use rusqlite::OptionalExtension;
-        let (description,artwork)=connection.query_row("SELECT description,artwork FROM desktop_playlist_details_v1 WHERE playlist_id=?1",[p.id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Option<String>>(1)?))).optional()?.unwrap_or_default();
-        let last_added_order=db.playlist_last_add_order(p.id)?;
-        items.push(Collection {updated_at:0,last_added_order,id:format!("playlist/{}",p.id),name:p.name.clone(),track_ids:crate::companion_sync::sequence(repo.db_path(),p.id,&p.name,db.get_playlist_tracks(p.id)?.iter().map(|t|t.id).collect())?,spark:None,kind:"manual".into(),description,artwork,target_count:None,artwork_choice:cover_choice(repo,&format!("playlist/{}",p.id))?});
+    use std::collections::{HashMap, HashSet};
+    let connection = presentation(repo)?;
+    let db = musicos_init::database::Db::open(&repo.db_path().to_string_lossy())?;
+    let pairs = |sql: &str| -> Result<HashMap<String, String>> {
+        Ok(connection.prepare(sql)?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?)
+    };
+    let covers = pairs("SELECT collection_id,choice FROM desktop_collection_art_v1")?;
+    let numbers = |sql: &str| -> Result<HashMap<String, i64>> {
+        Ok(connection.prepare(sql)?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?)
+    };
+    let modified = numbers("SELECT id,updated_at FROM desktop_collection_modified_v1")?;
+    let edited = numbers("SELECT 'playlist/'||id,updated_at FROM playlists")?;
+    let added = numbers("SELECT 'playlist/'||playlist_id,add_order FROM desktop_playlist_last_add_v1")?;
+    let details: HashMap<i64, (String, Option<String>)> = connection
+        .prepare("SELECT playlist_id,description,artwork FROM desktop_playlist_details_v1")?
+        .query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut songs = HashMap::<i64, Vec<i64>>::new();
+    let mut rows = connection.prepare(
+        "SELECT pt.playlist_id,t.id FROM playlist_tracks pt JOIN tracks t ON t.id=pt.track_id WHERE t.deleted_at IS NULL
+         ORDER BY pt.playlist_id,pt.position,CASE WHEN t.track_number>0 THEN 0 ELSE 1 END,t.track_number,t.title COLLATE NOCASE",
+    )?;
+    for row in rows.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))? {
+        let (playlist, track) = row?;
+        songs.entry(playlist).or_default().push(track);
     }
-    let tracks=repo.snapshot(&Default::default())?.tracks;
-    for s in read_sparks(repo.db_path())? { items.push(Collection { updated_at:0,last_added_order:None,id:s.id.clone(), name:s.definition.name.clone(), track_ids:s.definition.evaluate(&tracks).iter().map(|t|t.id).collect(), spark:Some(s.definition),kind:"rule".into(),description:String::new(),artwork:None,target_count:None,artwork_choice:cover_choice(repo,&s.id)? }); }
-    let audio_collections = crate::audio_collections::list(repo.db_path())?;
-    if !audio_collections.is_empty() {
+    let mut sequences = crate::companion_sync::sequences(repo.db_path())?;
+    let mut items = Vec::new();
+    for playlist in db.get_playlists()? {
+        let id = format!("playlist/{}", playlist.id);
+        let (description, artwork) = details.get(&playlist.id).cloned().unwrap_or_default();
+        let mut track_ids = songs.remove(&playlist.id).unwrap_or_default();
+        if let Some((base, ids)) = sequences.remove(&playlist.id) {
+            if base == crate::companion_sync::collection_revision(&playlist.name, &track_ids) {
+                track_ids = ids;
+            }
+        }
+        items.push(Collection {
+            updated_at: 0, last_added_order: added.get(&id).copied(), name: playlist.name, track_ids, spark: None, kind: "manual".into(),
+            description, artwork, target_count: None, artwork_choice: covers.get(&id).cloned(), id,
+        });
+    }
+    let sparks = read_sparks(repo.db_path())?;
+    if !sparks.is_empty() {
+        // Only rules need the whole library.
+        let tracks = repo.snapshot(&Default::default())?.tracks;
+        for spark in sparks {
+            items.push(Collection {
+                updated_at: 0, last_added_order: None, name: spark.definition.name.clone(),
+                track_ids: spark.definition.evaluate(&tracks).iter().map(|t| t.id).collect(), spark: Some(spark.definition), kind: "rule".into(),
+                description: String::new(), artwork: None, target_count: None, artwork_choice: covers.get(&spark.id).cloned(), id: spark.id,
+            });
+        }
+    }
+    let audio = crate::audio_collections::list(repo.db_path())?;
+    if !audio.is_empty() {
         let hidden = connection
             .prepare("SELECT id FROM tracks WHERE deleted_at IS NOT NULL")?
             .query_map([], |row| row.get::<_, i64>(0))?
-            .collect::<rusqlite::Result<std::collections::HashSet<_>>>()?;
-        for mut item in audio_collections {
+            .collect::<rusqlite::Result<HashSet<_>>>()?;
+        for mut item in audio {
             item.track_ids.retain(|id| !hidden.contains(id));
             items.push(Collection {
-                updated_at: item.updated_at,
-                last_added_order: None,
-                id: item.id,
-                name: item.name,
-                track_ids: item.track_ids,
-                spark: None,
-                kind: "audio".into(),
-                description: item.description,
-                artwork: None,
-                target_count: Some(item.generation.target_count),
+                updated_at: item.updated_at, last_added_order: None, id: item.id, name: item.name, track_ids: item.track_ids, spark: None,
+                kind: "audio".into(), description: item.description, artwork: None, target_count: Some(item.generation.target_count),
                 artwork_choice: Some(item.artwork_choice),
             });
         }
     }
     for item in &mut items {
-        use rusqlite::OptionalExtension;
-        let saved=connection.query_row("SELECT updated_at FROM desktop_collection_modified_v1 WHERE id=?",[&item.id],|r|r.get::<_,i64>(0)).optional()?;
-        let created=item.id.split('/').next_back().and_then(|v|v.parse::<i128>().ok()).filter(|v|*v>1_000_000_000_000).map(|v|(v/1_000_000_000)as i64).unwrap_or(0);
-        let manual=item.id.strip_prefix("playlist/").and_then(|id|connection.query_row("SELECT updated_at FROM playlists WHERE id=?",[id],|r|r.get::<_,i64>(0)).ok()).unwrap_or(0);
-        item.updated_at=item.updated_at.max(saved.unwrap_or(manual.max(created)));
+        let created = item.id.split('/').next_back().and_then(|v| v.parse::<i128>().ok()).filter(|v| *v > 1_000_000_000_000).map_or(0, |v| (v / 1_000_000_000) as i64);
+        let manual = edited.get(&item.id).copied().unwrap_or(0);
+        item.updated_at = item.updated_at.max(modified.get(&item.id).copied().unwrap_or(manual.max(created)));
     }
     Ok(items)
+}
+/// Two playlists cannot share a name, so say so instead of quietly reusing the other one.
+fn free_name(repo: &LocalLibraryRepository, name: &str, own: Option<i64>) -> Result<()> {
+    let db = musicos_init::database::Db::open(&repo.db_path().to_string_lossy())?;
+    ensure!(!db.get_playlists()?.iter().any(|p| p.name == name && Some(p.id) != own), "You already have a playlist named “{name}”. Choose another name.");
+    Ok(())
 }
 fn valid_name(name: &str) -> Result<&str> { let name=name.trim(); ensure!(!name.is_empty() && name.chars().count()<=120,"Use a name between 1 and 120 characters"); Ok(name) }
 pub fn file_action(repo:&LocalLibraryRepository,action:&str,id:Option<&str>,path:&Path)->Result<serde_json::Value>{
@@ -142,7 +181,10 @@ pub fn change(repo: &LocalLibraryRepository, request: Request) -> Result<Vec<Col
         let ids=request.track_ids.unwrap_or_default();
         let known=repo.snapshot(&Default::default())?.tracks.into_iter().map(|t|t.id).collect::<std::collections::HashSet<_>>();
         ensure!(ids.iter().all(|id|known.contains(id)),"Some selected songs no longer exist");
-        let playlist=repo.create_playlist(valid_name(request.name.as_deref().unwrap_or(""))?)?;
+        let name=valid_name(request.name.as_deref().unwrap_or(""))?;
+        // Creation is undone if adding songs fails, which must never touch an existing playlist.
+        free_name(repo,name,None)?;
+        let playlist=repo.create_playlist(name)?;
         if let Err(error)=repo.add_tracks(playlist.id,&ids){repo.delete_playlist(playlist.id)?;return Err(error);}
         let choice=request.artwork_choice.unwrap_or_else(||format!("playlist/{}",COVERS[(playlist.id as usize)%COVERS.len()]));
         if let Err(error)=save_cover(repo,&format!("playlist/{}",playlist.id),&choice) {repo.delete_playlist(playlist.id)?;return Err(error);}
@@ -151,7 +193,7 @@ pub fn change(repo: &LocalLibraryRepository, request: Request) -> Result<Vec<Col
         ensure!(collection.spark.is_none(),"Edit Sparklist rules instead of individual songs");
         let id=collection.id.strip_prefix("playlist/").unwrap_or("").parse::<i64>()?;
         match request.action.as_str() {
-            "rename"=>{repo.rename_playlist(id,valid_name(request.name.as_deref().unwrap_or(""))?)?;},
+            "rename"=>{let name=valid_name(request.name.as_deref().unwrap_or(""))?;if name!=collection.name{free_name(repo,name,Some(id))?;repo.rename_playlist(id,name)?;}},
             "describe"=>{let value=request.description.unwrap_or_default();ensure!(value.chars().count()<=2000,"Use a description under 2,000 characters");presentation(repo)?.execute("INSERT INTO desktop_playlist_details_v1 (playlist_id,description) VALUES (?1,?2) ON CONFLICT(playlist_id) DO UPDATE SET description=excluded.description",rusqlite::params![id,value])?;},
             "delete"=>{repo.delete_playlist(id)?;presentation(repo)?.execute("DELETE FROM desktop_collection_art_v1 WHERE collection_id=?",[&collection.id])?;},
             "add"|"remove"|"reorder"=>{
@@ -159,16 +201,24 @@ pub fn change(repo: &LocalLibraryRepository, request: Request) -> Result<Vec<Col
                 ensure!(ids.len()<=10000,"Select up to 10,000 songs");
                 let db=musicos_init::database::Db::open(&repo.db_path().to_string_lossy())?;
                 ensure!(ids.iter().all(|id|db.get_track_by_id(*id).ok().flatten().is_some()),"A selected song no longer exists");
-                match request.action.as_str() { "add"=>repo.add_tracks(id,&ids)?,"remove"=>repo.remove_tracks(id,&ids)?,_=>{ensure!(ids.len()==collection.track_ids.len() && collection.track_ids.iter().all(|id|ids.iter().filter(|other|*other==id).count()==1),"Reorder must include every song once");repo.reorder_tracks(id,&ids)?;} }
+                match request.action.as_str() { "add"=>repo.add_tracks(id,&ids)?,"remove"=>repo.remove_tracks(id,&ids)?,_=>{
+                    let sorted=|ids:&[i64]|{let mut ids=ids.to_vec();ids.sort_unstable();ids};
+                    ensure!(sorted(&ids)==sorted(&collection.track_ids),"This playlist changed while you were moving songs. Try again.");
+                    let mut seen=std::collections::HashSet::new();
+                    let unique=ids.iter().copied().filter(|id|seen.insert(*id)).collect::<Vec<_>>();
+                    repo.reorder_tracks(id,&unique)?;
+                    if unique.len()<ids.len(){crate::companion_sync::save_sequence(repo.db_path(),id,&collection.name,&unique,&ids)?;}
+                } }
             },
             _=>anyhow::bail!("Unknown playlist action"),
         }
     }
-    let next=list(repo)?;
-    for item in &next {if current.iter().find(|old|old.id==item.id).is_none_or(|old|serde_json::to_value(old).ok()!=serde_json::to_value(item).ok()) {
-        presentation(repo)?.execute("INSERT INTO desktop_collection_modified_v1 VALUES (?,unixepoch()) ON CONFLICT(id) DO UPDATE SET updated_at=excluded.updated_at",[&item.id])?;
+    let mut next=list(repo)?;
+    let presentation=presentation(repo)?;
+    for item in &mut next {if current.iter().find(|old|old.id==item.id).is_none_or(|old|serde_json::to_value(old).ok()!=serde_json::to_value(&*item).ok()) {
+        item.updated_at=item.updated_at.max(presentation.query_row("INSERT INTO desktop_collection_modified_v1 VALUES (?,unixepoch()) ON CONFLICT(id) DO UPDATE SET updated_at=excluded.updated_at RETURNING updated_at",[&item.id],|r|r.get(0))?);
     }}
-    list(repo)
+    Ok(next)
 }
 #[cfg(test)] mod tests {
     use super::*;
@@ -182,6 +232,35 @@ pub fn change(repo: &LocalLibraryRepository, request: Request) -> Result<Vec<Col
         let custom=list(&repo).unwrap()[0].artwork.clone();assert_eq!(list(&repo).unwrap()[0].artwork_choice.as_deref(),Some("custom"));
         change(&repo,Request{action:"cover".into(),id:Some(id.clone()),artwork_choice:Some("collage".into()),..Default::default()}).unwrap();assert_eq!(list(&repo).unwrap()[0].artwork,custom);
         change(&repo,Request{action:"delete".into(),id:Some(id.clone()),..Default::default()}).unwrap();assert!(cover_choice(&repo,&id).unwrap().is_none());
+    }
+    #[test] fn a_taken_name_is_refused_and_the_existing_playlist_is_untouched() {
+        let dir=tempfile::tempdir().unwrap();let repo=LocalLibraryRepository::new(dir.path().join("library.sqlite"),dir.path().join("media"));repo.ensure_ready().unwrap();
+        let db=musicos_init::database::Db::open(repo.db_path().to_str().unwrap()).unwrap();
+        let archive=dir.path().join("archive");std::fs::create_dir_all(&archive).unwrap();let source=db.add_library_source("reference",archive.to_str().unwrap(),"Archive").unwrap();
+        let ids=(1..=3).map(|n|{let song=archive.join(format!("{n}.mp3"));std::fs::write(&song,b"fixture").unwrap();let id=db.insert_track(song.to_str().unwrap(),&format!("Song {n}"),"Artist","Album",n,1,1).unwrap();db.assign_track_source(id,source.id).unwrap();id}).collect::<Vec<_>>();
+        let make=|name:&str,ids:Vec<i64>|Request{action:"create".into(),name:Some(name.into()),track_ids:Some(ids),..Default::default()};
+        let first=change(&repo,make("Night",ids[..2].to_vec())).unwrap().remove(0);
+        let before=serde_json::to_value(&list(&repo).unwrap()).unwrap();
+        for attempt in [make("Night",vec![ids[2]]),make(" Night ",vec![])] {
+            assert!(change(&repo,attempt).err().unwrap().to_string().contains("already have a playlist"));
+        }
+        assert_eq!(serde_json::to_value(list(&repo).unwrap()).unwrap(),before);
+        let run=change(&repo,make("Run",vec![])).unwrap().into_iter().find(|c|c.name=="Run").unwrap();
+        let rename=|name:&str|Request{action:"rename".into(),id:Some(run.id.clone()),name:Some(name.into()),..Default::default()};
+        assert!(change(&repo,rename("Night")).err().unwrap().to_string().contains("already have a playlist"));
+        change(&repo,rename("Run")).unwrap();
+        // A playlist with a repeated song from a phone can still be rearranged.
+        let number=first.id.strip_prefix("playlist/").unwrap().parse().unwrap();
+        crate::companion_sync::save_sequence(repo.db_path(),number,"Night",&ids[..2],&[ids[0],ids[1],ids[0]]).unwrap();
+        let moved=change(&repo,Request{action:"reorder".into(),id:Some(first.id.clone()),track_ids:Some(vec![ids[1],ids[0],ids[0]]),..Default::default()}).unwrap();
+        assert_eq!(moved.iter().find(|c|c.id==first.id).unwrap().track_ids,[ids[1],ids[0],ids[0]]);
+        // Importing a file never merges into a playlist that happens to share its name.
+        let file=archive.join("Night.m3u");std::fs::write(&file,b"#EXTM3U\n3.mp3\ncaf\xe9.mp3\n").unwrap();
+        let result=file_action(&repo,"import",None,&file).unwrap();
+        assert_eq!((result["imported"].as_u64(),result["missing"].as_array().unwrap().len()),(Some(1),1));
+        let items=list(&repo).unwrap();
+        assert_eq!(items.iter().find(|c|c.name=="Night 2").unwrap().track_ids,[ids[2]]);
+        assert_eq!(items.iter().find(|c|c.name=="Night").unwrap().track_ids.len(),3);
     }
     #[test] fn names_are_trimmed_and_required() { assert_eq!(valid_name("  Night drive  ").unwrap(),"Night drive"); assert!(valid_name(" ").is_err()); }
     #[test] fn playlists_and_sparks_survive_reload() {
