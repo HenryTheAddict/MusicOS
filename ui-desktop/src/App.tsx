@@ -33,6 +33,10 @@ import {personalName} from './personalName';
 import ListFind from './ListFind';
 import {compileListFind} from './findQuery';
 import {useAutomaticSparkModel} from './sparkModel';
+import ExtensionHost from './extensions/ExtensionHost';
+import {openExtension,useExtensions} from './extensions/store';
+import {TranslationContext} from './TranslationContext';
+import {translationSettings} from './lyricTranslation';
 import {openModels} from './modelSettings';
 import ActionSurface from './ActionSurface';
 import useSparkRecommendations from './useSparkRecommendations';
@@ -1230,7 +1234,13 @@ export default function App() {
     }catch(e){setError(errorText(e));}
     finally{setAddingToLast(false);}
   }
+  const panelExtensions=useExtensions().filter(item=>item.enabled&&item.panel);
+  const extensionGlyph=(item:(typeof panelExtensions)[number])=>typeof item.icon==='string'?'Extension':item.icon.name;
+  const translation=translationSettings(preferences);
+  const toggleTranslation=()=>changePreferences({...preferences,lyric_translation:{...translation,enabled:!translation.enabled}});
   const slashCommands:SlashCommand[]=[
+    {name:'translate',aliases:['translatelyrics'],icon:'TranslateML',description:translation.enabled?'Hide lyric translations':'Show translations under lyrics',run:toggleTranslation},
+    ...panelExtensions.map(item=>({name:item.id,icon:extensionGlyph(item),description:`Open ${item.name}: ${item.description}`,run:()=>openExtension(item.id)})),
     {name:'addtolastplaylist',aliases:['addtolp'],icon:'Playlist',description:lastPlaylist?`Add the playing song to ${lastPlaylist.name}`:'Add the playing song to the last playlist you added to',unavailable:addUnavailable,run:()=>void addToLastPlaylist()},
     {name:'gotoartist',icon:'Artist',description:'Open the playing song’s artist',unavailable:noSong??(currentSong&&findTrackArtist(currentSong)?undefined:'The playing song has no artist in your library.'),run:()=>void showPlaying('artist')},
     {name:'gotoalbum',icon:'Album',description:'Open the playing song’s album',unavailable:noSong??(playingAlbum?undefined:'The playing song has no album in your library.'),run:()=>void showPlaying('album')},
@@ -1256,7 +1266,7 @@ export default function App() {
       ? `${route.view}s`
       : route.view
   ) as Scope;
-  return (<SongPreviewProvider preferences={preferences} active={miniMode==='normal'&&!visualizerOpen}><><ViewActivity active={!visualizerOpen}>
+  return (<TranslationContext value={{settings:translation,toggle:toggleTranslation}}><SongPreviewProvider preferences={preferences} active={miniMode==='normal'&&!visualizerOpen}><><ViewActivity active={!visualizerOpen}>
     {miniMode!=='normal'&&(<div className="app-shell mini-shell" inert={visualizerOpen} data-cover-colors={miniStyle?true:undefined} style={{...(miniStyle??playingStyle),background:"transparent"}} data-theme-mode={miniStyle?'dark':look.mode==='system'?(systemDark?'dark':'light'):look.mode}><MiniPlayer onViewChange={view=>{if(view!=='lyrics')changePreferences({...preferences,mini_player_view:view==='queue'?'queue':'artwork'});}} density={preferences.mini_player_density??"standard"} player={player} cover={playingCover} bpm={player.track?tempos.get(player.track.id):undefined} mode={miniMode} onMode={mode=>void changeMini(mode)} onAction={run} onFavorite={()=>{if(player.track)favorite(player.track);}} onAlbum={()=>void showPlaying('album')} onQueue={()=>void changeMini(miniMode==='queue'?'tall':'queue')} onMenuResize={async open=>{if(native)await call('mini_player',{mode:miniMode,menuOpen:open,pinned:miniPinned});}} pinned={miniPinned} onPin={()=>void toggleWindowPin()} onWindowError={setError} items={nowActions}/>{error&&<button className="mini-player-error" onClick={()=>{void changeMini('normal');}}>{error} · Return to musicOS</button>}</div>)}
     <KeepView className="main-view" active={miniMode==='normal'}>
     <DuplicateDetectorDialog tracks={library.tracks} enabled={!loading&&!onboardingOpen&&!visualizerOpen&&miniMode==='normal'} onRemoved={() => void refresh()}/>
@@ -1289,7 +1299,7 @@ export default function App() {
           <span className="section-icon-space" aria-hidden="true"/><span className="section-name">{section}</span>
           <span className="chevron" aria-hidden="true"><svg viewBox="0 0 24 12"><path d="M1 1 12 11 23 1" /></svg></span>
         </Menu>
-        <Menu triggerClassName="section-actions-trigger" label="musicOS actions" items={[{label:'Activity',icon:'sync',onSelect:()=>setActivityOpen(true)},{label:'Mini Player',icon:'openMiniplayer',onSelect:()=>void changeMini(preferences.mini_player_view==='queue'?'queue':'tall')},{label:'Manage collections',icon:'Playlist',onSelect:()=>{setSection('Library');goScope('playlists');}}]}><span className="section-action-glyph"><Icon key={section} name={section==='Library'?'Library':section==='Settings'?'Settings':'device'} className="section-category-glyph"/><Icon name="3dots_(nocircle)" className="section-dots-glyph"/></span></Menu>
+        <Menu triggerClassName="section-actions-trigger" label="musicOS actions" items={[{label:'Activity',icon:'sync',onSelect:()=>setActivityOpen(true)},{label:'Mini Player',icon:'openMiniplayer',onSelect:()=>void changeMini(preferences.mini_player_view==='queue'?'queue':'tall')},{label:'Manage collections',icon:'Playlist',onSelect:()=>{setSection('Library');goScope('playlists');}},...panelExtensions.map(item=>({label:item.name,icon:extensionGlyph(item),onSelect:()=>openExtension(item.id)}))]}><span className="section-action-glyph"><Icon key={section} name={section==='Library'?'Library':section==='Settings'?'Settings':'device'} className="section-category-glyph"/><Icon name="3dots_(nocircle)" className="section-dots-glyph"/></span></Menu>
         </div>
         <div className="header-drag-spacer" />
         <section ref={barMotion} style={playingStyle} className="now-playing" aria-label="Now playing" onContextMenu={e=>{e.preventDefault();e.currentTarget.querySelector<HTMLButtonElement>('.context-only')?.dispatchEvent(new CustomEvent('musicos-open-menu',{detail:{x:e.clientX,y:e.clientY}}));}} onKeyDown={e=>{if(e.key==='ContextMenu'||(e.shiftKey&&e.key==='F10')){e.preventDefault();e.currentTarget.querySelector<HTMLButtonElement>('.context-only')?.dispatchEvent(new Event('musicos-open-menu'));}}}>
@@ -1610,6 +1620,7 @@ export default function App() {
       {audioPanelPresent&&<AudioPanel view={queueView} theme={playingStyle} closing={!queueOpen} player={player} scale={scale} presentation={dockedAudio?'sidebar':'floating'} onClose={()=>setQueueOpen(false)} onAction={run} onSettings={()=>{sessionStorage.setItem('musicos-settings-tab','Audio');window.dispatchEvent(new CustomEvent('musicos-settings-tab',{detail:'Audio'}));setQueueOpen(false);setSection('Settings');}}/>}
       {expandedPresent&&<ExpandedPlayer depth={!!preferences.artwork_depth} background={preferences.player_background??'flowing'} previewTrack={lyricPreview} onPreviewPlay={async()=>{if(lyricPreview){if(!lyricPreview.available)throw Error('This song is unavailable.');setPlayer(await call('playback',{action:{type:'play',ids:[lyricPreview.id],start_index:0,shuffle:false}}));setLyricPreview(null);}}} onEditLyrics={id=>{setExpandedOpen(false);openMetadata({mode:'lyrics',trackId:id});}} layout={shell.layout} onWindowError={setError} returnFocus={playerOpener.current} open={expandedOpen&&!visualizerOpen} view={playerView} onView={view=>{setPlayerView(view);if(view!=='lyrics')setLyricPreview(null);}} onClose={()=>setExpandedOpen(false)} player={player} cover={playingCover??null} bpm={player.track?tempos.get(player.track.id):undefined} scale={scale} theme={playingStyle} onAction={runImmersive} onFavorite={()=>{if(player.track)void favorite(player.track);}} items={nowActions} origin={playerOrigin.current}/>}
       {playlistNotice&&<div className="song-drop-notice" role="status">{playlistNotice}</div>}
+      <ExtensionHost ready={!loading} services={{library,player,run,toast:setPlaylistNotice}} dark={look.mode==='system'?systemDark:look.mode==='dark'} scale={preferences.interface_percent/100} lookKey={JSON.stringify([look,palette])}/>
       {activityOpen&&<Activity onClose={()=>setActivityOpen(false)} onResults={kind=>{
         setActivityOpen(false);
         if(kind==='enrich')openMetadata();
@@ -1636,6 +1647,6 @@ export default function App() {
           Browser preview · Open the desktop app to use your music.
         </div>
       )}
-    </div>}</KeepView></ViewActivity>{visualizerOpen&&<VisualizerPlayer depth={!!preferences.artwork_depth} preferences={preferences} onPreferences={changePreferences} open view={visualizerView} onView={setVisualizerView} onClose={()=>setVisualizerOpen(false)} returnFocus={visualizerOpener.current} layout={shell.layout} onWindowError={setError} player={player} cover={playingCover??null} bpm={player.track?tempos.get(player.track.id):undefined} scale={scale} theme={playingStyle} onAction={runImmersive} onFavorite={()=>{if(player.track)void favorite(player.track);}} items={nowActions} origin={null} onPreviewPlay={async()=>{}} onEditLyrics={id=>{setVisualizerOpen(false);openMetadata({mode:'lyrics',trackId:id});}}/>}{onboardingOpen&&<Onboarding preferences={preferences} artPalette={artPalette} task={task} songs={library.tracks.length} onImport={setupImport} onFinish={finishSetup} onDismiss={()=>setOnboardingOpen(false)}/>}</></SongPreviewProvider>
+    </div>}</KeepView></ViewActivity>{visualizerOpen&&<VisualizerPlayer depth={!!preferences.artwork_depth} preferences={preferences} onPreferences={changePreferences} open view={visualizerView} onView={setVisualizerView} onClose={()=>setVisualizerOpen(false)} returnFocus={visualizerOpener.current} layout={shell.layout} onWindowError={setError} player={player} cover={playingCover??null} bpm={player.track?tempos.get(player.track.id):undefined} scale={scale} theme={playingStyle} onAction={runImmersive} onFavorite={()=>{if(player.track)void favorite(player.track);}} items={nowActions} origin={null} onPreviewPlay={async()=>{}} onEditLyrics={id=>{setVisualizerOpen(false);openMetadata({mode:'lyrics',trackId:id});}}/>}{onboardingOpen&&<Onboarding preferences={preferences} artPalette={artPalette} task={task} songs={library.tracks.length} onImport={setupImport} onFinish={finishSetup} onDismiss={()=>setOnboardingOpen(false)}/>}</></SongPreviewProvider></TranslationContext>
   );
 }

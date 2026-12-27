@@ -157,6 +157,9 @@ type Commands = {
   trackpad_feedback:{args:{request:{kind:import('./haptics').FeedbackKind;key:string;trackId?:number}};result:void};
   lyric_edition:{args:{request:{trackId?:number;preference?:'explicit'|'clean'|'ask';edition?:'automatic'|'explicit'|'clean'}};result:{preference:'explicit'|'clean'|'ask';edition?:'automatic'|'explicit'|'clean';evidence?:'unknown'|'explicit'|'clean';resolved?:string}};
   apple_enrichment:{args:{request:{action:string;trackId?:number;catalogId?:string}};result:import("./AppleEnrichment").AppleResponse};
+  lyric_translation:{args:{request:import("./lyricTranslation").TranslationRequest};result:import("./lyricTranslation").TranslationResponse};
+  extensions:{args:{request:import("./extensions/types").ExtensionRequest};result:import("./extensions/types").ExtensionResponse};
+  extension_artwork:{args:{path:string};result:string};
   lyrics:{args:{request:import("./lyrics").LyricRequest};result:import("./lyrics").LyricResponse};
   metadata_review: {
     args: { trackId?: number; accept?: boolean };

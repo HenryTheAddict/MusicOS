@@ -1,0 +1,32 @@
+@font-face{font-family:"MusicOS Sans";src:url("/_app/font") format("truetype");font-weight:300 900;font-display:swap}
+*,*::before,*::after{box-sizing:border-box}
+html{font:400 16px/1.5 "MusicOS Sans",Figtree,system-ui,sans-serif;color:var(--text);background:var(--background);-webkit-font-smoothing:antialiased}
+body{margin:0;padding:1rem;font-size:.875rem;overflow-wrap:anywhere}
+h1,h2,h3{margin:0 0 .5rem;line-height:1.25;font-weight:650;letter-spacing:-.01em}
+h1{font-size:1.25rem}h2{font-size:1rem}h3{font-size:.875rem}
+p{margin:0 0 .75rem}small,.muted{color:var(--muted);font-size:.75rem}
+a{color:var(--accent)}
+button,select,input,textarea{font:inherit;color:var(--text)}
+button,select{min-height:2.25rem;padding:.375rem .75rem;border:0;border-radius:.625rem;background:var(--surface);font-weight:550;transition:background 120ms,scale 120ms}
+button{display:inline-flex;align-items:center;justify-content:center;gap:.375rem}
+button:hover:not(:disabled),select:hover{background:var(--surface-hover)}
+button:active:not(:disabled){scale:.98}
+button.primary{background:var(--accent);color:var(--accent-text)}
+button.primary:hover:not(:disabled){background:color-mix(in srgb,var(--accent) 88%,var(--text))}
+button:disabled{opacity:.45}
+input:not([type=checkbox],[type=radio],[type=range],[type=color]),textarea{width:100%;min-height:2.25rem;padding:.5rem .75rem;border:1px solid var(--border);border-radius:.625rem;background:var(--surface)}
+input::placeholder,textarea::placeholder{color:var(--muted)}
+input[type=checkbox],input[type=radio],input[type=range],progress{accent-color:var(--accent)}
+input[type=range],progress{width:100%}
+label{display:block;font-size:.75rem;font-weight:600;margin:0 0 .75rem}
+label>:is(input,select,textarea){margin-top:.25rem;font-weight:400}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.card{padding:.875rem;border-radius:.875rem;background:var(--surface);margin:0 0 .75rem}
+.row{display:flex;align-items:center;gap:.5rem}.row>.grow{flex:1;min-width:0}
+.list{list-style:none;margin:0;padding:0}
+.list>li{display:flex;align-items:center;gap:.625rem;padding:.5rem .625rem;border-radius:.625rem}
+.list>li:hover{background:var(--surface)}
+.cover{border-radius:.625rem;object-fit:cover;background:var(--surface)}
+hr{border:0;border-top:1px solid var(--border);margin:1rem 0}
+::selection{background:color-mix(in srgb,var(--accent) 35%,transparent)}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
