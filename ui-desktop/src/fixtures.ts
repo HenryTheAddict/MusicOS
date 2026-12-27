@@ -198,6 +198,8 @@ export async function fixtureCall(
   (diagnostics.__musicosCalls??=[]).push({command,at:performance.now(),args});
   switch (command) {
     case 'lyrics':return (await import('./lyricsFixture')).lyricsFixture(a.request);
+    case 'extensions':return (await import('./extensionFixture')).extensionFixture(a.request);
+    case 'lyric_translation':return (await import('./extensionFixture')).translationFixture(a.request);
     case 'metadata_status': return {cached:8,checking:a.retry?2:0,unavailable:2,retryable:a.retry?0:2};
     case 'sparklist': {
       if(new URLSearchParams(location.search).has('sparkSetup')){

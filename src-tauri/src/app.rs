@@ -1620,6 +1620,26 @@ async fn apple_enrichment(app:tauri::AppHandle,request:crate::apple_enrichment::
 #[tauri::command]
 async fn lyrics(app:tauri::AppHandle,request:crate::lyrics::Request)->ApiResult<Value>{blocking(move||{let state=app.state::<AppState>();let _guard=if request.action=="write_tags"{let guard=state.playback.lock().unwrap_or_else(|e|e.into_inner());anyhow::ensure!(!guard.snapshot().is_playing,"Pause playback before writing music files");Some(guard)}else{None};let edits=matches!(request.action.as_str(),"save"|"select"|"undo");let result=crate::lyrics::execute(&state.config().db_path,request)?;if edits{state.icloud.mark_dirty();}Ok(result)}).await}
 #[tauri::command]
+async fn lyric_translation(app: tauri::AppHandle, request: crate::translation::Request) -> ApiResult<crate::translation::Response> {
+    blocking(move || crate::translation::execute(&app.state::<AppState>().config().db_path, request)).await
+}
+#[tauri::command]
+async fn extensions(request: crate::extensions::Request) -> ApiResult<Value> {
+    blocking(move || crate::extensions::execute(request)).await
+}
+/// The playing cover as image data, because extension frames cannot open files.
+#[tauri::command]
+async fn extension_artwork(app: tauri::AppHandle, path: String) -> ApiResult<String> {
+    use base64::Engine;
+    let output = artwork_rendition(app, path, 640).await?;
+    blocking(move || {
+        let kind = if output.ends_with(".png") { "png" } else if output.ends_with(".webp") { "webp" } else { "jpeg" };
+        let bytes = std::fs::read(output)?;
+        anyhow::ensure!(bytes.len() <= 4 * 1024 * 1024, "This cover is too large.");
+        Ok(format!("data:image/{kind};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+    }).await
+}
+#[tauri::command]
 async fn metadata_files(app:tauri::AppHandle,action:String,ids:Option<Vec<i64>>,id:Option<String>,write_files:Option<bool>)->ApiResult<Value>{blocking(move||{let config=app.state::<AppState>().config();match action.as_str(){"inspect"=>{let database=musicos_init::database::Db::open(&config.db_path.to_string_lossy())?;let ids=ids.context("Choose songs")?;let values=ids.iter().map(|id|database.metadata_values(*id)).collect::<Result<Vec<_>>>()?;let files=if write_files.unwrap_or(false){crate::file_tags::preflight(&config.db_path,&ids)?}else{Value::Null};Ok(json!({"values":values,"files":files}))},"status"=>crate::file_tags::status(&config.db_path),"undo_lyrics"=>{let state=app.state::<AppState>();let guard=state.playback.lock().unwrap_or_else(|e|e.into_inner());anyhow::ensure!(!guard.snapshot().is_playing,"Pause playback before restoring music files");crate::file_tags::undo_plain_lyrics(&config.db_path,&id.context("Choose a file change")?)?;crate::file_tags::status(&config.db_path)},"recover"=>{let state=app.state::<AppState>();let guard=state.playback.lock().unwrap_or_else(|e|e.into_inner());anyhow::ensure!(!guard.snapshot().is_playing,"Pause playback before retrying file recovery");crate::file_tags::recover(&config.db_path)?;crate::file_organization::recover(&config.db_path)?;crate::source_forget::recover(&config.db_path)?;let _=app.emit("library-changed",json!({"reason":"metadata"}));crate::file_tags::status(&config.db_path)},"remove"=>{crate::file_tags::remove_backup(&config.db_path,&id.context("Choose a backup")?)?;crate::file_tags::status(&config.db_path)},_=>anyhow::bail!("Unknown backup action")}}).await}
 #[tauri::command]
 async fn album_metadata(app: tauri::AppHandle, request: crate::album_metadata::Request) -> ApiResult<Value> {
@@ -2352,6 +2372,7 @@ fn open_provider(url: String) -> ApiResult<()> {
             || host == "www.last.fm"
             || host == "last.fm"
             || (host == "github.com" && u.path().starts_with("/HenryTheAddict/MusicOS/releases/tag/v"))
+            || (host == "github.com" && u.path() == "/HenryTheAddict/musicOS-Extentions")
             || (host == "discord.com" && u.path().starts_with("/developers/applications")))
     {
         return Err(AppError {
@@ -2423,13 +2444,14 @@ pub fn run() {
         builder
     };
     let app = builder
+        .register_uri_scheme_protocol(crate::extensions::SCHEME, |_, request| crate::extensions::serve(request.uri().path()))
         .manage(crate::desktop_updates::PendingUpdate::default())
         .invoke_handler(tauri::generate_handler![audition,controller,lyric_edition,trackpad_feedback,
             crate::desktop_updates::desktop_update_status, crate::desktop_updates::desktop_update_check,
             crate::desktop_updates::desktop_update_download, crate::desktop_updates::desktop_update_restart,
             audio_analysis, audio_tempos, playlist_file, sparklist,
             present_shell, save_launch_palette, bootstrap, bootstrap_state, library_ready, refresh_library, remove_duplicate_tracks, save_preferences, playback, library_task, activity_jobs, track_waveform,
-            cancel_task, inspect_import, metadata_review, metadata_workspace, metadata_edit, metadata_files, lyrics, apple_enrichment, album_metadata, collections, home_activity, spark_recommendations, playlist_suggestions, toggle_favorite, album_info, artist_info, metadata_status, library_source, relocate_source, forget_source, organize_files, audio_specs, discover, cancel_search,
+            cancel_task, inspect_import, metadata_review, metadata_workspace, metadata_edit, metadata_files, lyrics, lyric_translation, extensions, extension_artwork, apple_enrichment, album_metadata, collections, home_activity, spark_recommendations, playlist_suggestions, toggle_favorite, album_info, artist_info, metadata_status, library_source, relocate_source, forget_source, organize_files, audio_specs, discover, cancel_search,
             visualizer, artwork_palette, cache_artwork, artwork_rendition, portrait_artwork, depth_setup, depth_artwork, stem_setup, dj_diagnostics, artwork_performance, library_artwork, device, wifi_sync, icloud_sync, open_provider, integration_status, integration_action, sync_window_chrome, mini_player, mini_resize, window_pin, reveal_track
         ])
         .setup(move |app| {

@@ -78,6 +78,7 @@ export interface Preferences {
   mini_player_view?:"artwork"|"queue";
   mini_player_cover_colors?:boolean;
   player_background?:"solid"|"flowing";
+  lyric_translation?:import("./lyricTranslation").LyricTranslation;
   now_playing_artwork_action?:"album"|"mini_player"|"artwork";
   appearance?:Appearance;
   custom_themes?:CustomTheme[];

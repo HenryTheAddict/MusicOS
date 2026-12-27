@@ -46,6 +46,12 @@ export function solidIcon(svg:string, name:string) {
 // white export canvas. Its surrounding surface is owned by the active theme.
 export const portraitPlaceholder='data:image/svg+xml,'+encodeURIComponent(solidIcon(icons.noARTIST,'noARTIST'));
 
+export const hasAssetIcon=(name:string)=>Object.hasOwn(icons,name);
+/** A self-contained copy for extension frames, following their text color. */
+export function solidAssetIcon(name:string){
+ if(!hasAssetIcon(name))throw Error(`musicOS has no icon named “${name}”.`);
+ return solidIcon(icons[name],name).replace(/<title\b[^>]*>[\s\S]*?<\/title>/g,'').replace(/(fill|stroke)="#(?:000000|000|3[Bb]3[Bb]3[Bb]|111820|979797)"/g,'$1="currentColor"');
+}
 export function AssetIcon({ name, className = "", motion = true }: { name: string; className?: string; motion?: boolean }) {
   const element = useRef<HTMLElement>(null);
   const previous = useRef(name);

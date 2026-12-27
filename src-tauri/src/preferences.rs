@@ -35,6 +35,20 @@ impl CustomTheme {
 #[serde(default)]
 pub struct TrackpadFeedback {pub enabled:bool,pub beat_hover:bool,pub interactions:bool}
 impl Default for TrackpadFeedback{fn default()->Self{Self{enabled:cfg!(target_os="macos"),beat_hover:true,interactions:true}}}
+/// Translations shown under each lyric line. `provider` is "system" or an extension id.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct LyricTranslation {
+    pub enabled: bool,
+    /// Empty follows the computer's language.
+    pub language: String,
+    pub provider: String,
+}
+impl Default for LyricTranslation {
+    fn default() -> Self {
+        Self { enabled: false, language: String::new(), provider: "system".into() }
+    }
+}
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Preferences {
@@ -48,6 +62,7 @@ pub struct Preferences {
     pub mini_player_cover_colors: bool,
     pub now_playing_artwork_action: String,
     pub player_background: String,
+    pub lyric_translation: LyricTranslation,
     pub display_name: String,
     pub interface_percent: u16,
     pub coverflow_colors: bool,
@@ -83,6 +98,7 @@ impl Default for Preferences {
             mini_player_cover_colors: true,
             now_playing_artwork_action: "album".into(),
             player_background: "flowing".into(),
+            lyric_translation: Default::default(),
             display_name: String::new(),
             interface_percent: crate::product::config().defaults.interface_percent,
             coverflow_colors: false,
@@ -120,6 +136,12 @@ impl Preferences {
     pub fn normalize(mut self) -> Self {
         self.version = 1;
         if !["solid","flowing"].contains(&self.player_background.as_str()){self.player_background="flowing".into();}
+        if !self.lyric_translation.language.is_empty() && !crate::translation::valid_language(&self.lyric_translation.language) {
+            self.lyric_translation.language.clear();
+        }
+        if self.lyric_translation.provider != "system" && !crate::extensions::valid_id(&self.lyric_translation.provider) {
+            self.lyric_translation.provider = "system".into();
+        }
         self.visualizer=self.visualizer.normalize();
         if self.mini_player_density != "compact" && self.mini_player_density != "wide" {self.mini_player_density="standard".into();}
         if self.mini_player_view != "queue" {self.mini_player_view="artwork".into();}
@@ -215,6 +237,9 @@ pub fn load_from(path: &Path, legacy: Option<&Path>) -> Preferences {
             }
             if let Some(b) = v["coverflow_colors"].as_bool() {
                 p.coverflow_colors = b
+            }
+            if let Some(value) = v.get("lyric_translation") {
+                if let Ok(value) = serde_json::from_value(value.clone()) { p.lyric_translation = value; }
             }
             if let Some(value)=v["artwork_parallax"].as_bool(){p.artwork_parallax=value;}
             if let Some(value)=v["artwork_depth"].as_bool(){p.artwork_depth=value;}

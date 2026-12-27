@@ -756,6 +756,22 @@
       "width": 32,
       "height": 32,
       "sha256": "5c809c043943ec524c34ee5bd6b9a870d5425ac50dc3ea587b1cd1fce62ff672"
+    },
+    {
+      "layer": "90D61D36-CC4A-44B4-97A8-5B65BB81A002",
+      "name": "Extension",
+      "file": "Extension.svg",
+      "width": 32,
+      "height": 32,
+      "sha256": "dc1a2586eb675021403b62ab958d0b200273e2dcfca73d266177eaf1c85a7074"
+    },
+    {
+      "layer": "97BDE4DE-FB0D-4782-B55A-8F5BF98EDAC2",
+      "name": "TranslateML",
+      "file": "TranslateML.svg",
+      "width": 32,
+      "height": 32,
+      "sha256": "aea3e9577fd1d999aeb6ff49a8c471768bfcc8a4f78fdd1dacf2a99d13146efa"
     }
   ],
   "exported": "2026-10-30",
