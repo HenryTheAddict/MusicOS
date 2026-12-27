@@ -383,6 +383,8 @@ for(const {preset,scene,cell,property,rest} of [
   await settleAnimations(page);
   await expect.poll(drive).toBe(rest);
   await page.emulateMedia({reducedMotion:'reduce'});
+  // The controls hide when the pointer is idle, so wake them first.
+  await page.mouse.move(300,120);
   await player.getByRole('button',{name:'Play',exact:true}).click();
   await settleAnimations(page);
   await expect.poll(drive).toBe(rest);
