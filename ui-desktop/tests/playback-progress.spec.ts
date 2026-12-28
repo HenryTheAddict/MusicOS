@@ -30,6 +30,10 @@ test('the desktop and expanded rails glide between ticks and snap on transport c
   return widths;
  },position);
  const assertGlide=async(surface:Locator,position:number)=>{
+  // Starting playback redraws the player, which can outlast the glide on a slow
+  // machine. Start first, let that finish, then measure an ordinary tick.
+  await tick({position:position-1,is_playing:true});
+  await page.evaluate(()=>new Promise<void>(resolve=>requestIdleCallback(()=>requestIdleCallback(()=>resolve()))));
   const widths=await samples(surface,position);
   expect(new Set(widths.slice(2)).size).toBeGreaterThan(2);
   expect(widths.at(-1)!).toBeGreaterThan(widths[2]);
