@@ -1872,7 +1872,14 @@ mod tests {
         assert_eq!(["5/25", " 3 / 12", "7", "/9", "0/4", "A1"].map(position_in_total), [Some(5), Some(3), Some(7), None, None, None]);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("Drake - God's Plan.flac");
-        assert!(std::process::Command::new("ffmpeg").args(["-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=0.1", "-y"]).arg(&path).status().unwrap().success());
+        // The smallest FLAC file: the marker and a stream description (44.1 kHz, stereo, 16-bit), then room for tags.
+        let mut bytes = b"fLaC\x00\x00\x00\x22\x10\x00\x10\x00".to_vec();
+        bytes.extend([0; 6]);
+        bytes.extend([0x0a, 0xc4, 0x42, 0xf0, 0, 0, 0, 0]);
+        bytes.extend([0; 16]);
+        bytes.extend([0x81, 0, 0x10, 0]);
+        bytes.extend([0; 4096]);
+        std::fs::write(&path, bytes).unwrap();
         let mut file = lofty::read_from_path(&path).unwrap();
         if file.primary_tag().is_none() { file.insert_tag(Tag::new(file.primary_tag_type())); }
         let tag = file.primary_tag_mut().unwrap();
