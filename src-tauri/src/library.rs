@@ -539,7 +539,7 @@ pub fn canonical_artwork(database: &std::path::Path, library: &mut Library) -> a
     for album in &mut library.albums {
         // Honor a valid explicit replacement first. A failed replacement retains
         // the saved image. Alias lookup preserves artwork across grouping fixes.
-        let custom: Option<String> = db.query_row("SELECT artwork_path FROM track_metadata_overrides WHERE origin='user' AND artwork_path IS NOT NULL AND track_id IN (SELECT value FROM json_each(?)) ORDER BY updated_at DESC LIMIT 1", [serde_json::to_string(&album.track_ids)?], |r| r.get(0)).ok().filter(|p: &String| valid_cover(&db,p.as_ref()));
+        let custom: Option<String> = db.query_row("SELECT artwork_path FROM track_metadata_overrides WHERE (origin='user' OR artwork_path LIKE '%synced-artwork%') AND artwork_path IS NOT NULL AND track_id IN (SELECT value FROM json_each(?)) ORDER BY updated_at DESC LIMIT 1", [serde_json::to_string(&album.track_ids)?], |r| r.get(0)).ok().filter(|p: &String| valid_cover(&db,p.as_ref()));
         let saved = std::iter::once(&album.id).chain(album.legacy_ids.iter()).find_map(|id| {
             db.query_row("SELECT path FROM desktop_album_artwork_v1 WHERE album_id=?", [id], |r| r.get::<_, String>(0)).ok().filter(|p| valid_cover(&db,p.as_ref()))
         });

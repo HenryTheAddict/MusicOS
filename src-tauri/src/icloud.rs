@@ -849,6 +849,14 @@ fn index_signature(folder: &Path) -> Vec<(String, u64, u128)> {
     out
 }
 
+/// The folder that holds `musicOS Library`. Choosing that folder itself means the same place:
+/// adding another one inside it would leave this device syncing with nobody.
+fn library_parent(folder: PathBuf) -> PathBuf {
+    let mut folder = folder;
+    while folder.file_name().is_some_and(|name| name.eq_ignore_ascii_case(LIBRARY_FOLDER)) && folder.pop() {}
+    folder
+}
+
 #[derive(Clone)]
 pub struct Service {
     directory: PathBuf,
@@ -869,6 +877,14 @@ impl Service {
                 &directory.join("icloud-v1.json"),
                 &settings,
             );
+        }
+        if let Some(folder) = settings.folder.clone() {
+            let parent = library_parent(folder.clone());
+            if parent != folder {
+                settings.folder = Some(parent);
+                settings.applied.clear();
+                let _ = musicos_desktop::storage::atomic_write_json(&directory.join("icloud-v1.json"), &settings);
+            }
         }
         Self {
             directory,
@@ -955,7 +971,7 @@ impl Service {
                 };
                 ensure!(folder.is_dir(), "This folder is unavailable.");
                 let mut settings = inner.settings.clone();
-                settings.folder = Some(folder.canonicalize().unwrap_or(folder));
+                settings.folder = Some(library_parent(folder.canonicalize().unwrap_or(folder)));
                 settings.automatic = true;
                 settings.last_saved = None;
                 settings.applied.clear();
@@ -1196,6 +1212,28 @@ mod tests {
             }],
             ..Default::default()
         })
+    }
+
+    #[test]
+    fn choosing_the_library_folder_itself_joins_it_instead_of_nesting_another() {
+        let temp = tempfile::tempdir().unwrap();
+        let drive = temp.path().canonicalize().unwrap().join("Drive");
+        let inside = drive.join(LIBRARY_FOLDER);
+        fs::create_dir_all(inside.join(LIBRARY_FOLDER)).unwrap();
+        let profile = temp.path().join("profile");
+        fs::create_dir_all(&profile).unwrap();
+        let service = Service::open(profile.clone());
+        service.handle(Request::Connect { folder: Some(inside.clone()) }).unwrap();
+        assert_eq!(service.library_folder().unwrap(), inside);
+
+        // A computer that already nested one goes back to the shared library by itself.
+        let old = json!({"folder": inside, "automatic": true, "device": service.device(), "applied": {"A": 1.0}});
+        fs::write(profile.join("icloud-v1.json"), old.to_string()).unwrap();
+        let service = Service::open(profile.clone());
+        assert_eq!(service.library_folder().unwrap(), inside);
+        assert!(service.lock().settings.applied.is_empty(), "everything there is looked at afresh");
+        let saved: Value = serde_json::from_slice(&fs::read(profile.join("icloud-v1.json")).unwrap()).unwrap();
+        assert_eq!(saved["folder"], json!(drive));
     }
 
     fn holding(known: &HashSet<String>) -> impl FnMut(&Value, &str, &str) -> Wanted + '_ {

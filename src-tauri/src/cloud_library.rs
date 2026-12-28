@@ -1,5 +1,5 @@
 //! Reads this device's library for syncing and writes merged changes back to it.
-use crate::cloud_ledger::{CoverRef, Deleted, Ledger, LyricsRef, PeerPlaylist, PeerView, PlaylistView, Tags, View};
+use crate::cloud_ledger::{CoverRef, Deleted, Ledger, LyricsRef, PeerPlaylist, PeerView, Mix, PlaylistView, Tags, View};
 use crate::icloud::HashCache;
 use anyhow::Result;
 use musicos_desktop::local::LocalLibraryRepository;
@@ -64,6 +64,66 @@ pub struct Local {
     doubles: Vec<i64>,
     paths: HashMap<PathBuf, String>,
     durations: HashMap<i64, i64>,
+    names: HashMap<String, Vec<i64>>,
+}
+
+/// Compares names the way a listener would: "To Pimp a Butterfly" is "To Pimp A Butterfly".
+fn name_key(title: &str, artist: &str, album: &str) -> String {
+    [title, artist, album].map(|v| v.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>()).join("\n")
+}
+
+/// Rewrites every song named in a sparklist's settings, dropping the ones `song` does not know.
+fn map_songs(settings: &mut serde_json::Value, song: &dyn Fn(&serde_json::Value) -> Option<serde_json::Value>) {
+    let list = |value: Option<&mut serde_json::Value>| {
+        if let Some(items) = value.and_then(|v| v.as_array_mut()) {
+            *items = items.iter().filter_map(song).collect();
+        }
+    };
+    if let Some(seed) = settings.get_mut("seed") {
+        *seed = song(seed).unwrap_or_default();
+    }
+    list(settings.get_mut("less_like"));
+    let Some(refinement) = settings.get_mut("refinement") else { return };
+    for field in ["seed_ids", "excluded_ids", "more_like"] {
+        list(refinement.get_mut(field));
+    }
+    if let Some(kept) = refinement.get_mut("kept").and_then(|v| v.as_array_mut()) {
+        kept.retain_mut(|item| match item.get_mut("track_id") {
+            Some(id) => song(id).map(|new| *id = new).is_some(),
+            None => false,
+        });
+    }
+}
+fn shared_mix(saved: &crate::audio_collections::Saved, uids: &HashMap<i64, String>, ledger: &Ledger) -> Result<Mix> {
+    let uid = |id: i64| uids.get(&id).map(|uid| ledger.resolve(uid));
+    let mut settings = serde_json::to_value(&saved.generation)?;
+    map_songs(&mut settings, &|id| Some(uid(id.as_i64()?)?.into()));
+    let mut seen = HashSet::new();
+    Ok(Mix {
+        name: saved.name.clone(),
+        description: saved.description.clone(),
+        cover: saved.artwork_choice.clone(),
+        songs: saved.track_ids.iter().filter_map(|id| uid(*id)).filter(|uid| seen.insert(uid.clone())).collect(),
+        settings: settings.to_string(),
+        version: saved.generation_version.clone(),
+        updated_at: saved.updated_at,
+    })
+}
+/// `None` when a newer version made it in a way this one does not understand.
+fn local_mix(id: &str, mix: &Mix, ids: &HashMap<String, Vec<i64>>) -> Option<crate::audio_collections::Saved> {
+    let local = |uid: &str| ids.get(uid).map(|ids| ids[0]);
+    let mut settings: serde_json::Value = serde_json::from_str(&mix.settings).ok()?;
+    map_songs(&mut settings, &|uid| Some(local(uid.as_str()?)?.into()));
+    Some(crate::audio_collections::Saved {
+        updated_at: mix.updated_at,
+        id: id.into(),
+        name: mix.name.clone(),
+        description: mix.description.clone(),
+        artwork_choice: mix.cover.clone(),
+        track_ids: mix.songs.iter().filter_map(|uid| local(uid)).collect(),
+        generation: serde_json::from_value(settings).ok()?,
+        generation_version: mix.version.clone(),
+    })
 }
 
 pub fn read(repo: &LocalLibraryRepository, state: &mut State, hashes: &mut HashCache, cancel: &AtomicBool) -> Result<Local> {
@@ -72,12 +132,15 @@ pub fn read(repo: &LocalLibraryRepository, state: &mut State, hashes: &mut HashC
     let c = crate::collections::presentation(repo)?;
     let mut local = Local::default();
     let rows = c
-        .prepare("SELECT id,COALESCE(stable_id,''),content_hash,path,favorited,duration FROM tracks WHERE deleted_at IS NULL ORDER BY id")?
+        .prepare("SELECT t.id,COALESCE(t.stable_id,''),t.content_hash,t.path,t.favorited,t.duration,COALESCE(o.title,t.title),COALESCE(o.artist,t.artist),COALESCE(o.album,t.album)
+                  FROM tracks t LEFT JOIN track_metadata_overrides o ON o.track_id=t.id WHERE t.deleted_at IS NULL ORDER BY t.id")?
         .query_map([], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, String>(3)?, r.get::<_, bool>(4)?, r.get::<_, i64>(5)?))
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, String>(3)?, r.get::<_, bool>(4)?, r.get::<_, i64>(5)?,
+                name_key(&r.get::<_, String>(6)?, &r.get::<_, String>(7)?, &r.get::<_, String>(8)?)))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    for (id, stable, content, path, favorited, duration) in rows {
+    for (id, stable, content, path, favorited, duration, name) in rows {
+        local.names.entry(name).or_default().push(id);
         let path = PathBuf::from(path);
         let content = content.filter(|h| h.len() == 64);
         let uid = match state.songs.get(&stable) {
@@ -102,18 +165,37 @@ pub fn read(repo: &LocalLibraryRepository, state: &mut State, hashes: &mut HashC
         local.uids.insert(id, uid);
     }
     let edits = c
-        .prepare("SELECT track_id,title,artist,album,album_artist,genre,track_number,disc_number,year,updated_at FROM track_metadata_overrides WHERE origin='user' ORDER BY track_id DESC")?
+        .prepare("SELECT track_id,title,artist,album,album_artist,genre,track_number,disc_number,year,updated_at,artwork_path,origin='user' FROM track_metadata_overrides ORDER BY track_id DESC")?
         .query_map([], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
                 Tags { title: r.get(1)?, artist: r.get(2)?, album: r.get(3)?, album_artist: r.get(4)?, genre: r.get(5)?, track_number: r.get(6)?, disc_number: r.get(7)?, year: r.get(8)? },
                 r.get::<_, i64>(9)?,
+                r.get::<_, Option<String>>(10)?,
+                r.get::<_, bool>(11)?,
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    for (id, tags, at) in edits {
-        if let Some(uid) = local.uids.get(&id).filter(|_| tags != Tags::default()) {
-            local.view.tags.insert(uid.clone(), (tags, at.saturating_mul(1000)));
+    for (id, tags, at, art, edited) in edits {
+        let Some(uid) = local.uids.get(&id) else { continue };
+        let at = at.saturating_mul(1000);
+        if let Some(path) = art.filter(|path| edited || path.contains(SYNCED_ART)).map(PathBuf::from) {
+            match hashes.hash_of(&path, cancel) {
+                Some(hash) => {
+                    local.view.art.insert(uid.clone(), (hash.clone(), at));
+                    local.blobs.insert(("artwork", hash), Blob::Path(path));
+                }
+                // A missing picture is not an undone choice.
+                None => {
+                    if let Some(before) = state.seen.art.get(uid) {
+                        local.view.art.insert(uid.clone(), before.clone());
+                    }
+                }
+            }
+        }
+        if tags != Tags::default() {
+            let kind = if edited { &mut local.view.tags } else { &mut local.view.found };
+            kind.insert(uid.clone(), (tags, at));
         }
     }
     for (id, doc, source) in crate::lyrics::chosen(repo.db_path())? {
@@ -176,6 +258,20 @@ pub fn read(repo: &LocalLibraryRepository, state: &mut State, hashes: &mut HashC
     if crate::collections::spark_path(repo.db_path()).exists() {
         local.deleted.smart = state.seen.smart.keys().filter(|id| !local.view.smart.contains_key(*id)).cloned().collect();
     }
+    for saved in crate::audio_collections::list(repo.db_path())? {
+        let mix = shared_mix(&saved, &local.uids, &state.ledger)?;
+        // One whose songs are all gone from this library says nothing about the others.
+        if mix.songs.is_empty() && !saved.track_ids.is_empty() {
+            if let Some(before) = state.seen.mixes.get(&saved.id) {
+                local.view.mixes.insert(saved.id, before.clone());
+            }
+            continue;
+        }
+        local.view.mixes.insert(saved.id, mix);
+    }
+    if crate::audio_collections::path(repo.db_path()).exists() {
+        local.deleted.mixes = state.seen.mixes.keys().filter(|id| !local.view.mixes.contains_key(*id)).cloned().collect();
+    }
     if local.ids.is_empty() {
         // An empty library is a fresh start: download everything again.
         state.held.clear();
@@ -192,6 +288,18 @@ impl Local {
             return Some(resolved);
         }
         let own = self.hashes.get(sha256)?.clone();
+        ledger.link(&own, uid);
+        Some(own)
+    }
+    /// The same recording in another file, such as a second download with other tags. Without this
+    /// each device would keep offering the copy the other one already chose against.
+    fn twin(&self, ledger: &mut Ledger, uid: &str, row: &serde_json::Value) -> Option<String> {
+        let text = |key: &str| row[key].as_str().unwrap_or("");
+        let length = row["duration_ms"].as_i64().filter(|ms| *ms > 0)?;
+        let close = |id: &&i64| self.durations.get(*id).is_some_and(|s| (s * 1000 - length).abs() <= 1500);
+        let mut same = self.names.get(&name_key(text("title"), text("artist"), text("album")))?.iter().filter(close);
+        let (id, None) = (same.next()?, same.next()) else { return None };
+        let own = self.uids.get(id)?.clone();
         ledger.link(&own, uid);
         Some(own)
     }
@@ -256,7 +364,7 @@ pub fn pull(
             *updated,
             shared.downloads,
             &mut |row, uid, hash| {
-                if fetched.contains(uid) || fetched.contains(hash) || local.sent(shared.server, row).is_some() || local.find(ledger, uid, hash).is_some() {
+                if fetched.contains(uid) || fetched.contains(hash) || local.sent(shared.server, row).is_some() || local.find(ledger, uid, hash).is_some() || local.twin(ledger, uid, row).is_some() {
                     Wanted::Held
                 } else if [uid, hash, &ledger.resolve(uid)].into_iter().any(|id| held.contains(id)) {
                     Wanted::Declined
@@ -302,6 +410,11 @@ pub fn pull(
     state.seen = std::mem::take(&mut state.seen).canonical(&state.ledger);
     local = read(repo, state, hashes, cancel)?;
     state.ledger.observe(&state.seen, &local.view, &local.deleted, shared.now_ms);
+    let mut gaps = Gaps::default();
+    for (_, _, one) in &incoming {
+        gaps.collect(one, &local, &mut state.ledger);
+    }
+    state.ledger.canonical();
     for (device, updated, one) in incoming {
         let key = device.to_ascii_uppercase();
         if let Some(ledger) = &one.ledger {
@@ -327,10 +440,98 @@ pub fn pull(
         state.peers.insert(key, after);
     }
     out.applied = apply(repo, state, local, &|kind, hash| crate::icloud::blob(shared.folder, kind, hash))?;
+    let (details, covers, missing) = gaps.fill(repo, shared.folder)?;
+    out.applied.details = details;
+    out.applied.covers += covers;
+    if missing > 0 {
+        // Look at these indexes again once iCloud Drive has delivered their pictures.
+        out.finished.clear();
+        out.applied.waiting += missing;
+    }
     out.waiting += out.applied.waiting;
     // Read once more for publishing: identities may have been joined, and pictures adopted.
     let local = read(repo, state, hashes, cancel)?;
     Ok((out, local))
+}
+
+/// What this library lacks and another device has. It never replaces anything that is here.
+#[derive(Default)]
+struct Gaps {
+    numbers: BTreeMap<i64, (i32, i32)>,
+    /// Album covers by album identity, which every computer derives from the same names.
+    covers: BTreeMap<String, String>,
+}
+impl Gaps {
+    fn collect(&mut self, one: &crate::icloud::Incoming, local: &Local, ledger: &mut Ledger) {
+        let rows: HashMap<i64, &serde_json::Value> =
+            one.catalogue["tracks"].as_array().into_iter().flatten().filter_map(|row| Some((row["id"].as_i64()?, row))).collect();
+        for track in &one.tracks {
+            let (Some(row), Some(uid)) = (rows.get(&track.id), local.find(ledger, &track.uid, &track.sha256)) else { continue };
+            let number = |key: &str| row[key].as_i64().and_then(|v| i32::try_from(v).ok()).filter(|v| (1..=9999).contains(v)).unwrap_or(0);
+            let numbers = (number("track_number"), number("disc_number"));
+            for id in local.ids.get(&uid).into_iter().flatten().filter(|_| numbers.0 > 0) {
+                self.numbers.entry(*id).or_insert(numbers);
+            }
+            if let (Some(album), Some(hash)) = (row["album_id"].as_str(), row["artwork_sha256"].as_str()) {
+                self.covers.entry(album.into()).or_insert_with(|| hash.into());
+            }
+        }
+    }
+    /// Returns the filled numbers and covers, and how many pictures are still on their way.
+    fn fill(self, repo: &LocalLibraryRepository, folder: &Path) -> Result<(usize, usize, usize)> {
+        let (mut numbers, mut covers, mut missing) = (0, 0, 0);
+        let db = musicos_init::database::Db::open(&repo.db_path().to_string_lossy())?;
+        for (id, (track, disc)) in self.numbers {
+            numbers += usize::from(db.fill_track_numbers(id, track, disc)?);
+        }
+        let c = crate::collections::presentation(repo)?;
+        c.execute_batch("CREATE TABLE IF NOT EXISTS desktop_album_artwork_v1(album_id TEXT PRIMARY KEY,path TEXT NOT NULL)")?;
+        for (album, hash) in self.covers {
+            let saved: Option<String> = c.query_row("SELECT path FROM desktop_album_artwork_v1 WHERE album_id=?", [&album], |r| r.get(0)).optional()?;
+            if saved.is_some_and(|path| Path::new(&path).is_file()) {
+                continue;
+            }
+            let Some(path) = synced_art(repo, &hash, &|kind, hash| crate::icloud::blob(folder, kind, hash))? else {
+                missing += usize::from(!folder.join("Files").join(format!("artwork-{hash}")).is_file());
+                continue;
+            };
+            c.execute(
+                "INSERT INTO desktop_album_artwork_v1(album_id,path) VALUES(?,?) ON CONFLICT(album_id) DO UPDATE SET path=excluded.path",
+                params![album, path.to_string_lossy()],
+            )?;
+            covers += 1;
+        }
+        Ok((numbers, covers, missing))
+    }
+}
+
+/// Covers from other devices are kept here, apart from the ones this device found or was given.
+pub const SYNCED_ART: &str = "synced-artwork";
+fn synced_art(repo: &LocalLibraryRepository, hash: &str, fetch: &dyn Fn(&str, &str) -> Option<Vec<u8>>) -> Result<Option<PathBuf>> {
+    if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Ok(None);
+    }
+    let folder = repo.db_path().parent().unwrap_or(Path::new(".")).join(SYNCED_ART);
+    for ext in ["jpg", "png", "webp", "gif"] {
+        let path = folder.join(format!("{hash}.{ext}"));
+        if path.is_file() {
+            return Ok(Some(path));
+        }
+    }
+    let Some(bytes) = fetch("artwork", hash) else { return Ok(None) };
+    let ext = match image::guess_format(&bytes) {
+        Ok(image::ImageFormat::Jpeg) => "jpg",
+        Ok(image::ImageFormat::Png) => "png",
+        Ok(image::ImageFormat::WebP) => "webp",
+        Ok(image::ImageFormat::Gif) => "gif",
+        _ => return Ok(None),
+    };
+    std::fs::create_dir_all(&folder)?;
+    let path = folder.join(format!("{hash}.{ext}"));
+    let staged = folder.join(format!(".{}.pending", crate::icloud::new_device_id()));
+    std::fs::write(&staged, bytes)?;
+    std::fs::rename(&staged, &path)?;
+    Ok(Some(path))
 }
 
 /// The favorites and playlists in an index without a ledger, as published by iPhones.
@@ -362,12 +563,15 @@ pub struct Applied {
     pub playlists: usize,
     pub edits: usize,
     pub lyrics: usize,
+    pub covers: usize,
+    /// Track numbers and online details filled in from another device.
+    pub details: usize,
     /// Pictures and lyrics another device published that iCloud Drive has not delivered yet.
     pub waiting: usize,
 }
 impl Applied {
     pub fn changed(&self) -> bool {
-        self.favorites + self.playlists + self.edits + self.lyrics > 0
+        self.favorites + self.playlists + self.edits + self.lyrics + self.covers + self.details > 0
     }
 }
 
@@ -460,6 +664,27 @@ pub fn apply(repo: &LocalLibraryRepository, state: &mut State, local: Local, fet
     }
 
     // Pictures are written before the database refers to them.
+    let mut art = vec![];
+    for (uid, entry) in &ledger.art {
+        let Some(tracks) = ids.get(uid) else { continue };
+        if seen.art.get(uid).map_or("", |(hash, _)| hash) == entry.v {
+            continue;
+        }
+        let path = if entry.v.is_empty() {
+            None
+        } else {
+            let path = synced_art(repo, &entry.v, &|kind, hash| match blobs.get(&("artwork", hash.to_owned())) {
+                Some(Blob::Path(path)) => std::fs::read(path).ok(),
+                _ => fetch(kind, hash),
+            })?;
+            if path.is_none() {
+                done.waiting += 1;
+                continue;
+            }
+            path
+        };
+        art.push((uid, entry, tracks, path));
+    }
     let mut covers = HashMap::<String, Option<PathBuf>>::new();
     let folder = repo.db_path().parent().unwrap_or(Path::new(".")).join("playlist-artwork");
     for (uid, record) in ledger.playlists.iter().filter(|(_, r)| r.live()) {
@@ -502,6 +727,56 @@ pub fn apply(repo: &LocalLibraryRepository, state: &mut State, local: Local, fet
             tx.execute("DELETE FROM track_metadata_overrides WHERE track_id=? AND origin='user' AND artwork_path IS NULL", [id])?;
         }
         tx.execute("UPDATE tracks SET revision=revision+1 WHERE id=?", [id])?;
+    }
+    for (uid, entry) in &ledger.found {
+        let Some(tracks) = ids.get(uid) else { continue };
+        if entry.v == empty || seen.found.get(uid).is_some_and(|(tags, _)| *tags == entry.v) {
+            continue;
+        }
+        let (tags, mut changed) = (&entry.v, 0);
+        for id in tracks {
+            // Hand edits win, so those rows are left alone.
+            let written = tx.execute(
+                "INSERT INTO track_metadata_overrides(track_id,title,artist,album,album_artist,genre,track_number,disc_number,year,updated_at,origin,provider,confidence)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'automatic','sync',1)
+                 ON CONFLICT(track_id) DO UPDATE SET title=?2,artist=?3,album=?4,album_artist=?5,genre=?6,track_number=?7,disc_number=?8,year=?9,updated_at=?10
+                 WHERE origin='automatic'",
+                params![id, tags.title, tags.artist, tags.album, tags.album_artist, tags.genre, tags.track_number, tags.disc_number, tags.year, entry.at / 1000],
+            )?;
+            if written > 0 {
+                tx.execute("UPDATE tracks SET revision=revision+1 WHERE id=?", [id])?;
+                changed += 1;
+            }
+        }
+        if changed > 0 {
+            seen.found.insert(uid.clone(), (tags.clone(), entry.at));
+            done.details += 1;
+        }
+    }
+    for (uid, entry, tracks, path) in art {
+        let path = path.map(|p| p.to_string_lossy().into_owned());
+        for id in tracks {
+            if path.is_some() {
+                tx.execute(
+                    "INSERT INTO track_metadata_overrides(track_id,artwork_path,updated_at,origin) VALUES(?1,?2,?3,'user')
+                     ON CONFLICT(track_id) DO UPDATE SET artwork_path=?2",
+                    params![id, path, entry.at / 1000],
+                )?;
+            } else {
+                tx.execute("UPDATE track_metadata_overrides SET artwork_path=NULL WHERE track_id=?", [id])?;
+                tx.execute(
+                    "DELETE FROM track_metadata_overrides WHERE track_id=? AND origin='user' AND COALESCE(title,artist,album,album_artist,genre,track_number,disc_number,year) IS NULL",
+                    [id],
+                )?;
+            }
+            tx.execute("UPDATE tracks SET revision=revision+1 WHERE id=?", [id])?;
+        }
+        if entry.v.is_empty() {
+            seen.art.remove(uid);
+        } else {
+            seen.art.insert(uid.clone(), (entry.v.clone(), entry.at));
+        }
+        done.covers += 1;
     }
     for (uid, tracks) in &ids {
         let value = ledger.favorites.get(uid).is_some_and(|f| f.v);
@@ -635,8 +910,51 @@ pub fn apply(repo: &LocalLibraryRepository, state: &mut State, local: Local, fet
             done.playlists += 1;
         }
     }
+    done.playlists += apply_mixes(repo, ledger, &ids, &uids, &mut seen)?;
     state.seen = seen;
     Ok(done)
+}
+
+fn apply_mixes(repo: &LocalLibraryRepository, ledger: &Ledger, ids: &HashMap<String, Vec<i64>>, uids: &HashMap<i64, String>, seen: &mut View) -> Result<usize> {
+    let coordinator = musicos_init::database::Connection::open(repo.db_path())?;
+    let _writer = coordinator.reserve_writer()?;
+    let mut items = crate::audio_collections::list(repo.db_path())?;
+    let mut changed = 0;
+    for (id, entry) in &ledger.mixes {
+        let at = items.iter().position(|item| item.id == *id);
+        let now = at.map(|i| shared_mix(&items[i], uids, ledger)).transpose()?;
+        // Saved while this sync ran: the next one shares it instead of undoing it here.
+        if now.as_ref().is_some_and(|now| seen.mixes.get(id) != Some(now)) || (now.is_none() && seen.mixes.contains_key(id)) {
+            continue;
+        }
+        let Some(mix) = &entry.v else {
+            if let Some(i) = at {
+                items.remove(i);
+                seen.mixes.remove(id);
+                changed += 1;
+            }
+            continue;
+        };
+        let Some(saved) = local_mix(id, mix, ids) else { continue };
+        // One none of whose songs are here yet appears once they arrive.
+        if saved.track_ids.is_empty() && !mix.songs.is_empty() {
+            continue;
+        }
+        let after = shared_mix(&saved, uids, ledger)?;
+        if now.as_ref() == Some(&after) {
+            continue;
+        }
+        match at {
+            Some(i) => items[i] = saved,
+            None => items.push(saved),
+        }
+        seen.mixes.insert(id.clone(), after);
+        changed += 1;
+    }
+    if changed > 0 {
+        musicos_desktop::storage::atomic_write_json(&crate::audio_collections::path(repo.db_path()), &items)?;
+    }
+    Ok(changed)
 }
 
 #[cfg(test)]
@@ -766,7 +1084,7 @@ mod tests {
         b.sync(folder, 3_000);
         let pulled = a.sync(folder, 4_000);
         assert_eq!(pulled.added, 0, "nothing is downloaded twice");
-        assert_eq!(pulled.applied, Applied { favorites: 1, playlists: 1, edits: 1, lyrics: 1, waiting: 0 });
+        assert_eq!(pulled.applied, Applied { favorites: 1, playlists: 1, edits: 1, lyrics: 1, ..Default::default() });
         assert!(!a.track("One").favorited);
         assert!(a.playlist("Night").is_none());
         assert_eq!(a.titles("Late"), ["Three", "One"]);
@@ -845,6 +1163,123 @@ mod tests {
         assert_eq!(b.sync(folder, 7_000).added, 1);
         assert_eq!(b.tracks().len(), 2, "the removed song does not come back");
         assert_eq!(a.tracks().len(), 3, "and is not removed elsewhere");
+    }
+
+    #[test]
+    fn sparklists_covers_numbers_and_found_details_reach_the_other_computer() {
+        use crate::audio_collections as audio;
+        use crate::spark_engine::{Generation, KeptSong, Preview, Refinement, GENERATION_VERSION};
+        let cloud = tempfile::tempdir().unwrap();
+        let folder = cloud.path();
+        let (mut a, mut b) = (Computer::new(), Computer::new());
+        // Different ids on each computer, so a list of ids sent as it is would name other songs.
+        b.add("Own", 9);
+        let ids = [a.add("One", 1), a.add("Two", 2), a.add("Three", 3)];
+        let open = |c: &Computer| musicos_init::database::Db::open(c.repo.db_path().to_str().unwrap()).unwrap();
+        let sql = |c: &Computer| musicos_init::database::Connection::open(c.repo.db_path()).unwrap();
+        let settings = Generation {
+            seed: Some(ids[0]),
+            less_like: vec![ids[1]],
+            refinement: Refinement { seed_ids: vec![ids[2]], kept: vec![KeptSong { track_id: ids[2], position: 1 }], ..Default::default() },
+            ..Default::default()
+        };
+        let preview = Preview { track_ids: vec![ids[2], ids[0]], analyzed: 3, available: 3, generation_version: GENERATION_VERSION.into(), configuration: settings };
+        let mix = audio::save(a.repo.db_path(), None, "Calm", "auto/3", preview).unwrap();
+        for (i, id) in ids.iter().enumerate() {
+            open(&a).fill_track_numbers(*id, i as i32 + 1, 1).unwrap();
+        }
+        let art = a.repo.media_dir().join("cover.png");
+        image::RgbImage::from_pixel(8, 8, image::Rgb([20, 40, 90])).save(&art).unwrap();
+        let chosen = musicos_init::database::MetadataUpdate { artwork_path: Some(art.to_string_lossy().into()), ..Default::default() };
+        open(&a).update_track_metadata_override(&[ids[0]], &chosen).unwrap();
+        let found = musicos_init::database::MetadataUpdate { title: Some("Two (Live)".into()), year: Some(2004), ..Default::default() };
+        assert!(open(&a).apply_automatic_metadata_override(ids[1], &found, "musicbrainz", 1.).unwrap());
+
+        a.sync(folder, 1_000);
+        b.sync(folder, 2_000);
+        let there = audio::list(b.repo.db_path()).unwrap();
+        let id = |c: &Computer, title: &str| c.track(title).id;
+        assert_eq!((there.len(), there[0].name.as_str(), there[0].artwork_choice.as_str()), (1, "Calm", "auto/3"));
+        assert_eq!(there[0].track_ids, [id(&b, "Three"), id(&b, "One")]);
+        assert_eq!(there[0].generation.seed, Some(id(&b, "One")));
+        assert_eq!(there[0].generation.less_like, [id(&b, "Two (Live)")]);
+        assert_eq!(there[0].generation.refinement.kept[0].track_id, id(&b, "Three"));
+        assert_eq!((b.track("Three").track_number, b.track("Three").disc_number, b.track("Two (Live)").year), (3, 1, 2004));
+        let cover: String = sql(&b).query_row("SELECT artwork_path FROM track_metadata_overrides WHERE track_id=?", [id(&b, "One")], |r| r.get(0)).unwrap();
+        assert_eq!(std::fs::read(&cover).unwrap(), std::fs::read(&art).unwrap());
+        assert!(b.state.ledger.tags.is_empty(), "details found online do not become hand edits");
+
+        // Settled devices stop publishing and stop changing.
+        a.sync(folder, 3_000);
+        let before: Vec<_> = index(folder).unwrap().0.iter().map(|m| m.updated.to_bits()).collect();
+        for step in 0..3 {
+            let (on_b, on_a) = (b.sync(folder, 4_000 + step).applied, a.sync(folder, 5_000 + step).applied);
+            assert!(!on_b.changed() && !on_a.changed(), "{on_b:?} {on_a:?}");
+        }
+        assert_eq!(before, index(folder).unwrap().0.iter().map(|m| m.updated.to_bits()).collect::<Vec<_>>());
+        assert_eq!(a.state.ledger, b.state.ledger);
+
+        // A change, an undone cover and a deletion travel back.
+        audio::edit(b.repo.db_path(), &mix.id, Some("Calmer"), None, None, false).unwrap();
+        sql(&b).execute("UPDATE track_metadata_overrides SET artwork_path=NULL WHERE track_id=?", [id(&b, "One")]).unwrap();
+        b.sync(folder, 6_000);
+        a.sync(folder, 7_000);
+        let here = audio::list(a.repo.db_path()).unwrap();
+        assert_eq!((here[0].name.as_str(), &here[0].track_ids), ("Calmer", &vec![ids[2], ids[0]]));
+        let left: i64 = sql(&a).query_row("SELECT count(*) FROM track_metadata_overrides WHERE artwork_path IS NOT NULL", [], |r| r.get(0)).unwrap();
+        assert_eq!(left, 0);
+        audio::edit(a.repo.db_path(), &mix.id, None, None, None, true).unwrap();
+        a.sync(folder, 8_000);
+        b.sync(folder, 9_000);
+        assert!(audio::list(b.repo.db_path()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_sparklist_edited_before_every_song_arrives_keeps_the_missing_ones() {
+        use crate::audio_collections as audio;
+        use crate::spark_engine::{Preview, GENERATION_VERSION};
+        let cloud = tempfile::tempdir().unwrap();
+        let folder = cloud.path();
+        let (mut a, mut b) = (Computer::new(), Computer::new());
+        let ids = vec![a.add("One", 1), a.add("Two", 2), a.add("Three", 3)];
+        let preview = Preview { track_ids: ids.clone(), analyzed: 3, available: 3, generation_version: GENERATION_VERSION.into(), configuration: Default::default() };
+        let mix = audio::save(a.repo.db_path(), None, "Calm", "collage", preview).unwrap();
+        a.sync(folder, 1_000);
+        let blob = folder.join("Files").join(format!("audio-{}", a.track("Two").content_hash.unwrap()));
+        let bytes = std::fs::read(&blob).unwrap();
+        std::fs::remove_file(&blob).unwrap();
+        b.sync(folder, 2_000);
+        assert_eq!(audio::list(b.repo.db_path()).unwrap()[0].track_ids.len(), 2);
+        audio::edit(b.repo.db_path(), &mix.id, Some("Quiet"), None, None, false).unwrap();
+        b.sync(folder, 3_000);
+        a.sync(folder, 4_000);
+        let here = audio::list(a.repo.db_path()).unwrap();
+        assert_eq!((here[0].name.as_str(), &here[0].track_ids), ("Quiet", &ids));
+        std::fs::write(&blob, bytes).unwrap();
+        b.sync(folder, 5_000);
+        assert_eq!(audio::list(b.repo.db_path()).unwrap()[0].track_ids.len(), 3);
+    }
+
+    #[test]
+    fn another_copy_of_the_same_recording_is_one_song() {
+        let cloud = tempfile::tempdir().unwrap();
+        let folder = cloud.path();
+        let (mut a, mut b) = (Computer::new(), Computer::new());
+        // Same name and length, different bytes: the same song downloaded twice.
+        let (mine, other) = (a.add("Legion", 1), a.add("Two", 2));
+        b.add("Legion", 7);
+        for c in [&a, &b] {
+            let db = musicos_init::database::Connection::open(c.repo.db_path()).unwrap();
+            db.execute("UPDATE tracks SET artist='2Slimey',album='More Anxiety'", []).unwrap();
+        }
+        a.edit(Request { action: "create".into(), name: Some("Night".into()), track_ids: Some(vec![mine, other]), ..Default::default() });
+        for now in 1..4 {
+            a.sync(folder, now * 1_000);
+            b.sync(folder, now * 1_000 + 500);
+        }
+        assert_eq!((a.tracks().len(), b.tracks().len()), (2, 2));
+        assert_eq!(b.titles("Night"), ["Legion", "Two"]);
+        assert_eq!(a.state.ledger, b.state.ledger);
     }
 
     #[test]

@@ -116,6 +116,30 @@ impl PlaylistRecord {
     }
 }
 
+/// A sparklist. `settings` is how it was made, as JSON, with songs named by shared identity.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Mix {
+    pub name: String,
+    pub description: String,
+    pub cover: String,
+    pub songs: Vec<String>,
+    pub settings: String,
+    pub version: String,
+    pub updated_at: i64,
+}
+impl Mix {
+    fn rekey(&self, ledger: &Ledger) -> Self {
+        let mut mix = self.clone();
+        let mut seen = BTreeSet::new();
+        mix.songs = self.songs.iter().map(|id| ledger.resolve(id)).filter(|id| seen.insert(id.clone())).collect();
+        for old in ledger.aliases.keys().filter(|old| self.settings.contains(&format!("\"{old}\""))) {
+            mix.settings = mix.settings.replace(&format!("\"{old}\""), &format!("\"{}\"", ledger.resolve(old)));
+        }
+        mix
+    }
+}
+
 /// What every device publishes and merges.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -126,6 +150,12 @@ pub struct Ledger {
     pub playlists: BTreeMap<String, PlaylistRecord>,
     /// Smart playlist rules as JSON. `None` marks a deleted one.
     pub smart: BTreeMap<String, Stamped<Option<String>>>,
+    /// Song details found online. An edit made by hand always takes their place.
+    pub found: BTreeMap<String, Stamped<Tags>>,
+    /// The cover chosen for a song, by hash. Empty once the choice is undone.
+    pub art: BTreeMap<String, Stamped<String>>,
+    /// Sparklists. `None` marks a deleted one.
+    pub mixes: BTreeMap<String, Stamped<Option<Mix>>>,
     /// Identities found to be the same song or playlist, each pointing at a smaller one.
     pub aliases: BTreeMap<String, String>,
 }
@@ -141,6 +171,9 @@ pub struct View {
     pub lyrics: BTreeMap<String, LyricsRef>,
     pub playlists: BTreeMap<String, PlaylistView>,
     pub smart: BTreeMap<String, String>,
+    pub found: BTreeMap<String, (Tags, i64)>,
+    pub art: BTreeMap<String, (String, i64)>,
+    pub mixes: BTreeMap<String, Mix>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlaylistView {
@@ -156,6 +189,37 @@ pub struct PlaylistView {
 pub struct Deleted {
     pub playlists: BTreeSet<String>,
     pub smart: BTreeSet<String>,
+    pub mixes: BTreeSet<String>,
+}
+
+/// Notes details that carry the time they were edited, and those that were undone since `seen`.
+fn observe_details<T: Ord + Clone + Default>(
+    ledger: &mut BTreeMap<String, Stamped<T>>,
+    seen: &BTreeMap<String, (T, i64)>,
+    now_view: &BTreeMap<String, (T, i64)>,
+    undone: impl Fn(&String) -> bool,
+    now: i64,
+) {
+    for (id, (value, edited)) in now_view {
+        match (seen.get(id), ledger.get_mut(id)) {
+            (Some((before, _)), _) if before == value => {}
+            (Some(_), Some(entry)) => entry.edit(value.clone(), now),
+            (_, entry) => {
+                let own = Stamped::new(value.clone(), (*edited).max(FIRST));
+                match entry {
+                    Some(entry) => entry.merge(&own),
+                    None => {
+                        ledger.insert(id.clone(), own);
+                    }
+                }
+            }
+        }
+    }
+    for id in seen.keys().filter(|id| !now_view.contains_key(*id) && undone(id)) {
+        if let Some(entry) = ledger.get_mut(id) {
+            entry.edit(T::default(), now);
+        }
+    }
 }
 
 impl Ledger {
@@ -193,6 +257,12 @@ impl Ledger {
         self.tags = rekey(&old, &old.tags);
         self.lyrics = rekey(&old, &old.lyrics);
         self.smart = rekey(&old, &old.smart);
+        self.found = rekey(&old, &old.found);
+        self.art = rekey(&old, &old.art);
+        self.mixes = rekey(&old, &old.mixes);
+        for mix in self.mixes.values_mut().filter_map(|entry| entry.v.as_mut()) {
+            *mix = mix.rekey(&old);
+        }
         for (id, record) in &old.playlists {
             let mut record = record.clone();
             record.songs = rekey(&old, &record.songs);
@@ -240,6 +310,9 @@ impl Ledger {
         merge_map(&mut self.tags, &other.tags);
         merge_map(&mut self.lyrics, &other.lyrics);
         merge_map(&mut self.smart, &other.smart);
+        merge_map(&mut self.found, &other.found);
+        merge_map(&mut self.art, &other.art);
+        merge_map(&mut self.mixes, &other.mixes);
         for (id, record) in &other.playlists {
             self.playlists.entry(id.clone()).and_modify(|r| r.merge(record)).or_insert_with(|| record.clone());
         }
@@ -264,27 +337,12 @@ impl Ledger {
                 None => {}
             }
         }
-        for (id, (tags, edited)) in &now_view.tags {
-            match (seen.tags.get(id), self.tags.get_mut(id)) {
-                (Some((before, _)), _) if before == tags => {}
-                (Some(_), Some(entry)) => entry.edit(tags.clone(), now),
-                (_, entry) => {
-                    let own = Stamped::new(tags.clone(), (*edited).max(FIRST));
-                    match entry {
-                        Some(entry) => entry.merge(&own),
-                        None => {
-                            self.tags.insert(id.clone(), own);
-                        }
-                    }
-                }
-            }
-        }
         // Undoing an edit clears it on the other devices too.
-        for id in seen.tags.keys().filter(|id| now_view.favorites.contains_key(*id) && !now_view.tags.contains_key(*id)) {
-            if let Some(entry) = self.tags.get_mut(id) {
-                entry.edit(Tags::default(), now);
-            }
-        }
+        let here = |id: &String| now_view.favorites.contains_key(id);
+        observe_details(&mut self.tags, &seen.tags, &now_view.tags, here, now);
+        observe_details(&mut self.art, &seen.art, &now_view.art, here, now);
+        // Found details also disappear when the song is edited by hand, which undoes nothing.
+        observe_details(&mut self.found, &seen.found, &now_view.found, |_| false, now);
         for (id, lyrics) in &now_view.lyrics {
             if seen.lyrics.get(id) == Some(lyrics) {
                 continue;
@@ -368,6 +426,32 @@ impl Ledger {
                 entry.edit(None, now);
             }
         }
+        for (id, mix) in &now_view.mixes {
+            let before = seen.mixes.get(id);
+            if before == Some(mix) {
+                continue;
+            }
+            let Some(entry) = self.mixes.get_mut(id) else {
+                self.mixes.insert(id.clone(), Stamped::new(Some(mix.clone()), if before.is_some() { now } else { FIRST }));
+                continue;
+            };
+            let Some(before) = before else {
+                entry.merge(&Stamped::new(Some(mix.clone()), FIRST));
+                continue;
+            };
+            let mut mix = mix.clone();
+            if let Some(shared) = &entry.v {
+                // Songs this device does not have yet keep their place.
+                let full: Vec<_> = shared.songs.iter().filter(|s| mix.songs.contains(s) || !before.songs.contains(s)).cloned().collect();
+                mix.songs = arrange(&full, &mix.songs);
+            }
+            entry.edit(Some(mix), now);
+        }
+        for id in seen.mixes.keys().filter(|id| !now_view.mixes.contains_key(*id) && deleted.mixes.contains(*id)) {
+            if let Some(entry) = self.mixes.get_mut(id) {
+                entry.edit(None, now);
+            }
+        }
         self.join_names();
     }
 }
@@ -415,6 +499,9 @@ impl View {
             lyrics: self.lyrics.into_iter().map(|(id, v)| (key(id), v)).collect(),
             playlists,
             smart: self.smart.into_iter().map(|(id, v)| (key(id), v)).collect(),
+            found: self.found.into_iter().map(|(id, v)| (key(id), v)).collect(),
+            art: self.art.into_iter().map(|(id, v)| (key(id), v)).collect(),
+            mixes: self.mixes.iter().map(|(id, mix)| (key(id.clone()), mix.rekey(ledger))).collect(),
         }
     }
 }

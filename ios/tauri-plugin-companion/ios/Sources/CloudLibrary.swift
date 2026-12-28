@@ -60,7 +60,9 @@ enum CloudLibrary {
             throw Failure("Folder access expired. Choose the iCloud Drive folder again.")
         }
         defer { folder.stopAccessingSecurityScopedResource() }
-        return try work(folder.appendingPathComponent("musicOS Library", isDirectory: true))
+        // Choosing the library folder itself means the same place, not a new library inside it.
+        let chosen = folder.lastPathComponent.caseInsensitiveCompare("musicOS Library") == .orderedSame
+        return try work(chosen ? folder : folder.appendingPathComponent("musicOS Library", isDirectory: true))
     }
 
     static func encoded(_ value: [String: Any]) throws -> Data {
