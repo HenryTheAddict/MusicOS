@@ -1252,6 +1252,25 @@ impl Db {
         Ok(())
     }
 
+    /// Songs whose file has not given a track or disc number yet.
+    pub fn tracks_without_numbers(&self) -> Result<Vec<(i64, String)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, path FROM tracks WHERE deleted_at IS NULL AND (track_number <= 0 OR disc_number <= 0) ORDER BY id",
+        )?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Sets a song's missing track and disc numbers. Known ones are never replaced.
+    pub fn fill_track_numbers(&self, id: i64, track: i32, disc: i32) -> Result<bool> {
+        Ok(self.conn.execute(
+            "UPDATE tracks SET track_number = CASE WHEN track_number > 0 THEN track_number ELSE ?2 END,
+                    disc_number = CASE WHEN disc_number > 0 THEN disc_number ELSE ?3 END, revision = revision + 1
+             WHERE id = ?1 AND ((track_number <= 0 AND ?2 > 0) OR (disc_number <= 0 AND ?3 > 0))",
+            params![id, track, disc],
+        )? > 0)
+    }
+
     pub fn track_is_fresh(&self, path: &str, file_size: i64, modified_at: i64) -> Result<bool> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT file_size, modified_at, content_hash FROM tracks WHERE path = ?1 LIMIT 1",

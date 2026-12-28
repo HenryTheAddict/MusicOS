@@ -10,7 +10,9 @@ const subscribe=(listener:()=>void)=>{listeners.add(listener);return()=>{listene
 export async function extensionAction(request:ExtensionRequest){
  const result=await call('extensions',{request});
  if(result.extensions){
-  installed=result.extensions;loaded=true;
+  // The whole app reads this list, so an identical answer must not redraw it.
+  if(JSON.stringify(result.extensions)!==JSON.stringify(installed))installed=result.extensions;
+  loaded=true;
   if(open&&!installed.some(item=>item.id===open&&item.enabled))open=null;
   publish();
  }

@@ -1832,21 +1832,46 @@ fn start_icloud(app: tauri::AppHandle) {
     let service = app.state::<AppState>().icloud.clone();
     let changed = service.clone();
     app.listen_any("library-changed", move |_| changed.mark_dirty());
-    std::thread::spawn(move || for tick in 1u64.. {
-        // Changes from other devices are picked up within 15 seconds. This library's own are
-        // gathered for a minute, because edits and background lookups arrive in bursts.
-        std::thread::sleep(Duration::from_secs(15));
-        let state = app.state::<AppState>();
-        if state.stopped.load(Ordering::Relaxed) {
-            break;
+    std::thread::spawn(move || {
+        if let Err(error) = repair_track_numbers(&app) {
+            eprintln!("Track numbers: {error:#}");
         }
-        if state.task.lock().unwrap_or_else(|e| e.into_inner()).running || !(tick % 4 == 0 || service.remote_changed()) {
-            continue;
-        }
-        if let Some(job) = service.automatic_job() {
-            run_icloud(app.clone(), job);
+        for tick in 1u64.. {
+            // Changes from other devices are picked up within 15 seconds. This library's own are
+            // gathered for a minute, because edits and background lookups arrive in bursts.
+            std::thread::sleep(Duration::from_secs(15));
+            let state = app.state::<AppState>();
+            if state.stopped.load(Ordering::Relaxed) {
+                break;
+            }
+            if state.task.lock().unwrap_or_else(|e| e.into_inner()).running || !(tick % 4 == 0 || service.remote_changed()) {
+                continue;
+            }
+            if let Some(job) = service.automatic_job() {
+                run_icloud(app.clone(), job);
+            }
         }
     });
+}
+/// Earlier versions could not read numbers written as "5/12", so albums played in title order.
+fn repair_track_numbers(app: &tauri::AppHandle) -> Result<()> {
+    let state = app.state::<AppState>();
+    let config = state.config();
+    let c = musicos_init::database::Connection::open(&config.db_path)?;
+    c.busy_timeout(Duration::from_secs(5))?;
+    let db = musicos_init::database::Db::open(&config.db_path.to_string_lossy())?;
+    c.execute_batch("CREATE TABLE IF NOT EXISTS desktop_repairs_v1(name TEXT PRIMARY KEY)")?;
+    if c.query_row("SELECT EXISTS(SELECT 1 FROM desktop_repairs_v1 WHERE name='track-numbers')", [], |r| r.get(0))? {
+        return Ok(());
+    }
+    let (changed, complete) = musicos_init::media::repair_track_numbers(&db, &state.stopped)?;
+    if complete {
+        c.execute("INSERT OR IGNORE INTO desktop_repairs_v1 VALUES('track-numbers')", [])?;
+    }
+    if changed > 0 {
+        let _ = app.emit("library-changed", json!({"reason":"metadata"}));
+    }
+    Ok(())
 }
 fn run_icloud(app: tauri::AppHandle, job: crate::icloud::Job) {
     std::thread::spawn(move || {
@@ -1927,6 +1952,8 @@ fn icloud_job(app: &tauri::AppHandle, service: &crate::icloud::Service, job: cra
         (pulled.applied.playlists, "playlist change"),
         (pulled.applied.edits, "song edit"),
         (pulled.applied.lyrics, "lyric change"),
+        (pulled.applied.covers, "cover"),
+        (pulled.applied.details, "song detail"),
     ]
     .into_iter()
     .filter(|(count, _)| *count > 0)

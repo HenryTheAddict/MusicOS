@@ -1244,14 +1244,14 @@ fn scrape_embedded_metadata(path: &Path) -> Result<EmbeddedMetadata> {
         metadata.title = clean_title_tag(tag.title().as_deref());
         metadata.artist = clean_tag(tag.artist().as_deref());
         metadata.album = clean_tag(tag.album().as_deref());
-        metadata.track_number = tag
-            .track()
-            .and_then(|value| i32::try_from(value).ok())
-            .filter(|value| *value > 0);
-        metadata.disc_number = tag
-            .disk()
-            .and_then(|value| i32::try_from(value).ok())
-            .filter(|value| *value > 0);
+        let number = |value: Option<u32>, key| {
+            value
+                .and_then(|value| i32::try_from(value).ok())
+                .filter(|value| *value > 0)
+                .or_else(|| tag.get_string(&key).and_then(position_in_total))
+        };
+        metadata.track_number = number(tag.track(), lofty::tag::ItemKey::TrackNumber);
+        metadata.disc_number = number(tag.disk(), lofty::tag::ItemKey::DiscNumber);
         metadata.genre = clean_tag(tag.genre().as_deref());
         metadata.year = tag
             .year()
@@ -1260,6 +1260,42 @@ fn scrape_embedded_metadata(path: &Path) -> Result<EmbeddedMetadata> {
     }
 
     Ok(metadata)
+}
+
+/// Many taggers write "5/12", meaning the fifth of twelve, in the number field itself.
+fn position_in_total(value: &str) -> Option<i32> {
+    value.split('/').next()?.trim().parse().ok().filter(|value| *value > 0)
+}
+
+/// Fills in track and disc numbers that earlier versions could not read. Numbers already in the
+/// library are kept. Returns how many songs changed, and whether every file could be read.
+pub fn repair_track_numbers(db: &Db, cancel: &AtomicBool) -> Result<(usize, bool)> {
+    use rayon::prelude::*;
+    let (mut changed, mut complete) = (0, true);
+    for songs in db.tracks_without_numbers()?.chunks(64) {
+        if cancel.load(Ordering::Relaxed) {
+            return Ok((changed, false));
+        }
+        let read: Vec<_> = songs
+            .par_iter()
+            .map(|(id, path)| {
+                let path = Path::new(path);
+                if !path.is_file() {
+                    return None;
+                }
+                let tags = scrape_embedded_metadata(path).ok()?;
+                let track = tags.track_number.or_else(|| metadata_from_path(path).track_number);
+                Some((*id, track.unwrap_or(0), tags.disc_number.unwrap_or(0)))
+            })
+            .collect();
+        for song in read {
+            match song {
+                Some((id, track, disc)) => changed += usize::from(db.fill_track_numbers(id, track, disc)?),
+                None => complete = false,
+            }
+        }
+    }
+    Ok((changed, complete))
 }
 
 fn metadata_from_path(path: &Path) -> PathMetadata {
@@ -1360,6 +1396,20 @@ fn trim_track_prefix(value: &str) -> &str {
 }
 
 pub fn track_number_from_stem(stem: &str) -> Option<i32> {
+    leading_track_number(stem).or_else(|| {
+        // "Artist - Album - 05 - Title" and "Artist - 05 - Title".
+        let parts: Vec<&str> = stem.split(" - ").map(str::trim).collect();
+        let middle = parts.get(1..parts.len().checked_sub(1)?)?;
+        middle
+            .iter()
+            .rev()
+            .find(|part| part.len() == 2 && part.chars().all(|ch| ch.is_ascii_digit()))
+            .and_then(|part| part.parse().ok())
+            .filter(|value| *value > 0)
+    })
+}
+
+fn leading_track_number(stem: &str) -> Option<i32> {
     let trimmed = stem.trim();
     let digits: String = trimmed
         .chars()
@@ -1807,7 +1857,48 @@ mod tests {
     }
 }
 
-#[cfg(test)] mod filename_order_tests {use super::*;#[test]fn padded_track_prefix_can_use_whitespace(){assert_eq!(track_number_from_stem("12 ARE WE STILL FRIENDS-"),Some(12));assert_eq!(track_number_from_stem("01. IGOR'S THEME"),Some(1));assert_eq!(track_number_from_stem("2019 - IGOR"),None);assert_eq!(track_number_from_stem("7 rings"),None);assert_eq!(track_number_from_stem("12"),None);}}
+#[cfg(test)] mod filename_order_tests {use super::*;#[test]fn padded_track_prefix_can_use_whitespace(){assert_eq!(track_number_from_stem("12 ARE WE STILL FRIENDS-"),Some(12));assert_eq!(track_number_from_stem("01. IGOR'S THEME"),Some(1));assert_eq!(track_number_from_stem("2019 - IGOR"),None);assert_eq!(track_number_from_stem("7 rings"),None);assert_eq!(track_number_from_stem("12"),None);}
+    #[test]
+    fn numbers_between_artist_and_title_are_found() {
+        assert_eq!(track_number_from_stem("Ye - Late Registration - 05 - Skit #1"), Some(5));
+        assert_eq!(track_number_from_stem("Drake - 05 - God's Plan"), Some(5));
+        assert_eq!(track_number_from_stem("Prince - 1999 - Delirious"), None);
+        assert_eq!(track_number_from_stem("Taylor Swift - 22"), None);
+        assert_eq!(track_number_from_stem("Drake - God's Plan"), None);
+    }
+    #[test]
+    fn numbers_written_with_a_total_are_read_and_older_libraries_are_repaired() {
+        use lofty::{config::WriteOptions, file::{AudioFile, TaggedFileExt}, tag::{ItemKey, Tag}};
+        assert_eq!(["5/25", " 3 / 12", "7", "/9", "0/4", "A1"].map(position_in_total), [Some(5), Some(3), Some(7), None, None, None]);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Drake - God's Plan.flac");
+        // The smallest FLAC file: the marker and a stream description (44.1 kHz, stereo, 16-bit), then room for tags.
+        let mut bytes = b"fLaC\x00\x00\x00\x22\x10\x00\x10\x00".to_vec();
+        bytes.extend([0; 6]);
+        bytes.extend([0x0a, 0xc4, 0x42, 0xf0, 0, 0, 0, 0]);
+        bytes.extend([0; 16]);
+        bytes.extend([0x81, 0, 0x10, 0]);
+        bytes.extend([0; 4096]);
+        std::fs::write(&path, bytes).unwrap();
+        let mut file = lofty::read_from_path(&path).unwrap();
+        if file.primary_tag().is_none() { file.insert_tag(Tag::new(file.primary_tag_type())); }
+        let tag = file.primary_tag_mut().unwrap();
+        tag.insert_text(ItemKey::TrackNumber, "5/25".into());
+        tag.insert_text(ItemKey::DiscNumber, "1/2".into());
+        file.save_to_path(&path, WriteOptions::default()).unwrap();
+        let tags = scrape_embedded_metadata(&path).unwrap();
+        assert_eq!((tags.track_number, tags.disc_number), (Some(5), Some(1)));
+
+        let db = Db::open(&dir.path().join("library.db").to_string_lossy()).unwrap();
+        let old = db.insert_track(&path.to_string_lossy(), "God's Plan", "Drake", "Scorpion", 1, 1, 1).unwrap();
+        let gone = db.insert_track("/missing/song.flac", "Gone", "Drake", "Scorpion", 1, 1, 1).unwrap();
+        let cancel = AtomicBool::new(false);
+        assert_eq!(repair_track_numbers(&db, &cancel).unwrap(), (1, false), "a disconnected drive is tried again");
+        assert_eq!(db.get_track_by_id(old).unwrap().unwrap().track_number, 5);
+        assert_eq!(db.get_track_by_id(gone).unwrap().unwrap().track_number, 0);
+        assert_eq!(repair_track_numbers(&db, &cancel).unwrap().0, 0);
+    }
+}
 
 #[cfg(test)]mod organization_tag_tests{
  use super::*;

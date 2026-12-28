@@ -102,8 +102,9 @@ test('Favorites reveals Play in the index and keeps the title still',async({page
  const index=row.locator('.track-index');
  for(const name of ['pause','play']){
   await expect(play.locator('.asset-icon')).toHaveAttribute('data-icon',name);
+  // The icon is swapped for the new one, so wait until it has a box to measure.
+  await expect.poll(async()=>(await glyph.boundingBox())?.width).toBe(14);
   const icon=(await glyph.boundingBox())!,cell=(await index.boundingBox())!;
-  expect(icon.width).toBe(14);
   expect(icon.x+icon.width/2).toBeCloseTo(cell.x+cell.width/2);
   expect(icon.y+icon.height/2).toBeCloseTo(cell.y+cell.height/2);
   if(name==='pause')await play.click();
