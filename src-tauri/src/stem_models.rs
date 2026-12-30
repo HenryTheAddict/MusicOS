@@ -71,7 +71,8 @@ impl Scratch {
             .write(true)
             .open(root.join("renders.lock"))?;
         fs2::FileExt::try_lock_exclusive(&lock).map_err(|error| {
-            if error.kind() == std::io::ErrorKind::WouldBlock {
+            // Windows reports a held lock as a lock violation, not WouldBlock.
+            if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() {
                 anyhow::anyhow!("Another MusicOS window is using stem storage.")
             } else {
                 anyhow::Error::from(error)
