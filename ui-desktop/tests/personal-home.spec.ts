@@ -180,10 +180,9 @@ test('playlist actions reflow using the available content width',async({page})=>
  await expect.poll(async()=> (await tools.boundingBox())!.x>(await artwork.boundingBox())!.x+(await artwork.boundingBox())!.width).toBe(true);
  await page.setViewportSize({width:520,height:720});
  await expect.poll(async()=> (await tools.boundingBox())!.y>=(await artwork.boundingBox())!.y+(await artwork.boundingBox())!.height).toBe(true);
- const bounds=(await hero.boundingBox())!;
- for(const button of await tools.getByRole('button').all()){
-  const box=(await button.boundingBox())!;
-  expect(box.x).toBeGreaterThanOrEqual(bounds.x-1);
-  expect(box.x+box.width).toBeLessThanOrEqual(bounds.x+bounds.width+1);
- }
+ // The sidebar may still be settling after the resize, so measure the row and its buttons together.
+ await expect.poll(()=>hero.evaluate(el=>{
+  const bounds=el.getBoundingClientRect(),buttons=[...el.querySelectorAll('.playlist-tools button')].map(button=>button.getBoundingClientRect());
+  return buttons.length>0&&buttons.every(box=>box.left>=bounds.left-1&&box.right<=bounds.right+1);
+ })).toBe(true);
 });

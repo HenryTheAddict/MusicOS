@@ -51,6 +51,8 @@ pub struct Analysis {
     seed_priority: Arc<Mutex<Vec<i64>>>,
     model_setup: Arc<Mutex<Option<(PathBuf,PathBuf,bool)>>>,
     revisions:Arc<Mutex<std::collections::HashMap<i64,usize>>>,
+    stop_once: Arc<AtomicBool>,
+    attempted: Arc<Mutex<std::collections::HashSet<(i64,String)>>>,
 }
 fn identity(path: &Path) -> Result<String> {
     let m = std::fs::metadata(path)?;
@@ -155,7 +157,10 @@ impl Analysis {
     }
     pub fn control(&self, action: &str) -> Result<()> {
         match action {
-            "cancel" => self.cancel.store(true, Ordering::Relaxed),
+            "cancel" => {
+                self.stop_once.store(false, Ordering::Relaxed);
+                self.cancel.store(true, Ordering::Relaxed);
+            }
             "pause" => self.paused.store(true, Ordering::Relaxed),
             "resume" => self.paused.store(false, Ordering::Relaxed),
             _ => anyhow::bail!("Unknown analysis action"),
@@ -163,6 +168,64 @@ impl Analysis {
         self.status.lock().unwrap_or_else(|e| e.into_inner()).paused =
             self.paused.load(Ordering::Relaxed);
         Ok(())
+    }
+    /// Stops the current batch without turning off later automatic analysis, unlike "cancel".
+    pub fn stop_batch(&self) {
+        let status = self.status.lock().unwrap_or_else(|e| e.into_inner());
+        if status.running && !self.cancel.load(Ordering::Relaxed) {
+            self.stop_once.store(true, Ordering::Relaxed);
+            self.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+    /// Turning Sparklist on, or installing its model, asks for songs to be prepared again.
+    pub fn allow_automatic(&self) {
+        self.attempted.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        let status = self.status.lock().unwrap_or_else(|e| e.into_inner());
+        if status.running {
+            // Let a cancelled batch finish stopping; automatic work may follow it.
+            if self.cancel.load(Ordering::Relaxed) {
+                self.stop_once.store(true, Ordering::Relaxed);
+            }
+        } else {
+            self.cancel.store(false, Ordering::Relaxed);
+            self.paused.store(false, Ordering::Relaxed);
+        }
+    }
+    /// Expects the status lock to be held, so a new batch cannot start in between.
+    fn finish_batch(&self, status: &mut Status) {
+        status.running = false;
+        status.paused = false;
+        if self.stop_once.swap(false, Ordering::Relaxed) {
+            self.cancel.store(false, Ordering::Relaxed);
+            self.paused.store(false, Ordering::Relaxed);
+        }
+    }
+    /// Prepares songs that arrived without an import. Each version of a file is tried once per
+    /// launch, so an unreadable song is not decoded again every minute.
+    pub fn catch_up(
+        &self,
+        db: PathBuf,
+        tracks: Vec<(i64, String, i64)>,
+        model: (PathBuf, PathBuf, bool),
+    ) -> Result<usize> {
+        if !self.auto_allowed() || self.progress().running {
+            return Ok(0);
+        }
+        let (keys, fresh): (Vec<_>, Vec<_>) = {
+            let attempted = self.attempted.lock().unwrap_or_else(|e| e.into_inner());
+            tracks
+                .into_iter()
+                .filter_map(|track| Some(((track.0, identity(Path::new(&track.1)).ok()?), track)))
+                .filter(|(key, _)| !attempted.contains(key))
+                .unzip()
+        };
+        if fresh.is_empty() {
+            return Ok(0);
+        }
+        let count = fresh.len();
+        self.start_with_model(db, fresh, Some(model))?;
+        self.attempted.lock().unwrap_or_else(|e| e.into_inner()).extend(keys);
+        Ok(count)
     }
     pub fn start(&self, db: PathBuf, tracks: Vec<(i64, String, i64)>) -> Result<()> {
         self.start_with_model(db, tracks, None)
@@ -210,6 +273,7 @@ impl Analysis {
             };
             self.cancel.store(false, Ordering::Relaxed);
             self.paused.store(false, Ordering::Relaxed);
+            self.stop_once.store(false, Ordering::Relaxed);
             *self.model_setup.lock().unwrap_or_else(|e|e.into_inner())=model_setup.clone();
         }
         let worker = self.clone();
@@ -219,7 +283,7 @@ impl Analysis {
    loop {
     let pending=worker.requested.lock().unwrap_or_else(|e|e.into_inner()).drain(..).collect::<Vec<_>>();
     for track in pending{if !remaining.iter().any(|t|t.0==track.0){remaining.push(track);worker.status.lock().unwrap_or_else(|e|e.into_inner()).total+=1;}}
-    if remaining.is_empty(){let mut status=worker.status.lock().unwrap_or_else(|e|e.into_inner());if !worker.requested.lock().unwrap_or_else(|e|e.into_inner()).is_empty(){continue;}status.running=false;status.paused=false;return;}
+    if remaining.is_empty(){let mut status=worker.status.lock().unwrap_or_else(|e|e.into_inner());if !worker.requested.lock().unwrap_or_else(|e|e.into_inner()).is_empty(){continue;}worker.finish_batch(&mut status);return;}
     if model.is_none(){let setup=worker.model_setup.lock().unwrap_or_else(|e|e.into_inner()).take();if let Some((dir,runtime,beta))=setup{match crate::spark_engine::Model::load(&dir,&runtime,beta){Ok(value)=>model=Some(value),Err(e)=>worker.status.lock().unwrap_or_else(|e|e.into_inner()).errors.push(format!("Audio model: {e:#}"))}}}
     let mut priority=worker.seed_priority.lock().unwrap_or_else(|e|e.into_inner()).clone();
     priority.extend(worker.priority.lock().unwrap_or_else(|e|e.into_inner()).iter().copied());
@@ -278,7 +342,7 @@ impl Analysis {
     if refreshed&&result.is_ok(){let mut revisions=worker.revisions.lock().unwrap_or_else(|e|e.into_inner());*revisions.entry(id).or_default()+=1;}
     let mut s=worker.status.lock().unwrap_or_else(|e|e.into_inner());match result {Ok(f)=>s.features.push(f),Err(e)=>{if s.errors.len()<20{s.errors.push(format!("{}: {e:#}",Path::new(&path).file_name().unwrap_or_default().to_string_lossy()));}}}s.processed+=1;
    }
-   let mut s=worker.status.lock().unwrap_or_else(|e|e.into_inner());s.running=false;s.paused=false;
+   let mut s=worker.status.lock().unwrap_or_else(|e|e.into_inner());worker.finish_batch(&mut s);
   })?;
         Ok(())
     }
@@ -806,6 +870,65 @@ fn imports_join_running_analysis_without_replacing_seed_priority() {
     assert_eq!(*worker.requested.lock().unwrap(), imported);
     assert_eq!(*worker.model_setup.lock().unwrap(), model);
     assert_eq!(*worker.seed_priority.lock().unwrap(), vec![1]);
+}
+
+#[cfg(test)]
+#[test]
+fn catch_up_tries_each_file_once_until_sparklist_is_turned_on_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("broken.flac");
+    std::fs::write(&file, b"not audio").unwrap();
+    let db = dir.path().join("library.db");
+    let model = || (dir.path().join("model"), dir.path().join("runtime"), true);
+    let tracks = || vec![(1, file.to_string_lossy().into_owned(), 60), (2, "missing.flac".into(), 60)];
+    let worker = Analysis::default();
+    let wait = || {
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        while worker.progress().running {
+            assert!(std::time::Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    assert_eq!(worker.catch_up(db.clone(), tracks(), model()).unwrap(), 1);
+    wait();
+    assert_eq!(worker.catch_up(db.clone(), tracks(), model()).unwrap(), 0);
+    std::fs::write(&file, b"still not audio").unwrap();
+    assert_eq!(worker.catch_up(db.clone(), tracks(), model()).unwrap(), 1);
+    wait();
+    worker.control("cancel").unwrap();
+    std::fs::write(&file, b"changed, but the user cancelled").unwrap();
+    assert_eq!(worker.catch_up(db.clone(), tracks(), model()).unwrap(), 0);
+    worker.allow_automatic();
+    assert_eq!(worker.catch_up(db.clone(), tracks(), model()).unwrap(), 1);
+    wait();
+}
+
+#[cfg(test)]
+#[test]
+fn stopping_for_sparklist_keeps_automatic_analysis_but_cancel_does_not() {
+    let worker = Analysis::default();
+    let finish = |worker: &Analysis| worker.finish_batch(&mut worker.status.lock().unwrap());
+    worker.stop_batch();
+    assert!(worker.auto_allowed());
+
+    worker.status.lock().unwrap().running = true;
+    worker.control("pause").unwrap();
+    worker.stop_batch();
+    assert!(!worker.checkpoint());
+    finish(&worker);
+    assert!(worker.auto_allowed());
+
+    worker.status.lock().unwrap().running = true;
+    worker.stop_batch();
+    worker.control("cancel").unwrap();
+    finish(&worker);
+    assert!(!worker.auto_allowed());
+
+    worker.status.lock().unwrap().running = true;
+    worker.allow_automatic();
+    assert!(!worker.checkpoint());
+    finish(&worker);
+    assert!(worker.auto_allowed());
 }
 
 #[cfg(test)]

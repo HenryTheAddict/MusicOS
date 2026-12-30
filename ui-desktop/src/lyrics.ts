@@ -63,7 +63,11 @@ export function activeLyricIndices(doc:LyricDocument,position:number){
    const line=doc.lines[i];
    if(line.start_ms<group){if(group!==Infinity)next=group;group=line.start_ms;}
    const wordEnd=line.words?.reduce((end,word)=>Number.isFinite(word.end_ms)&&word.end_ms!>line.start_ms?Math.max(end,word.end_ms!):end,-Infinity);
-   ends[i]=visibleLyricLine(doc,i)?line.end_ms??(wordEnd!==undefined&&wordEnd>-Infinity?wordEnd:next):-Infinity;
+   // Word ends keep a voice alive across a later cue. They do not drop the
+   // current line in the short rest before the next sequential line starts.
+   const hasWords=wordEnd!==undefined&&wordEnd>-Infinity;
+   const held=hasWords?(Number.isFinite(next)&&next>line.start_ms?Math.max(wordEnd,next):wordEnd):next;
+   ends[i]=visibleLyricLine(doc,i)?line.end_ms??held:-Infinity;
   }
   for(let i=0;i<ends.length;i++)furthest[i]=Math.max(furthest[i-1]??-Infinity,ends[i]);
   intervals={ends,furthest};

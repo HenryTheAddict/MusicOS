@@ -161,7 +161,7 @@ export default function LyricsView({track,player,active,onSeek,onPlay,onEdit,var
  const pauseFocus=pause&&`pause-${pause.before}`;
  useLyricFollow(scroll,{active,following,doc,trackId:track?.id,variant,focus:pauseFocus??focus,last:pauseFocus??activeLines.at(-1)??focus,layoutEpoch,onPosition:()=>glowPosition.current()});
  const glow=useLyricGlow(pane,scroll,active&&current&&!!doc,`${track?.id}:${result?.revision}:${wordSignature}`,variant,doc);glowTick.current=glow.tick;glowPosition.current=glow.position;
- useLayoutEffect(()=>{updateClock.current?.();},[activeKey]);
+ useLayoutEffect(()=>{updateClock.current?.();});
  useLayoutEffect(()=>{
   if(!active||variant!=='full')return;
   const words=Array.from(scroll.current?.querySelectorAll<HTMLElement>('.lyric-word,.lyric-line-ink')??[]);

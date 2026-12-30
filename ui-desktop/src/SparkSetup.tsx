@@ -9,7 +9,7 @@ import {useEffect,useState,useRef} from 'react';
 import {open} from '@tauri-apps/plugin-dialog';
 import {call,errorText,native} from './bridge';
 import type {SparkRequest,SparkState} from './types';
-export function sparkSetupStatus(enabled:boolean,state:SparkState|null,error:string){return !enabled?'Beta off':error||state?.installation?.error?'Needs attention':state?.installation?.running?'Installing':!state?'Checking setup':!state.ready?'Setup needed':state.analyzed<2||state.analysis?.running?'Preparing songs':'Ready';}
+export function sparkSetupStatus(enabled:boolean,state:SparkState|null,error:string){return !enabled?'Beta off':error||state?.installation?.error?'Needs attention':state?.installation?.running?'Installing':!state?'Checking setup':!state.ready?'Setup needed':state.analysis?.running?(state.analysis.paused?'Preparation paused':'Preparing songs'):state.analyzed<2?'Songs not prepared':'Ready';}
 export default function SparkSetup({enabled,onChange,model=false,onManageModels=()=>openModels()}:{enabled:boolean;onChange:(enabled:boolean)=>void;model?:boolean;onManageModels?:()=>void}){
  const active=useViewActive();
  const [state,setState]=useState<SparkState|null>(()=>peekDisplayData('sparklist',{request:{action:'status'}})??null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
@@ -23,7 +23,9 @@ export default function SparkSetup({enabled,onChange,model=false,onManageModels=
   window.addEventListener('musicos-display-invalidated',changed);window.addEventListener('musicos-library-changed',changed);
   return()=>{alive=false;window.removeEventListener('musicos-display-invalidated',changed);window.removeEventListener('musicos-library-changed',changed);};
  },[enabled,active]);
- useEffect(()=>{if(!active||!working)return;const timer=setInterval(()=>void refreshRef.current(),1500);return()=>clearInterval(timer);},[active,working]);
+ // Songs from iCloud start preparing on their own, so keep checking until a mix is possible.
+ const waiting=enabled&&!!state?.ready&&state.analyzed<2;
+ useEffect(()=>{if(!active||!working&&!waiting)return;const timer=setInterval(()=>void refreshRef.current(),working?1500:5000);return()=>clearInterval(timer);},[active,working,waiting]);
  async function run(request:SparkRequest){if(request.action==='remove_model')autoAttempt.current=true;setBusy(true);setError('');try{setState(await call('sparklist',{request}));if(request.action==='remove_model')onChange(false);invalidateDisplay('sparklist');}catch(e){setError(errorText(e));}finally{setBusy(false);}}
  async function install(){if(state?.staged_available){setBusy(true);setError('');try{setState(await installSparkModel());}catch(e){setError(errorText(e));}finally{setBusy(false);}return;}try{const directory=await open({directory:true,multiple:false,title:'Choose the verified Sparklist model folder'});if(typeof directory==='string')await run({action:'install',directory});}catch(e){setError(errorText(e));}}
  const autoAttempt=useRef(false);
