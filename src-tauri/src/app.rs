@@ -758,7 +758,8 @@ fn save_preferences(state: State<AppState>, preferences: Preferences) -> ApiResu
         preferences::save(&normalized).map_err(AppError::from)?;
         std::mem::replace(&mut *current, normalized.clone())
     };
-    if previous.sparklist_beta && !normalized.sparklist_beta {let _=state.analysis.control("cancel");crate::spark_install::cancel();}
+    if previous.sparklist_beta && !normalized.sparklist_beta {state.analysis.stop_batch();crate::spark_install::cancel();}
+    if !previous.sparklist_beta && normalized.sparklist_beta {state.analysis.allow_automatic();}
     let snapshot=state.playback.lock().unwrap_or_else(|e|e.into_inner()).snapshot();
     if previous.skip_silence != normalized.skip_silence {
         state.playback.lock().unwrap_or_else(|e|e.into_inner())
@@ -1130,7 +1131,11 @@ async fn sparklist(
             .resource_dir()?
             .join(crate::platform::onnx_resource());
         let setup = crate::spark_commands::Setup::for_library(&config.db_path, runtime,app.path().resource_dir()?,state.preferences.lock().unwrap_or_else(|e|e.into_inner()).sparklist_beta);
-        if matches!(request,crate::spark_commands::Request::RemoveModel) {let _=state.analysis.control("cancel");}
+        match &request {
+            crate::spark_commands::Request::RemoveModel=>state.analysis.stop_batch(),
+            crate::spark_commands::Request::InstallStaged|crate::spark_commands::Request::Install{..}=>state.analysis.allow_automatic(),
+            _=>{}
+        }
         let mut value=crate::spark_commands::execute(&repo, &setup, request)?;let analysis=state.analysis.progress();value.analysis=crate::spark_commands::Activity{running:analysis.running,paused:analysis.paused,processed:analysis.processed,total:analysis.total};Ok(value)
     })
     .await
@@ -1844,7 +1849,15 @@ fn start_icloud(app: tauri::AppHandle) {
             if state.stopped.load(Ordering::Relaxed) {
                 break;
             }
-            if state.task.lock().unwrap_or_else(|e| e.into_inner()).running || !(tick % 4 == 0 || service.remote_changed()) {
+            if state.task.lock().unwrap_or_else(|e| e.into_inner()).running {
+                continue;
+            }
+            if tick % 4 == 1 {
+                if let Err(error) = prepare_icloud_songs(&app) {
+                    eprintln!("Sparklist preparation: {error:#}");
+                }
+            }
+            if !(tick % 4 == 0 || service.remote_changed()) {
                 continue;
             }
             if let Some(job) = service.automatic_job() {
@@ -1852,6 +1865,28 @@ fn start_icloud(app: tauri::AppHandle) {
             }
         }
     });
+}
+/// Songs from other devices skip the import that prepares them for Sparklist. Checking the library,
+/// rather than each sync, also covers songs that arrived before the model was installed.
+fn prepare_icloud_songs(app: &tauri::AppHandle) -> Result<()> {
+    let state = app.state::<AppState>();
+    if !state.analysis.auto_allowed() || state.analysis.progress().running {
+        return Ok(());
+    }
+    let config = state.config();
+    let downloads = config.media_dir.join("iCloud");
+    let Ok(canonical) = downloads.canonicalize() else { return Ok(()) };
+    let Some(model) = installed_spark_model(app, &config.db_path, &state) else { return Ok(()) };
+    let manifest = crate::spark_engine::read_manifest(&model.0, model.2)?;
+    let tracks = musicos_init::database::Db::open(&config.db_path.to_string_lossy())?
+        .get_tracks()?
+        .into_iter()
+        .filter(|t| Path::new(&t.path).starts_with(&canonical) || Path::new(&t.path).starts_with(&downloads))
+        .map(|t| (t.id, t.path, t.duration as i64))
+        .collect();
+    let missing = crate::embeddings::missing(&config.db_path, tracks, &format!("{}@{}", manifest.id, manifest.revision))?;
+    state.analysis.catch_up(config.db_path.clone(), missing, model)?;
+    Ok(())
 }
 /// Earlier versions could not read numbers written as "5/12", so albums played in title order.
 fn repair_track_numbers(app: &tauri::AppHandle) -> Result<()> {

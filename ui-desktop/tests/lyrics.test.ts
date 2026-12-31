@@ -14,6 +14,10 @@ it('equal timestamps remain active together when line ends are absent',()=>{expe
 it('keeps a genuinely timed voice active until its final word ends, across a second voice',()=>{
  const duet:LyricDocument={...doc,metadata:{...doc.metadata,offset_ms:0},lines:[{text:'Hold',start_ms:1000,words:[{text:'Hold',start_ms:1000,end_ms:4000}]},{text:'Second',start_ms:2000,end_ms:3000}]};expect(activeLyricIndices(duet,2.5)).toEqual([0,1]);expect(activeLyricIndices(duet,3.5)).toEqual([0]);expect(activeLyricIndices(duet,4)).toEqual([]);
 });
+it('keeps a sequential word-timed line current through the rest before the next cue',()=>{
+ const timed:LyricDocument={...doc,metadata:{...doc.metadata,offset_ms:0},lines:[{text:'Hold on',start_ms:0,words:[{text:'Hold',start_ms:0,end_ms:400},{text:'on',start_ms:400,end_ms:900}]},{text:'Later',start_ms:2500,words:[{text:'Later',start_ms:2500,end_ms:3200}]}]};
+ expect(activeLyricIndices(timed,.95)).toEqual([0]);expect(activeLyricIndices(timed,2.4)).toEqual([0]);expect(activeLyricIndices(timed,2.5)).toEqual([1]);
+});
 
 it('keeps duets active until both voices finish, then marks long rests on the source clock',()=>{
  const duet={...doc,lines:[

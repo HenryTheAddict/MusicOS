@@ -22,6 +22,12 @@ pub fn analyze(db:&Path,id:i64,path:&Path,duration:f32,model:&mut Model,checkpoi
  ensure!(identity(path)?==signature,"File changed during audio analysis. Analyze it again.");
  connection(db)?.execute("INSERT INTO desktop_audio_embeddings_v1 VALUES (?,?,?,?,?) ON CONFLICT(track_id) DO UPDATE SET identity=excluded.identity,model=excluded.model,preprocessing=excluded.preprocessing,vector=excluded.vector",rusqlite::params![id,signature,version,cache_preprocessing(),serde_json::to_string(&values)?])?;Ok(values)
 }
+/// Songs without a usable embedding from this model, found without reading any vectors.
+pub fn missing(db:&Path,tracks:Vec<(i64,String,i64)>,model:&str)->Result<Vec<(i64,String,i64)>>{
+ let c=connection(db)?;let mut query=c.prepare("SELECT track_id,identity FROM desktop_audio_embeddings_v1 WHERE model=? AND preprocessing=?")?;
+ let prepared=query.query_map(rusqlite::params![model,cache_preprocessing()],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?)))?.collect::<rusqlite::Result<std::collections::HashMap<_,_>>>()?;
+ Ok(tracks.into_iter().filter(|(id,path,_)|identity(Path::new(path)).is_ok_and(|key|prepared.get(id)!=Some(&key))).collect())
+}
 pub fn candidates(db:&Path,tracks:&[musicos_desktop::models::Track],model:&str)->Vec<Candidate>{
  let Ok(c)=connection(db)else{return vec![]};let Ok(mut query)=c.prepare("SELECT track_id,identity,vector FROM desktop_audio_embeddings_v1 WHERE model=? AND preprocessing=?")else{return vec![]};
  let Ok(rows)=query.query_map(rusqlite::params![model,cache_preprocessing()],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?)))else{return vec![]};
@@ -32,4 +38,8 @@ pub fn candidates(db:&Path,tracks:&[musicos_desktop::models::Track],model:&str)-
 #[cfg(test)]mod tests{use super::*;
  #[test]fn cache_without_primary_key_gets_unique_track_index(){let dir=tempfile::tempdir().unwrap();let db=dir.path().join("library.db");let c=musicos_init::database::Connection::open_background(&db).unwrap();c.execute_batch("CREATE TABLE desktop_audio_embeddings_v1(track_id INTEGER,identity TEXT,model TEXT,preprocessing TEXT,vector TEXT); INSERT INTO desktop_audio_embeddings_v1 VALUES(7,'a','b','c','[]')").unwrap();drop(c);let c=connection(&db).unwrap();c.execute("INSERT INTO desktop_audio_embeddings_v1 VALUES(7,'new','b','c','[]') ON CONFLICT(track_id) DO UPDATE SET identity=excluded.identity",[]).unwrap();assert_eq!(c.query_row("SELECT identity FROM desktop_audio_embeddings_v1 WHERE track_id=7",[],|r|r.get::<_,String>(0)).unwrap(),"new");}
  #[test]fn file_and_version_changes_invalidate_embeddings(){let dir=tempfile::tempdir().unwrap();let path=dir.path().join("song.wav");let db=dir.path().join("library.db");std::fs::write(&path,b"one").unwrap();let mut vector=vec![0_f32;512];vector[0]=1.;let conn=connection(&db).unwrap();conn.execute("INSERT INTO desktop_audio_embeddings_v1 VALUES(?,?,?,?,?)",rusqlite::params![7,identity(&path).unwrap(),"test@1",crate::spark_audio::VERSION,serde_json::to_string(&vector).unwrap()]).unwrap();assert!(cached(&db,7,&path,"test@1").is_none());conn.execute("UPDATE desktop_audio_embeddings_v1 SET preprocessing=?", [cache_preprocessing()]).unwrap();assert!(cached(&db,7,&path,"test@1").is_some());assert!(cached(&db,7,&path,"test@2").is_none());std::fs::write(&path,b"changed").unwrap();assert!(cached(&db,7,&path,"test@1").is_none());}
+ #[test]fn missing_lists_only_present_songs_without_a_current_embedding(){let dir=tempfile::tempdir().unwrap();let db=dir.path().join("library.db");let song=|name:&str|{let path=dir.path().join(name);std::fs::write(&path,name).unwrap();path.to_string_lossy().into_owned()};let (ready,new)=(song("ready.flac"),song("new.flac"));let gone=dir.path().join("gone.flac").to_string_lossy().into_owned();
+  connection(&db).unwrap().execute("INSERT INTO desktop_audio_embeddings_v1 VALUES(1,?,'test@1',?,'[]')",rusqlite::params![identity(Path::new(&ready)).unwrap(),cache_preprocessing()]).unwrap();
+  let tracks=vec![(1,ready.clone(),60),(2,new.clone(),60),(3,gone,60)];assert_eq!(missing(&db,tracks.clone(),"test@1").unwrap(),vec![(2,new.clone(),60)]);assert_eq!(missing(&db,tracks.clone(),"test@2").unwrap().len(),2);
+  std::fs::write(&ready,b"edited song").unwrap();assert_eq!(missing(&db,tracks,"test@1").unwrap().len(),2);}
 }

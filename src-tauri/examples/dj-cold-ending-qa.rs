@@ -329,6 +329,7 @@ fn main() -> Result<()> {
                         source_frame,
                         generation: 1,
                         listening_revision: 0,
+                        ai_stems: false,
                     })
                     .unwrap();
                 positions[deck] += 1;

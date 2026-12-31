@@ -1,7 +1,10 @@
 //! On-device waveform and spectrogram models for playback stem rendering.
 use anyhow::{ensure, Result};
 use ort::{
-    session::{builder::GraphOptimizationLevel, Session},
+    session::{
+        builder::{AutoDevicePolicy, GraphOptimizationLevel},
+        Session,
+    },
     value::Tensor,
 };
 use rustfft::{num_complex::Complex32, Fft, FftPlanner};
@@ -124,14 +127,15 @@ impl Model {
             .with_name("MusicOS local audio")
             .commit();
         let roformer = variant == Variant::MelBandRoformer;
-        let threads = if roformer {
-            std::thread::available_parallelism()
-                .map(|count| count.get().min(4))
-                .unwrap_or(2)
-        } else {
-            2
-        };
+        let threads = std::thread::available_parallelism()
+            .map(|count| count.get().clamp(2, 8))
+            .unwrap_or(2);
         let mut builder = Session::builder()?
+            // The crate default MaxEfficiency selects CoreML. Mel-Band RoFormer
+            // fails to compile there, and HTDemucs becomes far slower, so keep
+            // stem inference on the CPU.
+            .with_auto_device(AutoDevicePolicy::PreferCPU)
+            .map_err(|e| anyhow::anyhow!(e.to_string()))?
             .with_intra_threads(threads)
             .map_err(|e| anyhow::anyhow!(e.to_string()))?;
         if roformer {
@@ -264,7 +268,7 @@ impl Model {
             ensure!(checkpoint(), "Stem separation cancelled");
             for (previous, samples) in previous.iter().zip(&mut separated) {
                 for (i, (old, new)) in previous.iter().zip(samples.iter_mut()).enumerate() {
-                    let amount = (i + 1) as f32 / (overlap + 1) as f32;
+                    let amount = 0.5 - 0.5 * ((i + 1) as f32 / (overlap + 1) as f32 * std::f32::consts::PI).cos();
                     for channel in 0..2 {
                         new[channel] = old[channel] * (1. - amount) + new[channel] * amount;
                     }

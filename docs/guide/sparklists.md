@@ -11,6 +11,8 @@ Sparklist ranks your local songs using cached audio embeddings. Metadata filteri
 3. Wait for installation to finish. You can cancel, retry a failed installation, or remove the model here. Progress and actual model size are shown in the app.
 4. Open **Quality & analysis** and analyze your library, or analyze the selected starting song directly from creation.
 
+The beta setting, model and prepared songs belong to each computer and do not sync, so set up Sparklist once on every computer. Songs that arrive through iCloud are then prepared automatically, starting within about a minute while musicOS is open. This includes songs that arrived before setup. Pausing or cancelling analysis also stops this automatic preparation.
+
 The supported candidate is LAION `larger_clap_general`, with pinned manifest, preprocessing, attribution, and ONNX runtime checks. An arbitrary or earlier rejected model cannot be substituted.
 
 ## Make and keep a mix

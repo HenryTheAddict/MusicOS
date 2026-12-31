@@ -19,9 +19,27 @@ use std::{
 
 const CHUNK_SECONDS: usize = 6;
 const CHUNK: usize = SAMPLE_RATE as usize * CHUNK_SECONDS;
+const OVERLAP: usize = SAMPLE_RATE as usize / 2;
+const HOLD: usize = CHUNK + OVERLAP;
 const FRAME_BYTES: usize = 16;
 const LEAD: usize = SAMPLE_RATE as usize / 2;
 const FADE_SECONDS: f32 = 0.025;
+
+fn hann(index: usize) -> f32 {
+    if index >= OVERLAP {
+        1.
+    } else {
+        0.5 - 0.5 * (std::f32::consts::PI * index as f32 / OVERLAP as f32).cos()
+    }
+}
+
+fn continuing(frames: usize) -> bool {
+    frames >= CHUNK
+}
+
+pub fn needs_render(frames: Option<usize>) -> bool {
+    frames.is_none_or(|frames| frames == CHUNK)
+}
 
 type CacheList = Arc<[Arc<Cache>]>;
 
@@ -54,6 +72,7 @@ pub struct Cache {
 #[derive(Default)]
 pub struct Reader {
     block: Option<(usize, Vec<u8>)>,
+    previous: Option<Vec<u8>>,
     next: Option<Vec<u8>>,
     checked_next: bool,
     retry_at: usize,
@@ -130,7 +149,7 @@ impl Cache {
 
     pub fn frames(&self, block: usize) -> Option<usize> {
         let length = fs::metadata(self.path(block)).ok()?.len() as usize;
-        (length <= CHUNK * FRAME_BYTES && length % FRAME_BYTES == 0).then_some(length / FRAME_BYTES)
+        (length <= HOLD * FRAME_BYTES && length % FRAME_BYTES == 0).then_some(length / FRAME_BYTES)
     }
 
     pub fn eof_before(&self, block: usize) -> bool {
@@ -151,7 +170,7 @@ impl Cache {
             writer.flush()?;
         }
         file.persist(self.path(block))?;
-        if count < CHUNK {
+        if count < HOLD {
             self.eof.fetch_min(block + 1, Ordering::Relaxed);
         }
         Ok(count)
@@ -163,7 +182,9 @@ impl Cache {
         block: usize,
         keep_going: impl Fn() -> bool,
     ) -> Result<usize> {
-        if let Some(frames) = self.frames(block) {
+        if let Some(frames) = self.frames(block).filter(|frames| {
+            *frames != CHUNK || self.eof_before(block + 1)
+        }) {
             return Ok(frames);
         }
         let start = block * CHUNK;
@@ -194,7 +215,7 @@ impl Cache {
         }
         let input: Vec<_> = input.take(model.variant.segment()).collect();
         let offset = start - origin;
-        let count = input.len().saturating_sub(offset).min(CHUNK);
+        let count = input.len().saturating_sub(offset).min(HOLD);
         if count == 0 {
             return self.store(block, []);
         }
@@ -233,6 +254,11 @@ impl Reader {
         let frame = position as usize;
         let (block, offset) = (frame / CHUNK, frame % CHUNK);
         if self.block.as_ref().is_none_or(|(index, _)| *index != block) {
+            let carried = self
+                .block
+                .as_ref()
+                .filter(|(index, _)| *index + 1 == block)
+                .map(|(_, bytes)| bytes.clone());
             let next = self
                 .block
                 .as_ref()
@@ -247,22 +273,32 @@ impl Reader {
                 self.retry_at = (frame + LEAD / 4).min((block + 1) * CHUNK);
                 let bytes = Self::read_block(cache, block)?;
                 let frames = bytes.len() / FRAME_BYTES;
-                if offset >= frames || (frames == CHUNK && frames - offset < LEAD) {
+                if offset >= frames
+                    || (continuing(frames) && CHUNK.saturating_sub(offset) < LEAD)
+                {
                     return None;
                 }
                 bytes
             };
+            self.previous = carried.or_else(|| {
+                (block > 0 && offset < OVERLAP)
+                    .then(|| Self::read_block(cache, block - 1))
+                    .flatten()
+            });
             self.block = Some((block, bytes));
             self.checked_next = false;
+        } else if block > 0 && offset < OVERLAP && self.previous.is_none() {
+            self.previous = Self::read_block(cache, block - 1);
         }
         let bytes = &self.block.as_ref()?.1;
-        let remaining = (bytes.len() / FRAME_BYTES).checked_sub(offset)?;
+        let frames = bytes.len() / FRAME_BYTES;
+        let remaining = frames.checked_sub(offset)?;
         if remaining == 0 {
             return None;
         }
         let fade_frames = SAMPLE_RATE as f32 * FADE_SECONDS;
         if remaining as f32 <= fade_frames && !self.checked_next {
-            self.next = if bytes.len() / FRAME_BYTES == CHUNK {
+            self.next = if continuing(frames) {
                 Self::read_block(cache, block + 1)
             } else {
                 None
@@ -273,15 +309,32 @@ impl Reader {
             let i = frame * FRAME_BYTES + channel * 4;
             Some(f32::from_le_bytes(bytes.get(i..i + 4)?.try_into().ok()?))
         };
+        let mixed = |bytes: &[u8], previous: Option<&[u8]>, index: usize, channel: usize| {
+            let current = read(bytes, index, channel)?;
+            if index < OVERLAP {
+                if let Some(previous) = previous {
+                    if let Some(old) = read(previous, CHUNK + index, channel) {
+                        let weight = hann(index);
+                        return Some(old * (1. - weight) + current * weight);
+                    }
+                }
+            }
+            Some(current)
+        };
         let fraction = (position - frame as f64) as f32;
+        let previous = if block > 0 { self.previous.as_deref() } else { None };
         let sample = |channel| {
-            let a = read(bytes, offset, channel)?;
-            let b = read(bytes, offset + 1, channel)
-                .or_else(|| self.next.as_deref().and_then(|next| read(next, 0, channel)))
+            let a = mixed(bytes, previous, offset, channel)?;
+            let b = mixed(bytes, previous, offset + 1, channel)
+                .or_else(|| {
+                    self.next.as_deref().and_then(|next| {
+                        mixed(next, Some(bytes), 0, channel).or_else(|| read(next, 0, channel))
+                    })
+                })
                 .unwrap_or(a);
             Some(a + (b - a) * fraction)
         };
-        let fade_out = if self.next.is_some() {
+        let fade_out = if self.next.is_some() || continuing(frames) && frames > CHUNK {
             1.
         } else {
             (remaining as f32 / fade_frames).min(1.)
@@ -574,5 +627,48 @@ mod tests {
         let transition = frames.iter().position(|frame| frame.0[0] < 0.25).unwrap();
         assert!((frames[transition].0[0] - 0.25).abs() < 0.001);
         assert_eq!(frames.last(), Some(&([0.; 2], false, original)));
+    }
+
+    #[test]
+    fn adjacent_chunks_crossfade_through_the_stored_overlap() {
+        let root = tempfile::tempdir().unwrap();
+        let song = root.path().join("song");
+        fs::write(&song, b"audio").unwrap();
+        let cache = Cache::open(root.path(), &song, Variant::default(), || true).unwrap();
+        cache
+            .store(
+                0,
+                (0..HOLD).map(|i| {
+                    if i < CHUNK {
+                        [0.2, 0.2, 0., 0.]
+                    } else {
+                        [0.2, 0.2, 0., 0.]
+                    }
+                }),
+            )
+            .unwrap();
+        cache
+            .store(1, std::iter::repeat_n([0.8, 0.8, 0., 0.], HOLD))
+            .unwrap();
+        let start = Reader::default()
+            .sample(&cache, Stems::Vocals, CHUNK_SECONDS as f64)
+            .unwrap();
+        assert!((start.0[0] - 0.2).abs() < 0.001);
+        let mid = Reader::default()
+            .sample(
+                &cache,
+                Stems::Vocals,
+                CHUNK_SECONDS as f64 + (OVERLAP as f64 / SAMPLE_RATE as f64) / 2.,
+            )
+            .unwrap();
+        assert!((mid.0[0] - 0.5).abs() < 0.05);
+        let after = Reader::default()
+            .sample(
+                &cache,
+                Stems::Vocals,
+                CHUNK_SECONDS as f64 + OVERLAP as f64 / SAMPLE_RATE as f64 + 0.01,
+            )
+            .unwrap();
+        assert!((after.0[0] - 0.8).abs() < 0.001);
     }
 }

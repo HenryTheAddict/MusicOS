@@ -123,9 +123,9 @@
 .depth-compositor { position:fixed; z-index:2; overflow:hidden; pointer-events:none; }
 .depth-compositor[data-hero=true] { position:absolute; inset:0; z-index:1; border-radius:33.333%; }
 .depth-compositor > canvas { position:absolute; inset:0 auto auto 0; pointer-events:none; }
-.card-artwork[data-depth-ready=true] > .cover { opacity:1; transform:none; translate:none; }
-/* Hover owns the outer artwork layer; keep its visible canonical image during the spring. */
-.card-open:is(:hover,:focus-visible) .card-artwork[data-depth-ready=true] > .cover { opacity:1; }
+.card-artwork[data-depth-ready=true] > .cover { opacity:0; transform:none; translate:none; }
+/* Hover owns the outer artwork layer; the compositor shows the depth-mapped cover. */
+.card-open:is(:hover,:focus-visible) .card-artwork[data-depth-ready=true] > .cover { opacity:0; }
 .depth-setup { margin-top:1rem; border-top:1px solid var(--control-border); padding-top:.75rem; }
 .depth-setup p { font-size:.75rem; }
 .depth-setup small { display:block; line-height:1.4; }
@@ -137,7 +137,7 @@
 
 .page-scroll { overscroll-behavior:auto; }
 .artist-portrait-stage .artist-portrait-button:not([data-depth-ready=true]) > .cover { transform:translate(var(--portrait-x,0px),var(--portrait-y,0px)) scale(var(--portrait-scale,1));transition:none; }
-.artist-portrait-button[data-depth-ready=true] > .cover { transform:none!important; }@media(prefers-reduced-motion:reduce){.artist-portrait-button>.cover{transform:none!important;filter:none!important;}.page-scroll .card-artwork>.cover{filter:none!important;}}
+.artist-portrait-button[data-depth-ready=true] > .cover { transform:none!important; opacity:0; }@media(prefers-reduced-motion:reduce){.artist-portrait-button>.cover{transform:none!important;filter:none!important;}.page-scroll .card-artwork>.cover{filter:none!important;}}
 
 /* Keep source images and canvas at the same SDR presentation; no HDR promotion
    when a depth texture arrives or when hover changes compositing layers. */
@@ -152,7 +152,8 @@
 .album-artwork-stage { position:relative;isolation:isolate;aspect-ratio:1;border-radius:1.125rem; }
 .album-artwork { width:100%;height:100%;border-radius:inherit;overflow:hidden; }
 .album-artwork > .cover { width:100%;height:100%;border-radius:inherit;transform:translate(var(--portrait-x,0px),var(--portrait-y,0px)) scale(var(--portrait-scale,1)); }
-.album-artwork[data-depth-ready=true] > .cover { transform:none; }
+.album-artwork[data-depth-ready=true] > .cover { transform:none; opacity:0; }
+.viewer-artwork[data-depth-ready=true] > .cover { opacity:0; }
 .album-artwork-stage .depth-compositor[data-hero=true] { border-radius:inherit; }
 .album-artwork:focus-visible { outline:2px solid var(--ink);outline-offset:4px; }@media(prefers-reduced-motion:reduce){ .album-artwork>.cover { transform:none; } }
 

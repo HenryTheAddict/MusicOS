@@ -32,3 +32,11 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.hound]
 opt-level = 3
+# Stem playback spends most of its time in spectrogram transforms. Keep those
+# paths optimized in debug so `tauri dev` does not wait on unoptimized FFTs.
+[profile.dev.package.musicos-desktop]
+opt-level = 3
+[profile.dev.package.rustfft]
+opt-level = 3
+[profile.dev.package.num-complex]
+opt-level = 3

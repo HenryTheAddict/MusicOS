@@ -2,7 +2,7 @@ use anyhow::{ensure, Context, Result};
 use musicos_desktop::local::{
     ai_stems::{
         file_identity,
-        progressive::{block_at, block_seconds, Cache},
+        progressive::{block_at, block_seconds, needs_render, Cache},
         Model, Variant, MAX_DURATION, SAMPLE_RATE,
     },
     stems::Stems,
@@ -70,7 +70,14 @@ impl Scratch {
             .truncate(false)
             .write(true)
             .open(root.join("renders.lock"))?;
-        fs2::FileExt::try_lock_exclusive(&lock)?;
+        fs2::FileExt::try_lock_exclusive(&lock).map_err(|error| {
+            // Windows reports a held lock as a lock violation, not WouldBlock.
+            if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() {
+                anyhow::anyhow!("Another MusicOS window is using stem storage.")
+            } else {
+                anyhow::Error::from(error)
+            }
+        })?;
         let path = root.join("renders");
         match fs::remove_dir_all(&path) {
             Ok(()) => {}
@@ -272,7 +279,10 @@ pub enum RenderStatus {
 
 pub struct PlaybackRenderer {
     runtime: PathBuf,
+    cache_root: PathBuf,
     scratch: Option<Arc<Scratch>>,
+    scratch_error: &'static str,
+    scratch_retry_at: Instant,
     active: Option<RenderKey>,
     failed: Option<RenderKey>,
     caches: Vec<(RenderKey, Arc<Cache>)>,
@@ -285,22 +295,37 @@ pub struct PlaybackRenderer {
     chunk_time: f32,
 }
 
+fn stem_cache_root() -> PathBuf {
+    let data = musicos_desktop::storage::desktop_data_dir();
+    // Debug builds share installed models but keep a separate render lock and chunk cache
+    // so `tauri dev` can separate stems while the installed app is open.
+    if cfg!(debug_assertions) {
+        data.join("stems-v1-debug")
+    } else {
+        data.join("stems-v1")
+    }
+}
+
+fn scratch_reason(error: &anyhow::Error) -> &'static str {
+    if error.to_string().contains("Another MusicOS window is using stem storage.") {
+        "Another MusicOS window is using stem storage."
+    } else {
+        "Stem storage is unavailable."
+    }
+}
+
 impl PlaybackRenderer {
     pub fn new(runtime: PathBuf) -> Self {
-        Self::open(
-            runtime,
-            &musicos_desktop::storage::desktop_data_dir().join("stems-v1"),
-        )
+        Self::open(runtime, &stem_cache_root())
     }
 
     fn open(runtime: PathBuf, cache_root: &Path) -> Self {
-        let scratch = Scratch::open(cache_root)
-            .map_err(|error| eprintln!("AI stem cache unavailable: {error:#}"))
-            .ok()
-            .map(Arc::new);
-        Self {
+        let mut renderer = Self {
             runtime,
-            scratch,
+            cache_root: cache_root.to_path_buf(),
+            scratch: None,
+            scratch_error: "Stem storage is unavailable.",
+            scratch_retry_at: Instant::now(),
             active: None,
             failed: None,
             caches: Vec::new(),
@@ -311,6 +336,25 @@ impl PlaybackRenderer {
             priority: None,
             prefetch_failed: None,
             chunk_time: 0.,
+        };
+        renderer.reopen_scratch();
+        renderer
+    }
+
+    fn reopen_scratch(&mut self) {
+        if self.scratch.is_some() || Instant::now() < self.scratch_retry_at {
+            return;
+        }
+        self.scratch_retry_at = Instant::now() + Duration::from_secs(2);
+        match Scratch::open(&self.cache_root) {
+            Ok(scratch) => {
+                self.scratch = Some(Arc::new(scratch));
+                self.scratch_error = "Stem storage is unavailable.";
+            }
+            Err(error) => {
+                self.scratch_error = scratch_reason(&error);
+                eprintln!("AI stem cache unavailable: {error:#}");
+            }
         }
     }
 
@@ -321,9 +365,10 @@ impl PlaybackRenderer {
         variant: Variant,
         player: &LocalPlaybackClient,
     ) -> RenderStatus {
+        self.reopen_scratch();
         let Some(scratch) = self.scratch.clone() else {
             return RenderStatus::Unavailable {
-                reason: "Stem storage is unavailable.",
+                reason: self.scratch_error,
             };
         };
         let model_path = model_path(variant);
@@ -441,7 +486,12 @@ impl PlaybackRenderer {
         let desired = next_block(self.priority, prediction, end, |block| {
             cache
                 .as_ref()
-                .is_none_or(|cache| !cache.eof_before(block) && cache.frames(block).is_none())
+                .is_none_or(|cache| {
+                    !cache.eof_before(block)
+                        && (needs_render(cache.frames(block))
+                            && !(cache.frames(block) == Some(SAMPLE_RATE as usize * 6)
+                                && cache.eof_before(block + 1)))
+                })
         });
         if let Some(job) = &self.current {
             if job.key != key && desired.is_some() {
@@ -462,7 +512,12 @@ impl PlaybackRenderer {
             if let Some(block) = (0..=end).find(|block| {
                 cache
                     .as_ref()
-                    .is_none_or(|cache| !cache.eof_before(*block) && cache.frames(*block).is_none())
+                    .is_none_or(|cache| {
+                        !cache.eof_before(*block)
+                            && needs_render(cache.frames(*block))
+                            && !(cache.frames(*block) == Some(SAMPLE_RATE as usize * 6)
+                                && cache.eof_before(*block + 1))
+                    })
             }) {
                 self.start(next, model_path, scratch, cache, block);
             }
@@ -557,8 +612,11 @@ impl PlaybackRenderer {
                     {
                         return Ok((model, 0));
                     }
-                    if let Some(frames) = cache.frames(block) {
-                        return Ok((model, frames));
+                    if !needs_render(cache.frames(block))
+                        || cache.frames(block) == Some(SAMPLE_RATE as usize * 6)
+                            && cache.eof_before(block + 1)
+                    {
+                        return Ok((model, cache.frames(block).unwrap_or(0)));
                     }
                     let mut model = match model {
                         Some(model) => model,
@@ -681,11 +739,28 @@ mod tests {
         assert!(!stale.exists());
         let file = scratch.path.join("partial.pcm");
         fs::write(&file, b"test").unwrap();
-        assert!(Scratch::open(root.path()).is_err());
+        let busy = match Scratch::open(root.path()) {
+            Ok(_) => panic!("second stem storage open should fail while the lock is held"),
+            Err(error) => error,
+        };
+        assert_eq!(scratch_reason(&busy), "Another MusicOS window is using stem storage.");
         assert!(file.is_file());
         drop(scratch);
         let fresh = Scratch::open(root.path()).unwrap();
         assert!(fresh.path.is_dir());
         assert!(file.is_file());
+    }
+
+    #[test]
+    fn renderer_retries_stem_storage_after_the_lock_is_released() {
+        let root = tempfile::tempdir().unwrap();
+        let held = Scratch::open(root.path()).unwrap();
+        let mut renderer = PlaybackRenderer::open(root.path().join("runtime"), root.path());
+        assert!(renderer.scratch.is_none());
+        assert_eq!(renderer.scratch_error, "Another MusicOS window is using stem storage.");
+        drop(held);
+        renderer.scratch_retry_at = Instant::now();
+        renderer.reopen_scratch();
+        assert!(renderer.scratch.is_some());
     }
 }
