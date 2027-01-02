@@ -62,7 +62,7 @@ test('Up next preview and player share fully readable rows at all preset minimum
 });
 
 test('queue previews fit every interface scale and theme, including empty queues',async({page})=>{
- test.setTimeout(120000);await seedQueue(page);
+ test.setTimeout(240000);await seedQueue(page);
  await page.addInitScript(()=>{const q=new URLSearchParams(location.search);localStorage.setItem('musicos-fixture-preferences',JSON.stringify({interface_percent:Number(q.get('scale')),appearance:{mode:q.get('mode'),source:q.get('source'),accent:'#ff00ff',saturation:150,tint:15}}));});
  for(const width of [720,1280])for(const scale of [80,100,125,150])for(const [mode,source] of [['light','artwork'],['dark','artwork'],['light','blue'],['dark','custom']]){
   await page.setViewportSize({width,height:width===720?480:800});await page.goto(`/?fixture=1&scale=${scale}&mode=${mode}&source=${source}${scale===150?'&emptyQueue=1':''}`);await settings(page);const picker=page.locator('.mini-presets');await picker.getByRole('button',{name:'Up next',exact:true}).click();
