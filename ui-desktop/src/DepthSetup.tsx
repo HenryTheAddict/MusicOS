@@ -16,7 +16,7 @@ export function DepthToggle({enabled,onChange}:{enabled:boolean;onChange:(enable
  const active=useViewActive();
  const [supported,setSupported]=useState(false);
  useEffect(()=>{if(!active||!motionAvailable)return;let alive=true;void displayData('depth_setup',{action:'status'}).then(value=>{if(alive)setSupported(value.supported);}).catch(()=>{});return()=>{alive=false;};},[active]);
- return <div className="depth-setup"><div className="depth-setup-heading"><Icon name="depth"/><ThemedSwitch label="Depth artwork" checked={enabled} disabled={!supported} onChange={onChange}/></div><p>Uses a local depth model. Covers stay visible without one.</p><button className="soft-action" onClick={()=>openModels()}>Manage models</button></div>;
+ return <div className="depth-setup"><div className="depth-setup-heading"><Icon name="depth"/><ThemedSwitch label="Depth artwork" checked={enabled} disabled={!supported} onChange={onChange}/></div><p>Gives covers a 3D look: point at one and its foreground moves apart from its background. Needs a depth model, which runs on this Mac.</p><button className="soft-action" onClick={()=>openModels()}>Manage models</button></div>;
 }
 
 export default function DepthSetup({selected,onSelect}:{selected:DepthVariant;onSelect:(variant:DepthVariant)=>void}){

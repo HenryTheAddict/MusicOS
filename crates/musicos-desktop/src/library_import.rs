@@ -12,7 +12,7 @@ use crate::models::ImportProgress;
 use crate::storage::{atomic_write_json, read_json};
 
 const INDEX_FILE: &str = ".musicos-import-index.json";
-const AUDIO_EXTENSIONS: &[&str] = &["aac", "flac", "m4a", "mp3", "ogg", "oga", "wav"];
+pub const AUDIO_EXTENSIONS: &[&str] = &["aac", "flac", "m4a", "mp3", "ogg", "oga", "wav"];
 
 pub fn collect_audio_files(inputs: &[PathBuf]) -> Result<Vec<PathBuf>> {
     let mut output = Vec::new();

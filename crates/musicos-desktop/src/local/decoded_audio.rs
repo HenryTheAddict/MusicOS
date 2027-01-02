@@ -29,7 +29,7 @@ pub mod apple {
     use super::*;
     use std::{ffi::{CString,CStr,c_void,c_char},ptr::NonNull};
     extern "C" {
-        fn mos_webview_native_refresh(pointer:*mut c_void)->i32;
+        fn mos_webview_native_configuration(applied:*mut i32)->*mut c_void;
         fn mos_audio_open(path:*const c_char,rate:*mut f64,duration:*mut f64,error:*mut c_char,size:usize)->*mut c_void;
         fn mos_audio_read(handle:*mut c_void,samples:*mut f32,capacity:usize,error:*mut c_char,size:usize)->i32;
         fn mos_audio_seek(handle:*mut c_void,seconds:f64,error:*mut c_char,size:usize)->i32;
@@ -39,8 +39,9 @@ pub mod apple {
         fn mos_artwork_png(source:*const c_char,destination:*const c_char,maximum:u32)->i32;
         fn mos_depth(package:*const c_char,compiled:*const c_char,source:*const c_char,destination:*const c_char,error:*mut c_char,size:usize)->i32;
     }
-    /// Requires a live WKWebView pointer on the AppKit main thread.
-    pub unsafe fn prefer_native_refresh(pointer:*mut c_void)->bool{mos_webview_native_refresh(pointer)==1}
+    /// A retained `WKWebViewConfiguration` that lets pages follow the display's refresh rate,
+    /// and whether WebKit accepted it. Null away from the AppKit main thread.
+    pub fn native_refresh_configuration()->(*mut c_void,bool){let mut applied=0;let pointer=unsafe{mos_webview_native_configuration(&mut applied)};(pointer,applied==1)}
     fn path(value:&Path)->Result<CString>{Ok(CString::new(value.as_os_str().as_encoded_bytes())?)}
     fn failure(buffer:&[c_char])->anyhow::Error{anyhow::anyhow!(unsafe{CStr::from_ptr(buffer.as_ptr())}.to_string_lossy().into_owned())}
     #[derive(Debug,Clone,serde::Serialize)]

@@ -4,6 +4,8 @@ import VisualizerSettings from '../src/VisualizerSettings';
 import {defaultVisualizer} from '../src/visualizer';
 import VisualizerOptions from '../src/VisualizerOptions';
 import {visualizerColorCapabilities} from '../src/visualizerColor';
+import {iconLight,linearColor} from '../src/iconLights';
+import {visualizerHighlight} from '../src/visualizerHighlight';
 beforeEach(()=>{HTMLDialogElement.prototype.showModal=function(){this.open=true;};HTMLDialogElement.prototype.close=function(){this.open=false;};});
 afterEach(cleanup);
 it('nested Escape closes options without cancelling the player and restores focus',()=>{
@@ -50,4 +52,25 @@ it.each(['manual','each_song','timed','beats'] as const)('makes beat pulse manua
  expect(scope.getByRole('button',{name:'Preset changes'})).toBeEnabled();
  if(rotation==='timed')expect(scope.getByRole('button',{name:'Timed interval'})).toBeEnabled();
  if(rotation==='beats')expect(scope.getByRole('button',{name:'Beat interval'})).toBeEnabled();
+});
+it('offers HDR for every visualizer, as soon as the display can show it',()=>{
+ const change=vi.fn(),value={...defaultVisualizer,preset:'mucus'};
+ const view=render(<VisualizerOptions value={value} onChange={change}/>);
+ expect(screen.getByRole('switch',{name:'HDR highlights'})).toBeDisabled();expect(screen.getByText(/HDR needs a display/)).toBeVisible();
+ view.unmount();
+ vi.stubGlobal('matchMedia',(query:string)=>({matches:query==='(dynamic-range: high)',addEventListener:()=>{},removeEventListener:()=>{}}));
+ render(<VisualizerOptions value={value} onChange={change}/>);
+ const toggle=screen.getByRole('switch',{name:'HDR highlights'});expect(toggle).toBeEnabled();expect(screen.queryByText(/HDR needs/)).toBeNull();
+ fireEvent.click(toggle);expect(change).toHaveBeenLastCalledWith({...value,hdr:true});
+ vi.unstubAllGlobals();
+});
+it('keeps the album hue in the HDR color',()=>{
+ const green=visualizerHighlight('#2e7c6e').css.match(/0\.\d{4}/g)!.map(Number),red=visualizerHighlight('#a02020').css.match(/0\.\d{4}/g)!.map(Number);
+ expect(green[1]).toBeGreaterThan(green[0]);expect(red[0]).toBeGreaterThan(red[1]);
+ expect(visualizerHighlight('not a color')).toEqual(visualizerHighlight(undefined));
+ expect(visualizerHighlight('#2e7c6e').css).toMatch(/^color\(rec2100-pq( 0\.\d{4}){3}\)$/);
+});
+it('lights icons above ordinary white, more on the beat',()=>{
+ expect(iconLight(0)).toBeGreaterThan(1);expect(iconLight(1)).toBeCloseTo(3);expect(iconLight(.5)).toBeGreaterThan(iconLight(.2));
+ expect(linearColor('rgb(255, 0, 0)')).toEqual([1,0,0]);expect(linearColor('color(srgb 1 0.5 0)')[1]).toBeCloseTo(.214,3);expect(linearColor('')).toEqual([1,1,1]);
 });

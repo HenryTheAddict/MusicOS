@@ -30,6 +30,7 @@ pub enum LocalPlaybackCommand {
     SetVolume(f32),
     SetListening(super::listening::Listening),
     SetStemCaches(Arc<[Arc<super::ai_stems::progressive::Cache>]>),
+    SetSongMods(super::song_mods::Plans),
     SetSkipSilence(bool),
     SetDjMode(bool),
     PlanTransition(Transition),
@@ -555,6 +556,7 @@ fn apply_command(db: &Db, player: &mut AudioPlayer, command: LocalPlaybackComman
         LocalPlaybackCommand::SetVolume(value) => player.set_volume(value),
         LocalPlaybackCommand::SetListening(value) => player.set_listening(value)?,
         LocalPlaybackCommand::SetStemCaches(caches) => player.set_stem_caches(caches),
+        LocalPlaybackCommand::SetSongMods(mods) => player.set_song_mods(mods),
         LocalPlaybackCommand::SetSkipSilence(enabled) => player.set_skip_silence(enabled),
         LocalPlaybackCommand::SetDjMode(enabled) => {
             player.set_dj_mode(enabled);

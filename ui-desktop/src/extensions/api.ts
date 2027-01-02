@@ -1,9 +1,11 @@
+import {open,save} from '@tauri-apps/plugin-dialog';
 import {call} from '../bridge';
 import {solidAssetIcon} from '../AssetIcon';
 import {clockPosition,currentPlaybackClock} from '../playbackFeed';
 import {lyricCall} from '../lyrics';
 import type {Library,Playback,PlaybackAction,Track} from '../types';
-import type {ExtensionManifest,ExtensionPermission} from './types';
+import type {ExtensionManifest,ExtensionPermission,SongMods} from './types';
+import {openExtensionId} from './store';
 
 export type ExtensionContext={library:Library;player:Playback;run:(action:PlaybackAction)=>Promise<unknown>;toast:(text:string)=>void;close:()=>void};
 /** What extensions see of a song. File locations stay private. */
@@ -18,8 +20,10 @@ const needs:Record<string,ExtensionPermission|null>={
  'playback.get':'playback','playback.artwork':'playback',
  'playback.play':'playback-control','playback.pause':'playback-control','playback.next':'playback-control','playback.previous':'playback-control','playback.seek':'playback-control','playback.playSongs':'playback-control','playback.queue':'playback-control',
  'library.search':'library','library.songs':'library','lyrics.get':'lyrics',
- 'storage.get':null,'storage.set':null,'ui.toast':null,'ui.close':null,'ui.icon':null,
+ 'mods.list':'song-edits','mods.get':'song-edits','mods.set':'song-edits','mods.stems':'song-edits','mods.waveform':'song-edits','mods.beats':'song-edits',
+ 'storage.get':null,'storage.set':null,'files.save':null,'files.open':null,'ui.toast':null,'ui.close':null,'ui.icon':null,
 };
+const fileTypes=['mmod','json','txt','csv','md','lrc'];
 const whole=(value:unknown,low:number,high:number,fallback:number)=>typeof value==='number'&&Number.isFinite(value)?Math.max(low,Math.min(high,Math.floor(value))):fallback;
 const stores=new Map<string,Promise<Record<string,unknown>>>();
 const saves=new Map<string,Promise<unknown>>();
@@ -72,6 +76,20 @@ export async function answerExtension(manifest:Pick<ExtensionManifest,'id'|'perm
    const offset=doc.metadata.offset_ms;
    return {instrumental:doc.metadata.instrumental,plain:doc.plain,lines:doc.lines.map(line=>({text:line.text,start:(line.start_ms+offset)/1000,end:line.end_ms===undefined?null:(line.end_ms+offset)/1000}))};
   }
+  case 'mods.list':{
+   const saved=await call('song_mods',{request:{action:'list'}}) as Record<string,SongMods>;
+   // Edits for songs no longer in the library are kept, but there is nothing to show for them.
+   return library.tracks.filter(track=>saved[track.id]).map(track=>({song:publicSong(track),...saved[track.id]}));
+  }
+  case 'mods.get':return call('song_mods',{request:{action:'get',track_id:known(first).id}});
+  case 'mods.stems':return call('song_mods',{request:{action:'stems',track_id:known(first).id}});
+  case 'mods.beats':return call('song_mods',{request:{action:'beats',track_id:known(first).id}});
+  case 'mods.waveform':return call('track_waveform',{trackId:known(first).id});
+  case 'mods.set':{
+   const value=second as {enabled?:unknown;edits?:unknown}|null,edits=value?.edits;
+   if(!Array.isArray(edits)||!edits.every(edit=>edit&&typeof edit.start==='number'&&typeof edit.end==='number'&&(edit.stem===undefined||typeof edit.stem==='string')))throw Error('mods.set needs edits with a start and an end in seconds.');
+   return call('song_mods',{request:{action:'set',track_id:known(first).id,mods:{enabled:value?.enabled!==false,edits:edits.map(({start,end,stem})=>stem===undefined?{start,end}:{start,end,stem})}}});
+  }
   case 'storage.get':return (await storage(manifest.id))[String(first)]??null;
   case 'storage.set':{
    const values=await storage(manifest.id),key=String(first);
@@ -80,6 +98,18 @@ export async function answerExtension(manifest:Pick<ExtensionManifest,'id'|'perm
    if(second===null||second===undefined)delete values[key];else values[key]=second;
    const save=(saves.get(manifest.id)??Promise.resolve()).catch(()=>{}).then(async()=>call('extensions',{request:{action:'storage_write',id:manifest.id,values:{...values}}}));
    saves.set(manifest.id,save);await save;return;
+  }
+  case 'files.save':case 'files.open':{
+   // The person picks the file each time, and only for the page in front of them.
+   if(openExtensionId()!==manifest.id)throw Error('Files can only be used while your page is open.');
+   const saving=method==='files.save',name=String(first??'').replace(/[\\/:*?"<>|\u0000-\u001f]/g,'_').replace(/^\.+/,'').slice(-120),types=saving?[name.split('.').pop()!.toLowerCase()]:Array.isArray(first)?first.map(String):[];
+   if(!types.length||!types.every(type=>fileTypes.includes(type)))throw Error(`Files can be ${fileTypes.join(', ')}.`);
+   if(saving&&typeof second!=='string')throw Error('files.save needs the text to save.');
+   const filters=[{name:types.map(type=>`.${type}`).join(', '),extensions:types}];
+   const path=saving?await save({defaultPath:name,filters}):await open({multiple:false,directory:false,filters});
+   if(typeof path!=='string')return saving?false:null;
+   if(saving){await call('extension_file',{request:{path,text:second as string}});return true;}
+   return {name:path.split(/[\\/]/).pop()??'',text:await call('extension_file',{request:{path}})};
   }
   case 'ui.toast':context.toast(String(first??'').slice(0,160));return;
   case 'ui.close':context.close();return;

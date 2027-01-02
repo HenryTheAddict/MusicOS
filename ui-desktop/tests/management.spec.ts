@@ -14,7 +14,7 @@ async function openSuggested(page:import('@playwright/test').Page){
  await page.locator('.tag-albums>button').first().click();
 }
 
-test('album suggestions are reviewed field by field and Undo is available',async({page})=>{
+test('album suggestions are chosen field by field and Undo is available',async({page})=>{
  await page.goto('/?fixture=1');
  await metadata(page);
  await openSuggested(page);
@@ -22,15 +22,14 @@ test('album suggestions are reviewed field by field and Undo is available',async
  const field=page.getByRole('checkbox',{name:/^Apply album /}).first();
  await expect(field).not.toBeChecked();
  await field.check();
- await page.getByRole('button',{name:'Review selected suggestions',exact:true}).click();
- await expect(page.getByRole('region',{name:'Review changes'})).toBeVisible();
- await page.getByRole('button',{name:'Save in musicOS',exact:true}).click();
+ await page.getByRole('button',{name:'Use selected suggestions',exact:true}).click();
  await expect(page.getByRole('status').filter({hasText:'Saved details'})).toBeVisible();
  const apply=await page.evaluate(()=>(window as any).__musicosCalls.filter((c:any)=>c.command==='album_metadata'&&c.args?.request?.action==='apply').at(-1).args.request);
  expect(apply.write_files).toBe(false);
  expect(apply.rows.every((row:any)=>row.fields.length===1&&row.fields[0]==='album')).toBe(true);
+ await page.getByRole('button',{name:'Undo',exact:true}).click();
+ await expect(page.getByRole('status').filter({hasText:'Change undone'})).toBeVisible();
  await page.getByRole('button',{name:'View history',exact:true}).click();
- await page.getByRole('button',{name:'Undo',exact:true}).first().click();
  await expect(page.getByRole('button',{name:'Undone',exact:true}).first()).toBeDisabled();
 });
 
@@ -41,9 +40,7 @@ test('cover-only action leaves checked album details untouched',async({page})=>{
  await page.getByRole('tab',{name:'Details',exact:true}).click();
  await page.getByRole('checkbox',{name:/^Apply album /}).first().check();
  await page.getByRole('tab',{name:'Cover',exact:true}).click();
- await page.getByRole('button',{name:'Update cover only',exact:true}).click();
- await expect(page.getByRole('heading',{name:'Review cover update'})).toBeVisible();
- await page.getByRole('button',{name:'Save cover only',exact:true}).click();
+ await page.getByRole('button',{name:'Save cover',exact:true}).click();
  await expect(page.getByRole('status').filter({hasText:'Cover updated'})).toBeVisible();
  const result=await page.evaluate(async()=>{const {fixtureCall}=await import('/src/fixtures.ts' as string);return (await fixtureCall('metadata_workspace',{request:{action:'history'}})).history[0];});
  expect(result.changes).toHaveLength(12);
@@ -86,7 +83,7 @@ test('narrow album browser restores search, scroll, and focus; replacing a draft
  await page.getByRole('button',{name:'Back to albums',exact:true}).click();
  await list.locator('button').first().click();
  await dialog.getByRole('button',{name:'Discard draft'}).click();
- await expect(page.getByRole('tab',{name:'Cover',exact:true})).toHaveAttribute('aria-selected','true');
+ await expect(page.getByRole('tab',{name:'Details',exact:true})).toHaveAttribute('aria-selected','true');
 });
 
 test('cover review fits supported window sizes, scales, and modes',async({page})=>{
@@ -98,8 +95,8 @@ test('cover review fits supported window sizes, scales, and modes',async({page})
   await page.reload();
   await metadata(page);
   await openSuggested(page);
-  await page.getByRole('button',{name:'Update cover only',exact:true}).click();
-  const save=page.getByRole('button',{name:'Save cover only',exact:true});
+  await page.getByRole('tab',{name:'Cover',exact:true}).click();
+  const save=page.getByRole('button',{name:'Save cover',exact:true});
   await expect(save).toBeVisible();
   await save.scrollIntoViewIfNeeded();
   await expect(save).toBeInViewport();
@@ -117,7 +114,7 @@ test('album and song menus open the matching editor',async({page})=>{
  await expect(page.getByRole('tab',{name:'Details',exact:true})).toHaveAttribute('aria-selected','true');
  await expect(page.getByRole('textbox',{name:'Album',exact:true})).toHaveValue('Clockwork Confetti');
  await page.getByRole('tab',{name:'Songs',exact:true}).click();
- await page.locator('.tag-order-song').nth(1).click();
+ await page.locator('.tag-order-song>button').nth(1).click();
  await expect(page.getByRole('textbox',{name:'Title',exact:true})).toHaveValue('Kazoo Sunrise');
  await page.getByRole('button',{name:'Lyrics',exact:true}).click();
  await expect(page.getByRole('region',{name:'Edit lyrics',exact:true})).toBeVisible();

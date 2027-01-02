@@ -6,6 +6,10 @@
 
 Open **Settings → Library → Music folders**. **Add a music folder** references files in place. **Copy into MusicOS** imports copies into managed storage. A referenced drive must remain connected for playback.
 
+**Import a zip** copies the songs inside zip files into your library, and so does dropping a zip on the window. Only music is taken out, and the zip itself stays as it is. Zips with a password must be unpacked first.
+
+To send an album to someone, open its menu and choose **Share as zip…**. The zip holds the original files and the cover. Details you edited only in musicOS are used for the song names, but are not written into the files.
+
 Removing a referenced folder hides its songs while retaining files, metadata edits, favorites, and collection membership. Restore the folder from the same page.
 
 ## Choose the right scan
@@ -15,7 +19,7 @@ Removing a referenced folder hides its songs while retaining files, metadata edi
 | Rescan folders | Settings → Library → Music folders | Discover additions and filesystem changes |
 | Rescan audio | Settings → Audio → Quality & analysis | Refresh missing, failed, changed, or outdated specifications and musical analysis |
 | Recheck every available song | Beside Rescan audio | Explicitly recompute specifications and musical analysis even when current results exist |
-| Find metadata & artwork | Settings → Library → Metadata & artwork | Prepare suggestions; review every field and artwork change before applying |
+| Find metadata & artwork | Settings → Library → Metadata & artwork | Prepare suggestions; nothing changes until you save, and Undo follows every save |
 
 Rescanning audio uses a background worker. Upcoming tracks retain priority. Progress, Pause, Resume, and Cancel appear while the worker runs. Completed results remain cached if canceled. Unavailable files are skipped; reconnect their folder and rescan it first.
 

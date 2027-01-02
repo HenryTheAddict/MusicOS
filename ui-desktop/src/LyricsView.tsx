@@ -69,7 +69,7 @@ export default function LyricsView({track,player,active,onSeek,onPlay,onEdit,var
   return ranks;
  },[doc,variant]);
  const wordSignature=doc&&!pause?activeLyricIndices(doc,position).join('|'):'';
- const glowTick=useRef<(time:number)=>void>(()=>{}),glowPosition=useRef<()=>void>(()=>{});
+ const glowTick=useRef<(time:number)=>void>(()=>{});
  const updateClock=useRef<(()=>void)|null>(null);
  const displayedKey=useRef(''),displayedDoc=useRef(doc);if(displayedDoc.current!==doc){displayedDoc.current=doc;displayedKey.current='';}
  useLayoutEffect(()=>{
@@ -130,10 +130,10 @@ export default function LyricsView({track,player,active,onSeek,onPlay,onEdit,var
   if(variant==='full'){
    const rank=cueRanks.get(i)??0;
    const cueDistance=pause?Math.abs(rank-(cueRanks.get(pause.before)??cueRanks.size)+.5):Math.min(...focusLines.map(n=>Math.abs(rank-(cueRanks.get(n)??0))));
-   return {'--lyric-distance':cueDistance,'--lyric-blur':`${Math.min(2.4,cueDistance*.55)}px`} as import('react').CSSProperties;
+   return {'--lyric-distance':cueDistance,'--lyric-blur':`${Math.min(2,Math.max(0,cueDistance-1)*.55)}px`} as import('react').CSSProperties;
   }
   const distance=Math.min(...focusLines.map(n=>Math.abs(i-n)));
-  return {'--lyric-distance':Math.min(...focusLines.map(n=>Math.max(0,i-n))),'--lyric-blur':`${Math.min(3.2,distance*.65)}px`} as import('react').CSSProperties;
+  return {'--lyric-distance':Math.min(...focusLines.map(n=>Math.max(0,i-n))),'--lyric-blur':`${Math.min(2.6,Math.max(0,distance-1)*.65)}px`} as import('react').CSSProperties;
  };
  const [layoutEpoch,setLayoutEpoch]=useState(0);
  useLayoutEffect(()=>{const host=scroll.current;if(!active||!host)return;let size='';const measure=()=>{const next=host.clientHeight,key=`${next}:${host.clientWidth}`;if(key===size)return;size=key;host.style.setProperty('--lyric-space',`${next*.5}px`);setLayoutEpoch(v=>v+1);};measure();const observer=new ResizeObserver(measure);observer.observe(host);const fonts=()=>{size='';measure();};document.fonts?.addEventListener('loadingdone',fonts);return()=>{observer.disconnect();document.fonts?.removeEventListener('loadingdone',fonts);};},[active,doc,variant]);
@@ -159,8 +159,8 @@ export default function LyricsView({track,player,active,onSeek,onPlay,onEdit,var
  };
  const focus=activeLines[0]??(index<0&&doc?doc.lines.findIndex((_,i)=>visibleLyricLine(doc,i)):index);
  const pauseFocus=pause&&`pause-${pause.before}`;
- useLyricFollow(scroll,{active,following,doc,trackId:track?.id,variant,focus:pauseFocus??focus,last:pauseFocus??activeLines.at(-1)??focus,layoutEpoch,onPosition:()=>glowPosition.current()});
- const glow=useLyricGlow(pane,scroll,active&&current&&!!doc,`${track?.id}:${result?.revision}:${wordSignature}`,variant,doc);glowTick.current=glow.tick;glowPosition.current=glow.position;
+ useLyricFollow(scroll,{active,following,doc,trackId:track?.id,variant,focus:pauseFocus??focus,last:pauseFocus??activeLines.at(-1)??focus,layoutEpoch});
+ glowTick.current=useLyricGlow(scroll,active&&current&&!!doc,`${track?.id}:${result?.revision}:${wordSignature}`,doc);
  useLayoutEffect(()=>{updateClock.current?.();});
  useLayoutEffect(()=>{
   if(!active||variant!=='full')return;

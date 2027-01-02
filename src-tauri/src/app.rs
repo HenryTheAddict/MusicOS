@@ -86,6 +86,7 @@ pub struct AppState {
     analysis: crate::analysis::Analysis,
     dj_queue_mixes: Mutex<Vec<QueueMix>>,
     stem_render_status: Mutex<(Option<i64>, crate::stem_models::RenderStatus)>,
+    song_mods: crate::song_mods::Store,
     integrations: IntegrationService,
     icloud: crate::icloud::Service,
     config: Mutex<ControlCenterConfig>,
@@ -109,6 +110,11 @@ pub struct AppState {
 impl AppState {
     pub(crate) fn controller_feedback_allowed(&self,kind:crate::haptics::Kind,track:Option<i64>)->bool{let p=self.preferences.lock().unwrap_or_else(|e|e.into_inner()).controller.clone();if !p.enabled||!p.vibration{return false;}if kind==crate::haptics::Kind::Beat{let snapshot=self.playback.lock().unwrap_or_else(|e|e.into_inner()).snapshot();p.beat_focus&&snapshot.is_playing&&track.is_some()&&snapshot.track.as_ref().map(|t|t.id)==track}else{true}}
     pub(crate) fn haptic_allowed(&self,kind:crate::haptics::Kind,track:Option<i64>)->bool{let p=self.preferences.lock().unwrap_or_else(|e|e.into_inner()).trackpad_feedback.clone();if !p.enabled{return false;}if kind==crate::haptics::Kind::Beat{if !p.beat_hover{return false;}let playback=self.playback.lock().unwrap_or_else(|e|e.into_inner()).snapshot();playback.is_playing&&track.is_some()&&playback.track.as_ref().map(|t|t.id)==track}else{p.interactions}}
+
+    pub(crate) fn song_mods(&self) -> &crate::song_mods::Store { &self.song_mods }
+    pub(crate) fn playback_client(&self) -> musicos_desktop::local::LocalPlaybackClient { self.playback.lock().unwrap_or_else(|e| e.into_inner()).client() }
+    pub(crate) fn stem_model(&self) -> musicos_desktop::local::ai_stems::Variant { self.preferences.lock().unwrap_or_else(|e| e.into_inner()).stem_model }
+    pub(crate) fn stem_status(&self) -> (Option<i64>, crate::stem_models::RenderStatus) { *self.stem_render_status.lock().unwrap_or_else(|e| e.into_inner()) }
 
     fn new() -> Result<Self> {
         let config = storage::load_config()?;
@@ -139,6 +145,8 @@ impl AppState {
         let wifi = crate::wifi::Service::default();
         wifi.set_integrations(integrations.clone());
         let icloud = crate::icloud::Service::open(musicos_desktop::storage::desktop_data_dir());
+        let song_mods = crate::song_mods::Store::open(&musicos_desktop::storage::desktop_data_dir());
+        song_mods.apply(crate::extensions::allows(crate::song_mods::PERMISSION), &playback.client())?;
         Ok(Self {
             #[cfg(target_os="macos")]
             visualizer:Mutex::new(None),
@@ -152,6 +160,7 @@ impl AppState {
             analysis: Default::default(),
             dj_queue_mixes: Default::default(),
             stem_render_status: Default::default(),
+            song_mods,
             integrations,
             icloud,
             config: Mutex::new(config),
@@ -173,7 +182,7 @@ impl AppState {
             artist_running: AtomicBool::new(false),
         })
     }
-    fn config(&self) -> ControlCenterConfig {
+    pub(crate) fn config(&self) -> ControlCenterConfig {
         self.config
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -197,13 +206,31 @@ async fn reveal_track(app:tauri::AppHandle,track_id:i64)->ApiResult<()> {
   let track=snapshot.tracks.iter().find(|track|track.id==track_id).context("This song is no longer in the library")?;
   let path=std::fs::canonicalize(&track.path).context("The song file is unavailable")?;
   anyhow::ensure!(path.is_file(),"The song file is unavailable");
+  reveal(&path)
+ }).await
+}
+fn reveal(path:&Path)->Result<()> {
   #[cfg(target_os="macos")]
-  let status=std::process::Command::new("/usr/bin/open").arg("-R").arg(&path).status()?;
+  let status=std::process::Command::new("/usr/bin/open").arg("-R").arg(path).status()?;
   #[cfg(target_os="windows")]
   let status=std::process::Command::new("explorer.exe").arg(format!("/select,{}",path.display())).status()?;
   #[cfg(not(any(target_os="macos",target_os="windows")))]
   let status=std::process::Command::new("xdg-open").arg(path.parent().context("Missing parent folder")?).status()?;
-  anyhow::ensure!(status.success(),"The file manager could not show this song");Ok(())
+  anyhow::ensure!(status.success(),"The file manager could not show this file");Ok(())
+}
+#[derive(Debug, Deserialize)]
+struct ShareAlbum {title:String,artist:String,track_ids:Vec<i64>,path:PathBuf}
+#[tauri::command]
+async fn share_album(app:tauri::AppHandle,request:ShareAlbum)->ApiResult<Value> {
+ blocking(move||{
+  let config=app.state::<AppState>().config();
+  let snapshot=LocalLibraryRepository::new(&config.db_path,&config.media_dir).snapshot(&LibraryQuery::default())?;
+  let tracks:Vec<_>=request.track_ids.iter().filter_map(|id|snapshot.tracks.iter().find(|track|track.id==*id)).cloned().collect();
+  let path=if request.path.extension().is_some_and(|value|value.eq_ignore_ascii_case("zip")) {request.path} else {let mut path=request.path.into_os_string();path.push(".zip");path.into()};
+  let shared=crate::music_zip::share(&request.title,&request.artist,&tracks,&path)?;
+  // The zip is already saved, so a file manager that will not open is not a failure.
+  let _=reveal(&path);
+  Ok(json!({"songs":shared.songs,"missing":shared.missing}))
  }).await
 }
 
@@ -1446,6 +1473,9 @@ fn run_library_task(app: tauri::AppHandle, request: TaskRequest) -> Task {
             };
             let mut drop_scan = None;
             if kind == "copy" {
+                let unpacked = crate::music_zip::unpack(&request.paths, &state.cancel, |processed, total, name| {
+                    emit_task(&app, Task { running: true, kind: kind.clone(), processed, total, message: format!("Unpacking {name}"), ..Default::default() })
+                })?;
                 let skip_library_files = request.dropped
                     && state
                         .preferences
@@ -1488,7 +1518,7 @@ fn run_library_task(app: tauri::AppHandle, request: TaskRequest) -> Task {
                     Vec::new()
                 };
                 let (p, paths) = musicos_desktop::library_import::import_managed_library_excluding(
-                    &request.paths,
+                    &unpacked.paths,
                     &target,
                     &excluded_roots,
                     &state.cancel,
@@ -1629,8 +1659,24 @@ async fn lyric_translation(app: tauri::AppHandle, request: crate::translation::R
     blocking(move || crate::translation::execute(&app.state::<AppState>().config().db_path, request)).await
 }
 #[tauri::command]
-async fn extensions(request: crate::extensions::Request) -> ApiResult<Value> {
-    blocking(move || crate::extensions::execute(request)).await
+async fn extensions(app: tauri::AppHandle, request: crate::extensions::Request) -> ApiResult<Value> {
+    blocking(move || {
+        let changes = matches!(request.action.as_str(), "install" | "install_folder" | "reload" | "enable" | "remove");
+        let result = crate::extensions::execute(request)?;
+        if changes {
+            let state = app.state::<AppState>();
+            state.song_mods.apply(crate::extensions::allows(crate::song_mods::PERMISSION), &state.playback_client())?;
+        }
+        Ok(result)
+    }).await
+}
+#[tauri::command]
+async fn extension_file(request: crate::extensions::FileRequest) -> ApiResult<Option<String>> {
+    blocking(move || crate::extensions::file(request)).await
+}
+#[tauri::command]
+async fn song_mods(app: tauri::AppHandle, request: crate::song_mods::Request) -> ApiResult<Value> {
+    blocking(move || crate::song_mods::execute(&app, request)).await
 }
 /// The playing cover as image data, because extension frames cannot open files.
 #[tauri::command]
@@ -2512,7 +2558,7 @@ pub fn run() {
             crate::desktop_updates::desktop_update_status, crate::desktop_updates::desktop_update_check,
             crate::desktop_updates::desktop_update_download, crate::desktop_updates::desktop_update_restart,
             audio_analysis, audio_tempos, playlist_file, sparklist,
-            present_shell, save_launch_palette, bootstrap, bootstrap_state, library_ready, refresh_library, remove_duplicate_tracks, save_preferences, playback, library_task, activity_jobs, track_waveform,
+            present_shell, save_launch_palette, bootstrap, bootstrap_state, library_ready, refresh_library, remove_duplicate_tracks, save_preferences, playback, library_task, activity_jobs, track_waveform, song_mods, share_album, extension_file,
             cancel_task, inspect_import, metadata_review, metadata_workspace, metadata_edit, metadata_files, lyrics, lyric_translation, extensions, extension_artwork, apple_enrichment, album_metadata, collections, home_activity, spark_recommendations, playlist_suggestions, toggle_favorite, album_info, artist_info, metadata_status, library_source, relocate_source, forget_source, organize_files, audio_specs, discover, cancel_search,
             visualizer, artwork_palette, cache_artwork, artwork_rendition, portrait_artwork, depth_setup, depth_artwork, stem_setup, dj_diagnostics, artwork_performance, library_artwork, device, wifi_sync, icloud_sync, open_provider, integration_status, integration_action, sync_window_chrome, mini_player, mini_resize, window_pin, reveal_track
         ])
@@ -2543,6 +2589,12 @@ pub fn run() {
             };
             #[cfg(target_os="macos")]
             let builder=builder.transparent(true).background_color(tauri::window::Color(0,0,0,0));
+            #[cfg(target_os="macos")]
+            let builder={
+                let (configuration,enabled)=musicos_desktop::local::decoded_audio::apple::native_refresh_configuration();
+                eprintln!("artwork rendering: native refresh preference {}",if enabled{"applied"}else{"unavailable; platform pacing retained"});
+                match unsafe{objc2::rc::Retained::from_raw(configuration.cast())}{Some(configuration)=>builder.with_webview_configuration(configuration),None=>builder}
+            };
             let window=builder.build()?;
             crate::player_shortcuts::install(app.handle(),"main");
             #[cfg(not(target_os="macos"))]
@@ -2559,8 +2611,6 @@ pub fn run() {
                     native.setHasShadow(true);
                     native.invalidateShadow();
                     crate::trackpad_phase::install(&swipe_app,view.inner().cast());
-                    let enabled=unsafe{musicos_desktop::local::decoded_audio::apple::prefer_native_refresh(view.inner().cast())};
-                    eprintln!("artwork rendering: native refresh preference {}",if enabled{"applied"}else{"unavailable; platform pacing retained"});
                 });
             }
 
@@ -2588,7 +2638,13 @@ pub fn run() {
                 let mut media_update=crate::system_media::Publication::default();
                 loop {
                     if handle.state::<AppState>().stopped.load(Ordering::Relaxed) { break; }
-                    let Some(s)=client.wait_for_snapshot(last_snapshot,Duration::from_secs(1))else{continue;};
+                    // Stems on screen keep separating while the song is paused.
+                    let watching=handle.state::<AppState>().song_mods.watching();
+                    let s=match client.wait_for_snapshot(last_snapshot,Duration::from_millis(if watching {250} else {1000})) {
+                        Some(snapshot)=>snapshot,
+                        None if watching=>client.snapshot(),
+                        None=>continue,
+                    };
                     last_snapshot=Some(s.revision);
                     let state=handle.state::<AppState>();
                     let track=s.track.as_ref().map(|t|t.id);
@@ -2598,7 +2654,11 @@ pub fn run() {
                         let prefs = state.preferences.lock().unwrap_or_else(|e|e.into_inner());
                         (prefs.listening_for(track), prefs.stem_model)
                     };
-                    let stem_status = stem_renderer.update(&s, wanted.stems, stem_model, &client);
+                    let stem_status = {
+                        let listening = |id| state.preferences.lock().unwrap_or_else(|e| e.into_inner()).listening_for(Some(id)).stems;
+                        let wanted = |id| listening(id) != musicos_desktop::local::stems::Stems::Mix || state.song_mods.wants_stems(id);
+                        stem_renderer.update(&s, wanted, stem_model, &client)
+                    };
                     if stem_status != last_stem_status || track != last_sent.as_ref().and_then(|s| s.track.as_ref().map(|track| track.id)) {
                         *state.stem_render_status.lock().unwrap_or_else(|e| e.into_inner()) = (track, stem_status);
                     }

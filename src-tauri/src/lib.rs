@@ -34,6 +34,8 @@ pub mod home;
 
 pub mod spark_install;
 mod stem_models;
+mod song_mods;
+mod music_zip;
 
 #[cfg(target_os="macos")]
 pub mod system_media;

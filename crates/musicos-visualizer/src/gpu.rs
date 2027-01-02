@@ -49,6 +49,7 @@ pub struct Display {
     pub gpu: Gpu,
     pub surface: wgpu::Surface<'static>,
     pub config: wgpu::SurfaceConfiguration,
+    standard: wgpu::TextureFormat,
 }
 impl Display {
     /// The host retains this main-thread-created NSView until Display is dropped.
@@ -85,7 +86,24 @@ impl Display {
             gpu,
             surface,
             config,
+            standard: format,
         })
+    }
+    /// Switches the window between 8-bit sRGB and the float format Metal shows
+    /// above white. Returns whether anything changed; the host sets the layer's
+    /// color space to match.
+    pub fn set_extended(&mut self, extended: bool) -> bool {
+        let format = if extended {
+            wgpu::TextureFormat::Rgba16Float
+        } else {
+            self.standard
+        };
+        if self.config.format == format {
+            return false;
+        }
+        self.config.format = format;
+        self.surface.configure(&self.gpu.device, &self.config);
+        true
     }
     pub fn resize(&mut self, width: u32, height: u32) {
         if width == 0 || height == 0 {

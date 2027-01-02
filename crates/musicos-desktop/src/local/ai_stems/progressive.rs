@@ -1,7 +1,7 @@
 use super::{
     decoded_audio, file_identity, Model, ResampledFrames, Stereo, Variant, MAX_FRAMES, SAMPLE_RATE,
 };
-use crate::local::stems::Stems;
+use crate::local::{song_mods::Stem, stems::Stems};
 use anyhow::{ensure, Result};
 use rodio::Source as _;
 use sha2::{Digest, Sha256};
@@ -21,6 +21,11 @@ const CHUNK_SECONDS: usize = 6;
 const CHUNK: usize = SAMPLE_RATE as usize * CHUNK_SECONDS;
 const OVERLAP: usize = SAMPLE_RATE as usize / 2;
 const HOLD: usize = CHUNK + OVERLAP;
+pub(crate) const BLOCK_FRAMES: usize = CHUNK;
+pub(crate) const OVERLAP_FRAMES: usize = OVERLAP;
+const PART_BYTES: usize = 4;
+// Stems can peak above full scale, so half the range is kept as headroom.
+const PART_SCALE: f32 = 16_384.;
 const FRAME_BYTES: usize = 16;
 const LEAD: usize = SAMPLE_RATE as usize / 2;
 const FADE_SECONDS: f32 = 0.025;
@@ -51,7 +56,7 @@ impl PlayableCaches {
         *self.0.write().unwrap_or_else(|error| error.into_inner()) = caches;
     }
 
-    fn find(&self, source: &Path) -> Option<Arc<Cache>> {
+    pub fn find(&self, source: &Path) -> Option<Arc<Cache>> {
         self.0
             .read()
             .unwrap_or_else(|error| error.into_inner())
@@ -66,7 +71,56 @@ pub struct Cache {
     source: PathBuf,
     identity: (u64, SystemTime),
     directory: PathBuf,
+    variant: Variant,
     eof: AtomicUsize,
+}
+
+/// One rendered chunk with every stem the model separates.
+pub struct Block {
+    pcm: Vec<u8>,
+    parts: Vec<u8>,
+    variant: Variant,
+}
+
+impl Block {
+    pub fn frames(&self) -> usize {
+        self.pcm.len() / FRAME_BYTES
+    }
+
+    fn pair(&self, frame: usize, channel: usize) -> Option<Stereo> {
+        let at = frame * FRAME_BYTES + channel * 4;
+        let bytes = self.pcm.get(at..at + 8)?;
+        Some([
+            f32::from_le_bytes(bytes[..4].try_into().ok()?),
+            f32::from_le_bytes(bytes[4..].try_into().ok()?),
+        ])
+    }
+
+    fn part(&self, frame: usize, index: usize) -> Option<Stereo> {
+        let at = (frame * self.variant.parts().len() + index) * PART_BYTES;
+        let bytes = self.parts.get(at..at + PART_BYTES)?;
+        let value = |i: usize| f32::from(i16::from_le_bytes([bytes[i], bytes[i + 1]])) / PART_SCALE;
+        Some([value(0), value(2)])
+    }
+
+    /// Nothing when the chunk ends first or this model does not separate the stem.
+    pub fn sample(&self, frame: usize, stem: Stem) -> Option<Stereo> {
+        let parts = self.variant.parts();
+        match stem {
+            Stem::Vocals => self.pair(frame, 0),
+            Stem::Instrumental => self.pair(frame, 2),
+            Stem::Other if parts.is_empty() => None,
+            Stem::Other => {
+                let mut rest = self.pair(frame, 2)?;
+                for index in 0..parts.len() {
+                    let part = self.part(frame, index)?;
+                    rest = [rest[0] - part[0], rest[1] - part[1]];
+                }
+                Some(rest)
+            }
+            _ => self.part(frame, parts.iter().position(|part| *part == stem.name())?),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -119,6 +173,7 @@ impl Cache {
             source: source.into(),
             identity,
             directory,
+            variant,
             eof: AtomicUsize::new(usize::MAX),
         };
         for entry in fs::read_dir(&cache.directory)?.flatten() {
@@ -145,6 +200,59 @@ impl Cache {
 
     fn path(&self, block: usize) -> PathBuf {
         self.directory.join(format!("{block}.pcm"))
+    }
+
+    fn parts_path(&self, block: usize) -> PathBuf {
+        self.directory.join(format!("{block}.parts"))
+    }
+
+    fn parts_ready(&self, block: usize, frames: usize) -> bool {
+        let size = frames * self.variant.parts().len() * PART_BYTES;
+        size == 0 || fs::metadata(self.parts_path(block)).is_ok_and(|data| data.len() as usize == size)
+    }
+
+    /// Whether separating this chunk would add anything. Chunks saved before single
+    /// stems were kept are separated once more.
+    pub fn missing(&self, block: usize) -> bool {
+        if self.eof_before(block) {
+            return false;
+        }
+        let frames = self.frames(block);
+        match frames {
+            Some(frames) if !self.parts_ready(block, frames) => true,
+            Some(CHUNK) => !self.eof_before(block + 1),
+            _ => needs_render(frames),
+        }
+    }
+
+    pub fn block(&self, block: usize) -> Option<Block> {
+        let frames = self.frames(block).filter(|frames| *frames > 0)?;
+        if !self.parts_ready(block, frames) {
+            return None;
+        }
+        let pcm = fs::read(self.path(block)).ok()?;
+        let parts = if self.variant.parts().is_empty() { Vec::new() } else { fs::read(self.parts_path(block)).ok()? };
+        (pcm.len() == frames * FRAME_BYTES && parts.len() == frames * self.variant.parts().len() * PART_BYTES)
+            .then_some(Block { pcm, parts, variant: self.variant })
+    }
+
+    fn store_parts(&self, block: usize, samples: impl IntoIterator<Item = f32>) -> Result<()> {
+        let file = tempfile::NamedTempFile::new_in(&self.directory)?;
+        {
+            let mut writer = BufWriter::new(file.as_file());
+            for sample in samples {
+                writer.write_all(&((sample * PART_SCALE).round() as i16).to_le_bytes())?;
+            }
+            writer.flush()?;
+        }
+        file.persist(self.parts_path(block))?;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn store_for_test(&self, block: usize, frames: usize, [vocals, rest]: [f32; 2], parts: &[f32]) -> Result<()> {
+        self.store_parts(block, (0..frames).flat_map(|_| parts.iter().flat_map(|part| [*part; 2])))?;
+        self.store(block, std::iter::repeat_n([vocals, vocals, rest, rest], frames)).map(|_| ())
     }
 
     pub fn frames(&self, block: usize) -> Option<usize> {
@@ -182,9 +290,7 @@ impl Cache {
         block: usize,
         keep_going: impl Fn() -> bool,
     ) -> Result<usize> {
-        if let Some(frames) = self.frames(block).filter(|frames| {
-            *frames != CHUNK || self.eof_before(block + 1)
-        }) {
+        if let Some(frames) = self.frames(block).filter(|_| !self.missing(block)) {
             return Ok(frames);
         }
         let start = block * CHUNK;
@@ -226,6 +332,15 @@ impl Cache {
             "Song changed during stem separation"
         );
         let vocal = model.variant.vocals();
+        let parts: Vec<_> = model.variant.parts().iter()
+            .filter_map(|part| model.variant.sources().iter().position(|source| source == part)).collect();
+        if !parts.is_empty() {
+            // Saved first: a finished chunk always has its single stems.
+            self.store_parts(block, (offset..offset + count).flat_map(|i| {
+                let (parts, stems) = (&parts, &stems);
+                parts.iter().flat_map(move |part| stems[*part][i])
+            }))?;
+        }
         self.store(
             block,
             (offset..offset + count).map(|i| {

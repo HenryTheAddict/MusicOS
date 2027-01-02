@@ -12,7 +12,10 @@ const exports = import.meta.glob("../../assets/icons/ui/*.svg", { query: "?raw",
 const icons = Object.fromEntries(Object.entries(exports).map(([path, svg]) => [path.split("/").at(-1)!.replace(/\.svg$/, ""), svg.slice(svg.indexOf("<svg"))]));
 icons.check=check;
 icons.menuPlus = icons.Plus;
-icons.playerQueue=icons.queue;icons.playerLyrics=icons.Lyrics.replace('viewBox="0 0 32 32"','viewBox="8 7 16 16"');icons.playerPlaying=icons.Song;
+// The supplied lyrics drawing fills a quarter of its canvas and looks like a speck
+// beside other icons.
+icons.Lyrics=icons.Lyrics.replace('viewBox="0 0 32 32"','viewBox="8 7 16 16"');
+icons.playerQueue=icons.queue;icons.playerLyrics=icons.Lyrics;icons.playerPlaying=icons.Song;
 const cycleNames=['playerQueue','playerLyrics','playerPlaying'];
 icons.controlClose=icons.tinyX.replace('viewBox="0 0 8 8"','viewBox="-2 -2 12 12"').replace(/#979797/g,'var(--icon-stroke,currentColor)');
 icons.menuDotsClose=icons.controlClose;

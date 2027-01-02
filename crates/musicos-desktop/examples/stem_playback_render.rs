@@ -6,6 +6,7 @@ use musicos_desktop::local::{
     },
     decoded_audio, dj_audio,
     resample::ResampledFrames,
+    song_mods::{Edit, Muter, Plan},
     stems::Stems,
 };
 use std::{path::PathBuf, sync::Arc, time::Instant};
@@ -77,6 +78,35 @@ fn main() -> Result<()> {
             "{name}: {count} decoded stereo frames at {} Hz ({ai} AI frames)",
             dj_audio::RATE
         );
+    }
+    // Each stem muted from 4 to 10 seconds, as a song edit does it.
+    for stem in variant.stems() {
+        let plan = Plan::new(&[Edit { start: 4., end: 10., stem: Some(*stem) }]);
+        let mut muter = Muter::new(caches.clone(), input.clone());
+        let mut wav = hound::WavWriter::create(
+            output.join(format!("without-{}.wav", stem.name())),
+            hound::WavSpec {
+                channels: 2,
+                sample_rate: dj_audio::RATE,
+                bits_per_sample: 32,
+                sample_format: hound::SampleFormat::Float,
+            },
+        )?;
+        let (mut untouched, mut removed, mut total) = (true, 0_f64, 0_f64);
+        for (index, frame) in ResampledFrames::<_, 2>::new(decoded_audio::open(input)?, dj_audio::RATE).enumerate() {
+            let edited = muter.process(&plan, Stems::Mix, index as f64, frame);
+            let inside = (4 * dj_audio::RATE as usize..10 * dj_audio::RATE as usize + 480).contains(&index);
+            untouched &= inside || edited == frame;
+            for channel in 0..2 {
+                wav.write_sample(edited[channel])?;
+                if inside {
+                    removed += f64::from(frame[channel] - edited[channel]).powi(2);
+                    total += f64::from(frame[channel]).powi(2);
+                }
+            }
+        }
+        wav.finalize()?;
+        println!("without {}: {:.1}% of the energy removed, rest identical: {untouched}", stem.name(), 100. * removed / total.max(1e-12));
     }
     Ok(())
 }

@@ -22,30 +22,20 @@ export function useWindowContour(nativeMac:boolean){
   useLayoutEffect(()=>{
     if(!nativeMac)return;
     const root=document.documentElement;
-    let frame=0,disposed=false,isFullscreen=false,off:(()=>void)|undefined,sequence=0;
-    function update(){
-      cancelAnimationFrame(frame);
-      frame=requestAnimationFrame(()=>{
-        const width=root.clientWidth,height=root.clientHeight;
-        if(width&&height)root.style.setProperty('--window-contour',isFullscreen?'none':`path('${smoothPath(width,height,16,.6)}')`);
-      });
-    }
-    const observer=new ResizeObserver(update);
-    observer.observe(root);
+    let disposed=false,off:(()=>void)|undefined,sequence=0;
     root.dataset.sketchWindow='true';
-    update();
     void import('@tauri-apps/api/window').then(async({getCurrentWindow})=>{
       if(disposed)return;
       const window=getCurrentWindow();
       const sync=async()=>{
         const token=++sequence;
         const value=await window.isFullscreen();
-        if(!disposed&&token===sequence){isFullscreen=value;update();}
+        if(!disposed&&token===sequence){if(value)root.style.setProperty('--window-radius','0px');else root.style.removeProperty('--window-radius');}
       };
       const cancel=await window.onResized(()=>{void sync().catch(()=>{});});
       if(disposed)cancel();else{off=cancel;await sync();}
     }).catch(()=>{});
-    return()=>{disposed=true;off?.();cancelAnimationFrame(frame);observer.disconnect();delete root.dataset.sketchWindow;root.style.removeProperty('--window-contour');};
+    return()=>{disposed=true;off?.();delete root.dataset.sketchWindow;root.style.removeProperty('--window-radius');};
   },[nativeMac]);
 }
 export function useSmoothCorners() {

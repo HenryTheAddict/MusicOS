@@ -7,7 +7,7 @@ import AlbumMetadata,{type InspectorTab} from './AlbumMetadata';
 import BatchMetadata from './BatchMetadata';
 import {LyricsHistory,LyricFileSync} from './LyricsEditor';
 import MetadataBackups from './MetadataBackups';
-import {displayMetadata,songCount} from './MetadataFields';
+import {displayMetadata,songCount,type FieldOptions} from './MetadataFields';
 import type {Album,AlbumReview,Library,MetadataHistory,MetadataStatus,Review,Task} from './types';
 
 export type MetadataEntry = {mode:'album'; albumId:string}
@@ -54,7 +54,7 @@ export default function MetadataWorkspace({library,entry,busy,task,playing=false
   const handledEntry = useRef<MetadataEntry|undefined>(undefined);
   const [page,setPage] = useState<WorkspacePage>('albums');
   const [selection,setSelection] = useState<Selection|null>(null);
-  const [tab,setTab] = useState<InspectorTab>('cover');
+  const [tab,setTab] = useState<InspectorTab>('details');
   const [lyrics,setLyrics] = useState(false);
   const [lyricsRequest,setLyricsRequest] = useState(0);
   const [showInspector,setShowInspector] = useState(false);
@@ -76,6 +76,8 @@ export default function MetadataWorkspace({library,entry,busy,task,playing=false
   const [cancelling,setCancelling] = useState(false);
   const [cancelError,setCancelError] = useState('');
   const [message,setMessage] = useState('');
+  const [undoIds,setUndoIds] = useState<number[]>([]),[undoing,setUndoing] = useState(false);
+  const savedCount = useRef(0);
   const [epoch,setEpoch] = useState(0);
 
   const album = selection
@@ -96,6 +98,28 @@ export default function MetadataWorkspace({library,entry,busy,task,playing=false
       return words.every(word=>text.includes(word));
     });
   },[library.albums,summary,filter,query,inspected,epoch]);
+  const options = useMemo<FieldOptions>(()=>{
+    const names=(values:string[])=>[...new Set(values.filter(Boolean))].sort((a,b)=>a.localeCompare(b));
+    const artists=names([...library.artists.map(artist=>artist.name),...library.albums.map(album=>album.artist)]);
+    return {artist:artists,album_artist:artists,genre:names(library.genres.map(genre=>genre.name)),album:names(library.albums.map(album=>album.title))};
+  },[library.artists,library.albums,library.genres]);
+  async function saved(text:string,batches=0) {
+    const version=++savedCount.current;
+    setMessage(text);setUndoIds([]);
+    if(!batches)return;
+    try {
+      const {history}=await call('metadata_workspace',{request:{action:'history'}});
+      if(savedCount.current===version)setUndoIds((history??[]).filter(batch=>!batch.undone&&!batch.conflict).slice(0,batches).map(batch=>batch.id));
+    } catch { /* The change is saved; History still offers Undo. */ }
+  }
+  async function undoSaved() {
+    setUndoing(true);
+    try {
+      for(const id of undoIds)await call('metadata_workspace',{request:{action:'undo',id}});
+      setMessage('Change undone.');
+    } catch(error) {setMessage(`Could not undo. ${errorText(error)}`);}
+    finally {setUndoIds([]);setUndoing(false);invalidateDisplay();await onRefresh().catch(()=>{});}
+  }
   const currentOffset = Math.min(offset,Math.max(0,Math.ceil(displayed.length/pageSize)-1)*pageSize);
   const scanning = task?.kind==='enrich' && task.running;
   useEffect(()=>{if(!scanning)setCancelling(false);},[scanning]);
@@ -230,7 +254,7 @@ export default function MetadataWorkspace({library,entry,busy,task,playing=false
         ]}><Icon name="3dots_(nocircle)"/></Menu>
       </div>
     </header>
-    {message&&<div className="tag-result"><p role="status">{message}</p><button onClick={()=>setPage('history')}>View history</button></div>}
+    {message&&<div className="tag-result"><p role="status">{message}</p><div>{undoIds.length>0&&<button className="primary" disabled={undoing||saving||bulkSaving} onClick={()=>void undoSaved()}>{undoing?'Undoing…':'Undo'}</button>}<button onClick={()=>setPage('history')}>View history</button></div></div>}
     <KeepView active={page==='albums'}>
       {(scanning||taskResult)&&<div className="tag-check tag-check-result">
             {scanning&&<div className="tag-scan">
@@ -249,7 +273,7 @@ export default function MetadataWorkspace({library,entry,busy,task,playing=false
         <aside className="tag-browser" aria-label="Albums">
           <div className="tag-check">
             <button disabled={busy||saving||bulkSaving} onClick={()=>onTask('enrich')}><Icon name="sync"/>Check library for suggestions</button>
-            {!scanning&&!taskResult&&<p>Compare your library with MusicBrainz and Cover Art Archive. Changes are saved only after review.</p>}
+            {!scanning&&!taskResult&&<p>Compare your library with MusicBrainz and Cover Art Archive. Nothing changes until you save it.</p>}
 
           </div>
           <label className="tag-search">Find albums
@@ -265,7 +289,7 @@ export default function MetadataWorkspace({library,entry,busy,task,playing=false
               const inspection=inspected[release.id];
               const state=inspection?.epoch===epoch?inspection.summary:albumStates[release.id];
               return <button key={release.id} data-release-id={release.id}
-                aria-pressed={album?.id===release.id} onClick={()=>select({album:release,tab:'cover'})}>
+                aria-pressed={album?.id===release.id} onClick={()=>select({album:release,tab:'details'})}>
                 <Cover src={release.cover} title=""/>
                 <span><strong>{release.title}</strong><small>{[release.artist,release.year||null,release.release_type,songCount(release.track_ids.length)].filter(Boolean).join(' · ')}</small>
                   <span className="tag-suggestion-mark" data-state={state?.state}>{albumStatus(state,!!summary?.has(release.id))}</span>
@@ -288,12 +312,12 @@ export default function MetadataWorkspace({library,entry,busy,task,playing=false
               onCheck={busy||saving||bulkSaving ? undefined : ()=>onTask('enrich',album.id)}
               onTab={setTab} onSong={id=>select({album,trackId:id||undefined,tab:'songs'})}
               onLyrics={setLyrics} onDirty={setDirty} onSaving={setSaving}
-              onSaved={text=>setMessage(text)} onRefresh={onRefresh} onComparison={rememberComparison}/></KeepView>
+              options={options} onSaved={(text,batches)=>void saved(text,batches)} onRefresh={onRefresh} onComparison={rememberComparison}/></KeepView>
           </> : <p className="tag-inspector-empty">{selection?'The release’s songs are now in separate albums. Choose an album to continue.':'Choose an album to see its cover, tags, and songs.'}</p>}
         </div>
       </div>
     </KeepView>
-    <KeepView active={page==='bulk'}><BatchMetadata key={bulkKey} albums={library.albums} tracks={library.tracks} initialIds={bulkIds} onRefresh={onRefresh} onDirtyChange={setBulkDirty} onBusyChange={setBulkSaving}/></KeepView>
+    <KeepView active={page==='bulk'}><BatchMetadata key={bulkKey} albums={library.albums} tracks={library.tracks} initialIds={bulkIds} options={options} onSaved={(text,batches)=>void saved(text,batches)} onRefresh={onRefresh} onDirtyChange={setBulkDirty} onBusyChange={setBulkSaving}/></KeepView>
     <KeepView active={page==='history'}><ChangeHistory tracks={library.tracks} epoch={epoch} onRefresh={onRefresh}/></KeepView>
     {page==='ignored'&&<IgnoredSuggestions/>}
     {page==='profiles'&&<ArtistProfiles/>}

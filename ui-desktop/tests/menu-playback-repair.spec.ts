@@ -27,7 +27,7 @@ test('collapse reverses the same timeline and outside scroll cannot truncate its
  await page.evaluate(()=>window.dispatchEvent(new Event('scroll')));await expect(page.locator('.section-dropdown')).toHaveCount(1);
  await trigger.click();expect(await page.evaluate(()=>(window as any).originalMenuAnimation.playbackRate)).toBe(1);
  await trigger.click();await page.evaluate(()=>document.getAnimations().filter(a=>a.id.startsWith('menu-')).forEach(a=>a.finish()));await closed(page);
- expect(await trigger.evaluate(el=>el.getAnimations().length)).toBe(0);
+ expect(await trigger.evaluate(el=>el.getAnimations().filter(a=>a.id!=='press').length)).toBe(0);
 });
 test('real-time collapse completes repeatedly without leftover layers or reopening',async({page})=>{
  await page.goto('/?fixture=1');const trigger=page.getByRole('button',{name:'Choose section',exact:true});

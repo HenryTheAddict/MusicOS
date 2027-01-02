@@ -3,13 +3,18 @@ import {useEffect,useLayoutEffect,useMemo,useRef,useState,useId} from 'react';
 import {Cover,Icon} from './components';
 import {call,errorText} from './bridge';
 import {trackCredits} from './credits';
-import {albumLossless} from './albumQuality';
-import {compileListFind,extractHighlightTerms,fold,includesUnavailableSongs} from './findQuery';
-import {searchScore,groupMusicResults,highlightParts,rankMusicResults} from './commandSearch';
+import {extractHighlightTerms} from './findQuery';
+import {commandScore,groupMusicResults,highlightParts} from './commandSearch';
+import {searchLibrary,type Match} from './commandIndex';
 import type {Album,Artist,Genre,Library,SavedCollection,SparkRecommendation} from './types';
 const SCOPE_PAGE_SIZE=40;
 interface Result {group:string;score:number;id:string;title:string;detail:string;icon?:string;cover?:string|null;disabled?:boolean;aliases?:string[];run:()=>void}
-export interface SlashCommand {name:string;aliases?:string[];description:string;icon:string;unavailable?:string;run:()=>void}
+/** `title` also lists the command in ordinary search. `argument` turns text after the name ("volume 40") into an action. */
+export interface SlashCommand {name:string;aliases?:string[];title?:string;keywords?:string[];description:string;icon:string;unavailable?:string;run:()=>void;argument?:(text:string)=>{title:string;run:()=>void}|null}
+const recentKey='musicos-recent-commands';
+function recentCommands():string[]{try{const value=JSON.parse(localStorage.getItem(recentKey)??'[]');return Array.isArray(value)?value.filter(id=>typeof id==='string').slice(0,4):[];}catch{return [];}}
+function rememberCommand(id:string){try{localStorage.setItem(recentKey,JSON.stringify([id,...recentCommands().filter(old=>old!==id)].slice(0,4)));}catch{/* Recents are a convenience. */}}
+const plural=(count:number,word:string)=>`${count} ${word}${count===1?'':'s'}`;
 function Highlight({text,terms}:{text:string;terms:string[]}){
  const parts=highlightParts(text,terms);
  return <>{parts.map((part,i)=>part.match?<mark key={i}>{part.text}</mark>:part.text)}</>;
@@ -22,6 +27,7 @@ export default function SuperCommand({presentation='dialog',focusRequest=0,open,
  const transition=useRef<Animation|null>(null);
  const handlers=useRef({onPlay,onAlbum,onArtist,onGenre,onCollection,onNavigate,onPlayback,onQueue});handlers.current={onPlay,onAlbum,onArtist,onGenre,onCollection,onNavigate,onPlayback,onQueue};
  const [query,setQuery]=useState(''),[scope,setScope]=useState<string>('All'),[active,setActive]=useState(0),[creating,setCreating]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState('');
+ const hasGenres=!!onGenre;
  const [visibleLimit,setVisibleLimit]=useState(SCOPE_PAGE_SIZE);
  useEffect(()=>{if(presentation!=='dialog')return;const opener=document.activeElement as HTMLElement|null;const modal=dialog.current;modal?.showModal();input.current?.focus();return()=>{modal?.close();if(opener?.isConnected)opener.focus({preventScroll:true});};},[presentation]);
  useEffect(()=>{if(open&&viewActive&&presentation==='page')input.current?.focus({preventScroll:true});},[open,viewActive,presentation,focusRequest]);
@@ -37,61 +43,77 @@ export default function SuperCommand({presentation='dialog',focusRequest=0,open,
   return()=>{const current=getComputedStyle(node);node.style.opacity=current.opacity;node.style.transform=current.transform;transition.current?.cancel();};
  },[open]);
  useEffect(()=>()=>transition.current?.cancel(),[]);
- const tracksById=useMemo(()=>new Map(library.tracks.map(t=>[t.id,t])),[library.tracks]);
  const highlightTerms=useMemo(()=>extractHighlightTerms(query),[query]);
  const slashMode=query.trimStart().startsWith('/');
+ const [recents,setRecents]=useState(recentCommands);
  const slashResults=useMemo<Result[]>(()=>{
   if(!slashMode)return [];
-  const needle=query.trim().slice(1).toLowerCase();
-  return slashCommands.filter(command=>[command.name,...(command.aliases??[])].some(name=>name.startsWith(needle))).map(command=>({
-   group:'Slash commands',score:0,id:`slash-${command.name}`,title:`/${command.name}`,
-   aliases:command.aliases?.map(alias=>`/${alias}`),icon:command.icon,disabled:!!command.unavailable,
-   detail:command.unavailable?`${command.description} · ${command.unavailable}`:command.description,run:command.run,
-  }));
+  const [needle='',...rest]=query.trim().slice(1).toLowerCase().split(/\s+/),text=rest.join(' ');
+  return slashCommands.flatMap(command=>{
+   const names=[command.name,...(command.aliases??[])];
+   const filled=text&&command.argument&&names.includes(needle)?command.argument(text):null;
+   const score=filled||names.some(name=>name.startsWith(needle))?0:text?null:commandScore(needle,command.title??command.name,command.keywords);
+   if(score===null)return [];
+   return [{group:'Slash commands',score,id:`slash-${command.name}`,title:`/${command.name}`,
+    aliases:command.aliases?.map(alias=>`/${alias}`),icon:command.icon,disabled:!!command.unavailable,
+    detail:command.unavailable?`${command.description} · ${command.unavailable}`:filled?.title??command.description,run:filled?.run??command.run}];
+  }).sort((a,b)=>a.score-b.score);
  },[query,slashMode,slashCommands]);
- const {recommended,music,commands,counts}=useMemo(()=>{
-   if(slashMode)return {recommended:[],music:[],commands:[],counts:new Map<string,number>()};
-   const needle=query.trim();
-   const foldedNeedle=fold(needle);
-   const needleWords=foldedNeedle?foldedNeedle.split(' '):[];
-   const hasMusicFilter=/\b(?:artist|album|genre|year|is):/i.test(needle);
-   const findMatch=compileListFind(needle);
-   const includeUnavailable=includesUnavailableSongs(needle);
-   const matchCommand=(text:string)=>!needle||(!hasMusicFilter&&needleWords.every(word=>fold(text).includes(word)));
-   const actions:Omit<Result,'group'|'score'>[]=[...(hasTrack?[{id:'toggle',title:isPlaying?'Pause music':'Play music',detail:'Playback',icon:isPlaying?'pause':'play',run:()=>handlers.current.onPlayback('toggle')},{id:'next',title:'Next song',detail:'Playback',icon:'next',run:()=>handlers.current.onPlayback('next')},{id:'previous',title:'Previous song',detail:'Playback',icon:'prev',run:()=>handlers.current.onPlayback('previous')}]:[]),{id:'new-playlist',title:'Create playlist',detail:'Your collection, your order',icon:'Playlist',run:()=>{setCreating(true);setQuery('');setScope('All');setError('');}},{id:'queue',title:'Open Up next',detail:'Listening queue and DJmode',icon:'queue',run:()=>handlers.current.onQueue()},{id:'collections',title:'Manage collections',detail:'Playlists, Sparklists, and Smart playlists',icon:'Playlist',run:()=>handlers.current.onNavigate('Playlists')},...['Home','Albums','Artists','Genres','Songs','Favorites','Settings','Devices'].map(title=>({id:`navigate-${title}`,title:`Go to ${title}`,detail:'Navigation',icon:title==='Artists'?'Artist':'Album',run:()=>handlers.current.onNavigate(title)}))];
-   const commands=actions.filter(r=>matchCommand(`${r.title} ${r.detail}`)).map(r=>({...r,group:'Commands',score:searchScore(needle,r.title)}));
-   const found:Result[]=[];
-   if(needle){
-     found.push(...library.tracks.filter(t=>(t.available||includeUnavailable)&&findMatch({title:t.title,artist:t.artist,album:t.album,genre:t.genre,year:t.year,favorited:t.favorited,available:t.available,lossless:t.audio_quality?.lossless})).map(t=>({group:'Songs',score:searchScore(needle,t.title),id:`song-${t.id}`,title:t.title,detail:`${trackCredits(t).join(' + ')}${t.album?` · ${t.album}`:''}${t.available?'':' · Unavailable'}`,cover:t.cover_art_path,icon:'Song',disabled:!t.available,run:()=>handlers.current.onPlay(t.id)})));
-     found.push(...library.albums.filter(a=>{const songs=a.track_ids.map(id=>tracksById.get(id)).filter(t=>!!t);return findMatch({title:a.title,album:a.title,artist:a.artist,genre:a.genre,year:a.year,favorited:songs.some(t=>t.favorited),available:songs.some(t=>t.available),lossless:albumLossless(songs)});}).map(a=>({group:'Albums',score:searchScore(needle,a.title),id:a.id,title:a.title,detail:`${a.artist.replaceAll(';',' +')}${a.year>0?` · ${a.year}`:''}`,cover:a.cover,icon:'Album',run:()=>handlers.current.onAlbum(a)})));
-     found.push(...library.artists.filter(a=>findMatch({title:a.name,artist:a.name})).map(a=>({group:'Artists',score:searchScore(needle,a.name),id:a.id,title:a.name,detail:`${a.album_ids.length} album${a.album_ids.length===1?'':'s'} · ${a.track_ids.length} song${a.track_ids.length===1?'':'s'}`,cover:a.portrait,icon:'Artist',run:()=>handlers.current.onArtist(a)})));
-     if(handlers.current.onGenre){
-       found.push(...library.genres.filter(g=>findMatch({title:g.name,genre:g.name})).map(g=>({group:'Genres',score:searchScore(needle,g.name),id:g.id,title:g.name,detail:`${g.album_ids.length} album${g.album_ids.length===1?'':'s'} · ${g.track_ids.length} song${g.track_ids.length===1?'':'s'}`,icon:'Genre',run:()=>handlers.current.onGenre?.(g)})));
-     }
-   }
-   found.push(...collections.filter(c=>findMatch({title:c.name,text:c.description??''})).map(c=>({group:'Collections',score:searchScore(needle,c.name),id:c.id,title:c.name,detail:`${c.kind==='audio'?'Sparklist':c.spark?'Smart playlist':'Playlist'} · ${c.track_ids.length} songs`,icon:c.kind==='audio'?'Sparklist':'Playlist',run:()=>handlers.current.onCollection(c)})));
-   const recommended:Result[]=!needle?recommendations.map(({item,reason})=>({group:'For your mood',score:0,id:`recommended-${item.id}`,title:item.name,detail:reason,icon:'Sparklist',run:()=>handlers.current.onCollection(item)})):[];
-   const music=found.filter(row=>!recommended.some(r=>r.id===`recommended-${row.id}`));
-   const groupCounts=new Map<string,number>();
-   for(const item of [...recommended,...music,...commands])groupCounts.set(item.group,(groupCounts.get(item.group)??0)+1);
-   return {recommended,music,commands,counts:groupCounts};
- },[query,library,tracksById,collections,recommendations,isPlaying,hasTrack,slashMode]);
- const preview=useMemo(()=>slashMode?slashResults:[...recommended,...groupMusicResults(music),...commands],[recommended,music,commands,slashMode,slashResults]);
+ const needle=slashMode?'':query.trim();
+ const music=useMemo(()=>slashMode?[]:searchLibrary(needle,library,collections,hasGenres),[needle,library,collections,hasGenres,slashMode]);
+ function show(match:Match):Result{
+  const {group,score,title,item}=match,go=handlers;
+  switch(group){
+   case 'Songs':return {group,score,title,id:`song-${item.id}`,detail:`${trackCredits(item).join(' + ')}${item.album?` · ${item.album}`:''}${item.available?'':' · Unavailable'}`,cover:item.cover_art_path,icon:'Song',disabled:!item.available,run:()=>go.current.onPlay(item.id)};
+   case 'Albums':return {group,score,title,id:item.id,detail:`${item.artist.replaceAll(';',' +')}${item.year>0?` · ${item.year}`:''}`,cover:item.cover,icon:'Album',run:()=>go.current.onAlbum(item)};
+   case 'Artists':return {group,score,title,id:item.id,detail:`${plural(item.album_ids.length,'album')} · ${plural(item.track_ids.length,'song')}`,cover:item.portrait,icon:'Artist',run:()=>go.current.onArtist(item)};
+   case 'Genres':return {group,score,title,id:item.id,detail:`${plural(item.album_ids.length,'album')} · ${plural(item.track_ids.length,'song')}`,icon:'Genre',run:()=>go.current.onGenre?.(item)};
+   case 'Collections':return {group,score,title,id:item.id,detail:`${item.kind==='audio'?'Sparklist':item.spark?'Smart playlist':'Playlist'} · ${item.track_ids.length} ${item.track_ids.length===1?'song':'songs'}`,icon:item.kind==='audio'?'Sparklist':'Playlist',run:()=>go.current.onCollection(item)};
+  }
+ }
+ const commands=useMemo(()=>{
+  if(slashMode||/\b(?:artist|album|genre|year|is):/i.test(needle))return [];
+  type Action=Omit<Result,'group'|'score'>&{keywords?:string[]};
+  const actions:Action[]=[...(hasTrack?[{id:'toggle',title:isPlaying?'Pause music':'Play music',detail:'Playback',keywords:['play','pause','resume','stop'],icon:isPlaying?'pause':'play',run:()=>handlers.current.onPlayback('toggle')},{id:'next',title:'Next song',detail:'Playback',keywords:['skip'],icon:'next',run:()=>handlers.current.onPlayback('next')},{id:'previous',title:'Previous song',detail:'Playback',keywords:['back','last song'],icon:'prev',run:()=>handlers.current.onPlayback('previous')}]:[]),{id:'new-playlist',title:'Create playlist',detail:'Your collection, your order',keywords:['new playlist'],icon:'Playlist',run:()=>{setCreating(true);setQuery('');setScope('All');setError('');}},{id:'queue',title:'Open Up next',detail:'Listening queue and DJmode',keywords:['queue'],icon:'queue',run:()=>handlers.current.onQueue()},{id:'collections',title:'Manage collections',detail:'Playlists, Sparklists, and Smart playlists',icon:'Playlist',run:()=>handlers.current.onNavigate('Playlists')},...['Home','Albums','Artists','Genres','Songs','Favorites','Settings','Devices'].map(title=>({id:`navigate-${title}`,title:`Go to ${title}`,detail:'Navigation',keywords:[title,`open ${title}`],icon:title==='Artists'?'Artist':title==='Settings'?'Settings':'Album',run:()=>handlers.current.onNavigate(title)}))];
+  const [first,...rest]=needle.split(/\s+/),named=(command:SlashCommand)=>[command.name,...(command.aliases??[])].includes(first.toLowerCase());
+  const titled:Action[]=slashCommands.flatMap(command=>{
+   if(!command.title||command.unavailable)return [];
+   const filled=rest.length&&command.argument&&named(command)?command.argument(rest.join(' ')):null;
+   return [{id:`app-${command.name}`,title:filled?.title??command.title,detail:command.description,icon:command.icon,keywords:[...(command.keywords??[]),command.name,...(command.aliases??[]),...(filled?[needle]:[])],run:filled?.run??command.run}];
+  });
+  if(!needle){
+   const all=[...actions,...titled],recent=recents.flatMap(id=>all.find(action=>action.id===id)??[]);
+   return [...recent.map(action=>({...action,group:'Recent',score:0})),...actions.filter(action=>!recent.includes(action)).map(action=>({...action,group:'Commands',score:0}))] as Result[];
+  }
+  return [...actions,...titled].flatMap(action=>{const score=commandScore(needle,action.title,action.keywords);return score===null?[]:[{...action,group:'Commands',score}];}).sort((a,b)=>a.score-b.score) as Result[];
+ },[needle,slashMode,slashCommands,isPlaying,hasTrack,recents]);
+ const recommended=useMemo<Result[]>(()=>needle||slashMode?[]:recommendations.map(({item,reason})=>({group:'For your mood',score:0,id:`recommended-${item.id}`,title:item.name,detail:reason,icon:'Sparklist',run:()=>handlers.current.onCollection(item)})),[needle,slashMode,recommendations]);
+ const counts=useMemo(()=>{const found=new Map<string,number>();for(const {group} of [...recommended,...music,...commands])found.set(group,(found.get(group)??0)+1);return found;},[recommended,music,commands]);
+ const preview=useMemo(()=>{
+  if(slashMode)return slashResults;
+  const shown=new Map<string,number>(),top:Match[]=[];
+  for(const match of music){const count=shown.get(match.group)??0;if(count<12&&!recommended.some(row=>row.id===`recommended-${match.item.id}`)){shown.set(match.group,count+1);top.push(match);}}
+  const songs=groupMusicResults(top).map(show);
+  // A command you clearly asked for goes first; otherwise music keeps the top spot.
+  const ahead=needle.length>=2&&commands.length>0&&commands[0].score<=2&&commands[0].score<(songs[0]?.score??Infinity);
+  const recent=needle?[]:commands.filter(row=>row.group==='Recent');
+  return ahead?[...commands.slice(0,8),...songs]:[...recent,...recommended,...songs,...(needle?commands.slice(0,8):commands.slice(recent.length))];
+ },[recommended,music,commands,slashMode,slashResults,needle]);
  const scopeGroups=useMemo(()=>{
   if(!query.trim()||slashMode)return [];
   const present=[...new Set(preview.map(r=>r.group))];
   return present.length>1||(counts.get(present[0])??0)>preview.length?present:[];
  },[query,preview,counts,slashMode]);
  const activeScope=scope!=='All'&&scopeGroups.includes(scope)?scope:'All';
- const scopedResults=useMemo(()=>activeScope==='All'?preview:activeScope==='Commands'?commands:rankMusicResults(music.filter(r=>r.group===activeScope)),[preview,activeScope,music,commands]);
- const results=useMemo(()=>activeScope==='All'?scopedResults:scopedResults.slice(0,visibleLimit),[activeScope,scopedResults,visibleLimit]);
+ const scopedResults=useMemo(()=>activeScope==='All'?preview:activeScope==='Commands'?commands:music.filter(r=>r.group===activeScope),[preview,activeScope,music,commands]);
+ const results=useMemo<Result[]>(()=>activeScope==='All'?scopedResults as Result[]:scopedResults.slice(0,visibleLimit).map(row=>'item' in row?show(row):row),[activeScope,scopedResults,visibleLimit]);
  const hasMore=results.length<scopedResults.length;
  useEffect(()=>{setActive(0);if(!query.trim())setScope('All');},[query]);
  useEffect(()=>setActive(0),[activeScope]);
  useEffect(()=>setVisibleLimit(SCOPE_PAGE_SIZE),[query,activeScope]);
  useEffect(()=>setActive(index=>Math.max(0,Math.min(index,results.length-1))),[results.length]);
  useEffect(()=>{if(open&&viewActive)resultList.current?.querySelector('[role="option"][aria-selected="true"]')?.scrollIntoView({block:'nearest'});},[active,results,open,viewActive]);
- function select(result:Result){if(!open)return;if(result.disabled){if(slashMode)input.current?.focus({preventScroll:true});return;}result.run();if(result.id!=='new-playlist'&&presentation==='dialog')onClose();}
+ function select(result:Result){if(!open)return;if(result.disabled){if(slashMode)input.current?.focus({preventScroll:true});return;}if(result.group==='Commands'||result.group==='Recent'){rememberCommand(result.id);setRecents(recentCommands());}result.run();if(result.id!=='new-playlist'&&presentation==='dialog')onClose();}
  function showMore(){setActive(results.length);setVisibleLimit(limit=>limit+SCOPE_PAGE_SIZE);input.current?.focus({preventScroll:true});}
  async function create(){if(busy)return;setBusy(true);setError('');try{onCreate(await call('collections',{request:{action:'create',name:query}}));if(presentation==='dialog')onClose();else setCreating(false);}catch(e){setError(errorText(e));}finally{setBusy(false);}}
  const body=<><header><Icon name="search"/><input ref={input} role="combobox" aria-label={creating?'Playlist name':'SuperCommand search'} aria-expanded={!creating} aria-controls={resultsId} aria-activedescendant={!creating&&results[active]?resultId(active):undefined} placeholder={creating?'Name your playlist…':'Search music or type / for commands…'} value={query} onChange={e=>setQuery(e.target.value)}/>{!creating&&query&&<button type="button" className="command-clear" aria-label="Clear search" onClick={()=>{setQuery('');setScope('All');input.current?.focus();}}><Icon name="tinyX"/></button>}<button aria-label="Close SuperCommand" onClick={onClose}>Esc</button></header>

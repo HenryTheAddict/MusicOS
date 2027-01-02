@@ -359,9 +359,12 @@ for(const available of [true,false]){
    let loseDevice:()=>void;
    const lost=new Promise<void>(resolve=>{loseDevice=resolve;});
    window.addEventListener('test-device-lost',()=>loseDevice(),{once:true});
-   const device={lost,createCommandEncoder:()=>({
-    beginRenderPass:()=>({end(){}}),finish(){},
-   }),queue:{submit(){}}};
+   const view={createView(){},destroy(){}};
+   const device={lost,destroy(){},createCommandEncoder:()=>({
+    beginRenderPass:()=>({setPipeline(){},setBindGroup(){},setVertexBuffer(){},draw(){},end(){}}),finish(){},
+   }),queue:{submit(){},writeBuffer(){},writeTexture(){},copyExternalImageToTexture(){}},
+   createShaderModule:()=>({}),createSampler:()=>({}),createBindGroup:()=>({}),createBuffer:()=>view,createTexture:()=>view,
+   createRenderPipeline:()=>({getBindGroupLayout:()=>({})})};
    Object.defineProperty(navigator,'gpu',{value:available?{requestAdapter:async()=>({requestDevice:async()=>device})}:undefined});
    const getContext=HTMLCanvasElement.prototype.getContext;
    Object.defineProperty(HTMLCanvasElement.prototype,'getContext',{value:function(this:HTMLCanvasElement,name:string,...args:unknown[]){
@@ -386,7 +389,7 @@ for(const available of [true,false]){
   }
   await expect(hdr).toBeDisabled();
   await expect(hdr).not.toBeChecked();
-  await expect(settings.getByText('HDR requires a supported display and webview.')).toBeVisible();
+  await expect(settings.getByText('HDR needs a display that supports it.')).toBeVisible();
   await expect(scene).not.toHaveAttribute('data-visualizer-hdr');
   await expect(canvas).toHaveCount(0);
   await settings.getByRole('button',{name:'Close visualizer options'}).click();

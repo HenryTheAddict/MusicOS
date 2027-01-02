@@ -2,26 +2,31 @@
 :is(.beat-pulse-scene,.moving-icons-scene){
  position:absolute;inset:0;overflow:hidden;pointer-events:none;isolation:isolate;
  background:
+  var(--dither),
   radial-gradient(ellipse at var(--icon-key-origin),color-mix(in srgb,var(--visualizer-control) 82%,var(--visualizer-source)),transparent 73%),
   radial-gradient(ellipse at var(--icon-accent-origin),var(--visualizer-control),transparent 68%),
   linear-gradient(145deg,#121212 5%,var(--visualizer-surface) 52%,#121212 96%);
 }
 .visualizer-scene[data-visualizer-gamut=p3] > :is(.beat-pulse-scene,.moving-icons-scene){
  background:
+  var(--dither),
   radial-gradient(ellipse at var(--icon-key-origin) in display-p3,color-mix(in display-p3,color-mix(in display-p3,var(--visualizer-control) 70%,var(--visualizer-source)) 90%,color(display-p3 .37 .13 .57)),transparent 73%),
   radial-gradient(ellipse at var(--icon-accent-origin) in display-p3,color-mix(in display-p3,var(--visualizer-control) 88%,color(display-p3 .05 .34 .45)),transparent 68%),
   linear-gradient(145deg in display-p3,#121212 5%,var(--visualizer-surface) 52%,#121212 96%);
 }
-.visualizer-scene[data-visualizer-hdr=css] :is(.beat-pulse-scene,.moving-icons-scene)::before{
- content:"";position:absolute;inset:0;pointer-events:none;
- dynamic-range-limit:no-limit;
- background:radial-gradient(ellipse at var(--icon-key-origin),color(rec2100-pq .62 .60 .57),transparent 32%);
+/* Album colors own the whole scene; the purple and teal above are for neutral scenes. */
+.visualizer-scene[data-visualizer-gamut=p3][data-visualizer-colors=album] > :is(.beat-pulse-scene,.moving-icons-scene){
+ background:
+  var(--dither),
+  radial-gradient(ellipse at var(--icon-key-origin) in display-p3,color-mix(in display-p3,var(--visualizer-control) 70%,var(--visualizer-source)),transparent 73%),
+  radial-gradient(ellipse at var(--icon-accent-origin) in display-p3,color-mix(in display-p3,var(--visualizer-control) 88%,var(--visualizer-source)),transparent 68%),
+  linear-gradient(145deg in display-p3,#121212 5%,var(--visualizer-surface) 52%,#121212 96%);
 }
-.visualizer-hdr-canvas{
- position:absolute;inset:0;width:100%;height:100%;pointer-events:none;
- dynamic-range-limit:no-limit;
- mask-image:radial-gradient(ellipse at var(--icon-key-origin),#000,transparent 32%);
-}
+/* HDR belongs to the icons. Where CSS can name HDR colors they use one directly;
+   elsewhere a transparent HDR canvas draws them and the page's own copies hide. */
+.visualizer-scene[data-visualizer-hdr=css] :is(.beat-pulse-cell,.moving-icons-cell){color:var(--visualizer-highlight)!important;dynamic-range-limit:no-limit;}
+.visualizer-hdr-canvas{position:absolute;inset:0;z-index:2;width:100%;height:100%;pointer-events:none;dynamic-range-limit:no-limit;}
+[data-icon-hdr=true] :is(.beat-pulse-cell,.moving-icons-cell){opacity:0!important;}
 .visualizer-scene{position:absolute;inset:0;pointer-events:none;}
 :is(.beat-pulse-grid,.moving-icons-grid){z-index:2;}
 .icon-scene-drift{position:absolute;inset:0;opacity:.62;}
@@ -284,21 +289,21 @@
 /* Keep contrast close to the text so the scene stays edge-to-edge. */
 .lyrics-pane[data-variant=visualizer] .lyric-line{text-shadow:0 2px 7px #000d,0 0 .55em #0008;-webkit-text-stroke:0;}
 .visualizer-settings{width:min(22rem,calc(100vw - 24px));padding:14px;font-size:13px;border-radius:16px;}
-.visualizer-settings>header{margin-bottom:6px;gap:8px;}.visualizer-settings h2{font-size:16px;}.visualizer-settings header button{width:36px;height:36px;min-width:36px;min-height:36px;}
+.visualizer-settings>header{margin-bottom:6px;gap:8px;}.visualizer-settings h2{font-size:16px;}.visualizer-settings header button{width:36px;height:36px;min-width:36px;min-height:36px;}.visualizer-settings header button .icon{width:16px;height:16px;}
 
 
 .expanded-player[data-visualizer=true] .progress-rail{box-shadow:0 1px 3px #0004;}
 @media(prefers-reduced-motion:reduce){.expanded-player[data-visualizer=true]{transition:none;}}
-.lyrics-pane[data-variant=visualizer]{--visualizer-lyric-idle:#e7e3ea;--visualizer-lyric-lit:#fff;}
+.lyrics-pane[data-variant=visualizer]{--visualizer-lyric-idle:#ffffff80;--visualizer-lyric-lit:#fff;}
 .lyrics-pane[data-variant=visualizer] .lyric-line:has(> .lyric-activity) {
   font-size:clamp(1rem,2.3vw,1.5rem)!important;
   padding-block:.5em!important;
 }
 .lyrics-pane[data-variant=visualizer] .lyric-line > .lyric-activity > .icon { display:none; }
 .lyrics-pane[data-variant=visualizer] .lyric-line{color:var(--visualizer-lyric-lit);text-shadow:0 .04em .14em #0008;line-height:1.25!important;}
-.lyrics-pane[data-variant=visualizer] .lyric-line[data-current=true]:not(.lyric-glow-clone) .lyric-word{--lyric-fill-direction:to right;background-image:linear-gradient(var(--lyric-fill-direction),var(--visualizer-lyric-lit) calc(var(--word-progress,0%) - var(--word-feather,0%)),var(--visualizer-lyric-idle) calc(var(--word-progress,0%) + var(--word-feather,0%)));text-shadow:none;filter:drop-shadow(0 .04em .065em #0009);}
+.lyrics-pane[data-variant=visualizer] .lyric-line[data-current=true] .lyric-word{--lyric-fill-direction:to right;background-image:linear-gradient(var(--lyric-fill-direction),var(--visualizer-lyric-lit) calc(var(--word-progress,0%) - var(--word-feather,0%)),var(--visualizer-lyric-idle) calc(var(--word-progress,0%) + var(--word-feather,0%)));text-shadow:none;filter:drop-shadow(0 .04em .065em #0009);}
 .lyrics-pane[data-variant=visualizer] .lyric-line[data-current=true]:dir(rtl) .lyric-word{--lyric-fill-direction:to left;}
-.lyrics-pane[data-variant=visualizer] .lyric-glow-clone .lyric-word{text-shadow:0 0 .17em #fff6,0 0 .27em color-mix(in srgb,var(--visualizer-ink) 32%,transparent)!important;}
+.lyrics-pane[data-variant=visualizer] .lyric-line[data-current=true] .lyric-word[style*='--glow-strength']{filter:drop-shadow(0 .04em .065em #0009) drop-shadow(0 0 .2em rgb(255 255 255/calc(var(--glow-strength,0) * .8)));}
 .lyrics-pane[data-variant=visualizer][data-following=true] .lyric-line[data-in-window=true]:not([data-current=true]){opacity:.66;filter:none!important;}
 .expanded-player[data-visualizer=true][data-visualizer-cover=hidden][data-view=playing] .expanded-player-art{display:none;}
 .expanded-player[data-visualizer=true] .expanded-player-copy{transition:opacity 320ms ease-out;}

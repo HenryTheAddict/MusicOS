@@ -246,4 +246,22 @@ mod tests {
         let same = system(&lines(&["Hello there, how are you doing today my friend?"]), "en").unwrap();
         assert_eq!(same.state, "same_language");
     }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn names_and_ad_libs_do_not_change_a_songs_language() {
+        // Read as one text, this was taken for Croatian.
+        let song = system(
+            &lines(&[
+                "Ja ja ja",
+                "Dada, baba, Zaza, Jovan",
+                "Dragan, Marko, Petra, Luka",
+                "Ivana, Milan, Goran, Boris",
+                "We ride through the city at night with the windows down",
+                "I told them that I was coming home again",
+            ]),
+            "en",
+        )
+        .unwrap();
+        assert_eq!(song.state, "same_language");
+    }
 }

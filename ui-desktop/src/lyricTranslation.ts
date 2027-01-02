@@ -42,7 +42,6 @@ export function translationProblem(result:TranslationResponse,target:string){
  const from=result.source?languageName(result.source):'this language',to=languageName(target);
  switch(result.state){
   case 'needs_language':return `Download ${from} and ${to} in Translation Languages to translate this song.`;
-  case 'unsupported':return `Your Mac can’t translate ${from} to ${to}.`;
   case 'unavailable':return 'Add a translator from Settings → Extensions to translate lyrics on this computer.';
   case 'failed':return result.message??'This song couldn’t be translated.';
  }

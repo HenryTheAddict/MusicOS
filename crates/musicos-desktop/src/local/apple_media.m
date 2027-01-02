@@ -181,11 +181,8 @@ int mos_audio_probe(const char *path, double *rate, double *duration, uint32_t *
 
 // WebKit exposes no public embedded frame-rate preference. Guard the exact
 // internal feature at runtime; missing/changed APIs retain the platform default.
-int mos_webview_native_refresh(void *pointer) {
+static int native_refresh(WKPreferences *preferences) {
  @autoreleasepool { @try {
-  if(![NSThread isMainThread] || !pointer) return 0;
-  WKWebView *view=(__bridge WKWebView *)pointer;
-  id preferences=view.configuration.preferences;
   Class type=[preferences class]; SEL features=NSSelectorFromString(@"_features"), setter=NSSelectorFromString(@"_setEnabled:forFeature:");
   if(![type respondsToSelector:features]||![preferences respondsToSelector:setter])return 0;
   NSArray *list=((id(*)(id,SEL))objc_msgSend)(type,features);
@@ -196,4 +193,13 @@ int mos_webview_native_refresh(void *pointer) {
    }
   }
  } @catch(NSException *exception) { return 0; } return 0; }
+}
+// WebKit reads this preference when a page starts, so it has to be part of the
+// configuration. Setting it on a loaded page leaves every animation at 60 Hz.
+// The caller owns the returned configuration.
+void *mos_webview_native_configuration(int *applied) {
+ if(![NSThread isMainThread]) return NULL;
+ WKWebViewConfiguration *configuration=[WKWebViewConfiguration new];
+ *applied=native_refresh(configuration.preferences);
+ return (void *)CFBridgingRetain(configuration);
 }

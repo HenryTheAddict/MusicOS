@@ -4,7 +4,6 @@ use crate::{
     gpu::Gpu,
     model::{Audio, Component, Model},
 };
-use wgpu::util::DeviceExt;
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 #[repr(C)]
 struct Vertex {
@@ -612,6 +611,7 @@ pub struct SpriteRenderer {
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     dimensions: wgpu::Buffer,
+    vertices: wgpu::Buffer,
 }
 impl SpriteRenderer {
     pub fn new(device: &wgpu::Device) -> Self {
@@ -709,6 +709,7 @@ impl SpriteRenderer {
             })
         };
         Self {
+            vertices: vertex_buffer(device, 1 << 16),
             dimensions: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Primitive dimensions"),
                 size: 16,
@@ -728,7 +729,7 @@ impl SpriteRenderer {
         }
     }
     pub fn render(
-        &self,
+        &mut self,
         gpu: &Gpu,
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
@@ -745,22 +746,24 @@ impl SpriteRenderer {
             bytemuck::cast_slice(&[w as f32, h as f32, 0., 0.]),
         );
         let batches = geometry(model, audio, w, h);
-        let buffers: Vec<_> = batches
-            .iter()
-            .filter(|b| !b.vertices.is_empty())
-            .map(|b| {
-                (
-                    b.additive,
-                    b.vertices.len() as u32,
-                    gpu.device
-                        .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                            label: Some("Preset primitives"),
-                            contents: bytemuck::cast_slice(&b.vertices),
-                            usage: wgpu::BufferUsages::VERTEX,
-                        }),
-                )
-            })
-            .collect();
+        // Every shape shares one vertex buffer, kept between frames.
+        let count: usize = batches.iter().map(|batch| batch.vertices.len()).sum();
+        let mut vertices = Vec::with_capacity(count);
+        let mut draws = Vec::with_capacity(batches.len());
+        for batch in &batches {
+            if !batch.vertices.is_empty() {
+                let start = vertices.len() as u32;
+                vertices.extend_from_slice(&batch.vertices);
+                draws.push((batch.additive, start..vertices.len() as u32));
+            }
+        }
+        let bytes: &[u8] = bytemuck::cast_slice(&vertices);
+        if self.vertices.size() < bytes.len() as u64 {
+            self.vertices = vertex_buffer(&gpu.device, (bytes.len() as u64).next_power_of_two());
+        }
+        if !bytes.is_empty() {
+            gpu.queue.write_buffer(&self.vertices, 0, bytes);
+        }
         let bind = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout: &self.layout,
@@ -798,14 +801,22 @@ impl SpriteRenderer {
             occlusion_query_set: None,
         });
         pass.set_bind_group(0, &bind, &[]);
-        for (additive, count, buffer) in &buffers {
-            pass.set_pipeline(if *additive {
+        pass.set_vertex_buffer(0, self.vertices.slice(..));
+        for (additive, range) in draws {
+            pass.set_pipeline(if additive {
                 &self.additive
             } else {
                 &self.normal
             });
-            pass.set_vertex_buffer(0, buffer.slice(..));
-            pass.draw(0..*count, 0..1);
+            pass.draw(range, 0..1);
         }
     }
+}
+fn vertex_buffer(device: &wgpu::Device, size: u64) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("Preset primitives"),
+        size,
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
 }

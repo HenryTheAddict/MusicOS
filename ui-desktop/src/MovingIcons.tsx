@@ -1,6 +1,7 @@
-import {useLayoutEffect,useRef,type CSSProperties,type ReactNode} from 'react';
+import {useLayoutEffect,useRef,type CSSProperties} from 'react';
 import {AssetIcon} from './AssetIcon';
 import {beatPosition,ripplePulse} from './BeatPulseGrid';
+import {useIconLights,type IconLight} from './iconLights';
 import {iconBackdropMotion} from './iconBackdropMotion';
 import {clockPosition,currentPlaybackClock,subscribePlaybackClock} from './playbackFeed';
 import {prepareSvgMorph} from './svgMorph';
@@ -10,6 +11,7 @@ const icons=[
  ['hearted','SmartPlaylist','Album','Song','Playlist'],
  ['Song','Sparklist','Lossless','hearted','SmartPlaylist'],
 ];
+const names=[...new Set(icons.flat())];
 const bands=[0,1,1,2,2];
 const morphDuration=320;
 const morphInterval=480;
@@ -22,12 +24,15 @@ type MovingIconsProps={
  playing:boolean;
  active:boolean;
  reduced:boolean;
- highlight?:ReactNode;
+ /** Draw the icons brighter than ordinary white. */
+ hdr?:boolean;
 };
 
-export default function MovingIcons({beatSync=true,bpm,offset,trackId,playing,active,reduced,highlight}:MovingIconsProps){
+export default function MovingIcons({beatSync=true,bpm,offset,trackId,playing,active,reduced,hdr=false}:MovingIconsProps){
  const host=useRef<HTMLDivElement>(null);
+ const canvas=useRef<HTMLCanvasElement>(null);
  const nextCell=useRef(0);
+ const paintLights=useIconLights(host,canvas,'.moving-icons-cell',names,hdr,'');
  useLayoutEffect(()=>{
   const scene=host.current;
   if(!scene)return;
@@ -43,6 +48,21 @@ export default function MovingIcons({beatSync=true,bpm,offset,trackId,playing,ac
   let nextMorph:number|undefined;
   let transition:{host:HTMLElement;render:(now:number)=>boolean}|undefined;
   let resting=false;
+  const rem=parseFloat(getComputedStyle(document.documentElement).fontSize)||16;
+  function light(time:number,pulse:number,swell:number,now:number,moving:boolean){
+   if(!hdr)return;
+   paintLights(cells.map(({node,glyphs,morph,band,phase},index):IconLight=>{
+    const level=moving?envelope[band]:0,amplitude=moving?2+level*10:0,x=index%bands.length,y=Math.floor(index/bands.length);
+    return {
+     name:glyphs[node.hasAttribute('data-alternate')?1:0].dataset.icon!,
+     morph:transition?.host===morph?morph:undefined,
+     x:Math.sin(time-phase)*amplitude*.72*swell,
+     y:((y===1?-.9:-1.65)*rem*level+Math.cos(time-phase)*amplitude-7*pulse*(.3+.7*level))*swell,
+     angle:((x+y)%2?12:-12)*level*Math.PI/180,scale:(.9+.46*level)*swell,stretch:1,
+     opacity:.6+.3*level,glow:level*.7+pulse*(.3+.7*level)*.5,
+    };
+   }),now,!moving);
+  }
   function clearMorph(){
    if(!transition)return;
    delete transition.host.dataset.morphing;
@@ -87,7 +107,7 @@ export default function MovingIcons({beatSync=true,bpm,offset,trackId,playing,ac
     scene!.style.setProperty(`--moving-level-${band}`,envelope[band].toFixed(3));
    }
    const energy=(envelope[0]**2+envelope[1]**2+envelope[2]**2)/3;
-   backdrop(energy,pulse,elapsed);
+   const backdropPulse=backdrop(energy,pulse,elapsed);
    const time=now*.0022;
    for(const {node,band,phase} of cells){
     const amplitude=2+envelope[band]*10;
@@ -95,6 +115,7 @@ export default function MovingIcons({beatSync=true,bpm,offset,trackId,playing,ac
     node.style.setProperty('--moving-bob',`${(Math.cos(time-phase)*amplitude).toFixed(2)}px`);
    }
    paintGlyphs(now);
+   light(time,pulse,1+.14*backdropPulse,now,true);
    frame=requestAnimationFrame(paint);
   }
   function sync(){
@@ -117,6 +138,7 @@ export default function MovingIcons({beatSync=true,bpm,offset,trackId,playing,ac
      node.style.removeProperty('--moving-sway');
      node.style.removeProperty('--moving-bob');
     }
+    light(0,0,1,0,false);
    }
   }
   const unsubscribe=subscribePlaybackClock(sync);
@@ -127,10 +149,9 @@ export default function MovingIcons({beatSync=true,bpm,offset,trackId,playing,ac
    document.removeEventListener('visibilitychange',sync);
    stop();
   };
- },[active,beatSync,bpm,offset,playing,reduced,trackId]);
+ },[active,beatSync,bpm,offset,playing,reduced,trackId,hdr,paintLights]);
 
  return <div className="moving-icons-scene" ref={host} aria-hidden="true">
-  {highlight}
   <div className="icon-scene-drift"/><div className="icon-scene-pulse"/>
   <div className="moving-icons-grid">
    {icons.map((row,y)=>row.map((name,x)=>{
@@ -146,5 +167,6 @@ export default function MovingIcons({beatSync=true,bpm,offset,trackId,playing,ac
     </span>;
    }))}
   </div>
+  {hdr&&<canvas ref={canvas} className="visualizer-hdr-canvas"/>}
  </div>;
 }

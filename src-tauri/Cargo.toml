@@ -1,6 +1,6 @@
 [package]
 name = "musicos-tauri"
-version = "0.1.14"
+version = "0.1.15"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -22,6 +22,8 @@ tauri-build = { version = "2", features = [] }
 gilrs = "=0.11.2"
 fs2 = "0.4"
 tempfile = "3"
+zip = { version = "9.7", default-features = false, features = ["deflate-flate2"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 tauri = { version = "2", features = ["protocol-asset"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-updater = "2.14.1"

@@ -1,10 +1,8 @@
 import './extensions.css';
-import {useCallback,useEffect,useLayoutEffect,useRef,useState,type PointerEvent as ReactPointerEvent} from 'react';
+import {useCallback,useEffect,useLayoutEffect,useRef,useState} from 'react';
 import {native,errorText} from '../bridge';
-import {Icon} from '../components';
 import {subscribePlaybackClock,currentPlaybackClock} from '../playbackFeed';
 import {answerExtension,publicPlayback,type ExtensionContext} from './api';
-import ExtensionIcon from './ExtensionIcon';
 import {loadExtensions,openExtension,prepareExtension,setTranslatorRunner,useExtensions,useOpenExtension} from './store';
 import type {Extension} from './types';
 
@@ -118,7 +116,7 @@ export default function ExtensionHost({services,ready,dark,scale,lookKey}:{ready
   return()=>setTranslatorRunner(null);
  },[]);
  const active=!ready?[]:items.filter(item=>item.enabled&&(item.id===open||needed.has(item.id)||(started&&item.background)));
- const shown=active.find(item=>item.id===open),anyActive=active.length>0;
+ const shown=active.find(item=>item.id===open),anyActive=active.length>0,wide=typeof shown?.panel==='object'?shown.panel.width:undefined;
  useLayoutEffect(()=>{
   if(!anyActive)return;
   const read=()=>{if(panel.current)setTheme(old=>{const next=readTheme(panel.current!,dark,scale);return JSON.stringify(old)===JSON.stringify(next)?old:next;});};
@@ -127,27 +125,10 @@ export default function ExtensionHost({services,ready,dark,scale,lookKey}:{ready
   const timer=window.setTimeout(read,480);
   return()=>clearTimeout(timer);
  },[anyActive,dark,scale,lookKey]);
- const opener=useRef<HTMLElement|null>(null);
- useEffect(()=>{
-  if(!open)return;
-  opener.current=document.activeElement as HTMLElement|null;
-  panel.current?.querySelector<HTMLButtonElement>('.extension-close')?.focus({preventScroll:true});
-  return()=>{if(opener.current?.isConnected&&panel.current?.contains(document.activeElement))opener.current.focus({preventScroll:true});};
- },[open]);
- const [place,setPlace]=useState<{x:number;y:number}|null>(null);
- const drag=(event:ReactPointerEvent<HTMLElement>)=>{
-  if(event.button||(event.target as Element).closest('button'))return;
-  const node=panel.current!,box=node.getBoundingClientRect(),from={x:event.clientX-box.left,y:event.clientY-box.top};
-  event.currentTarget.setPointerCapture(event.pointerId);node.dataset.dragging='true';
-  const handle=event.currentTarget,move=(next:PointerEvent)=>setPlace({x:Math.max(8,Math.min(innerWidth-box.width-8,next.clientX-from.x)),y:Math.max(8,Math.min(innerHeight-56,next.clientY-from.y))});
-  const stop=()=>{delete node.dataset.dragging;handle.removeEventListener('pointermove',move);handle.removeEventListener('pointerup',stop);handle.removeEventListener('pointercancel',stop);};
-  handle.addEventListener('pointermove',move);handle.addEventListener('pointerup',stop);handle.addEventListener('pointercancel',stop);
- };
- const size=typeof shown?.panel==='object'?shown.panel:{};
- return <section ref={panel} className="extension-panel" role="dialog" aria-label={shown?.name??'Extension'} data-open={!!shown||undefined} aria-hidden={!shown||undefined}
-  style={{'--panel-width':`${Math.max(240,Math.min(960,size.width??360))}px`,'--panel-height':`${Math.max(160,Math.min(900,size.height??480))}px`,...(place?{left:place.x,top:place.y,right:'auto',bottom:'auto'}:{})} as import('react').CSSProperties}
-  onKeyDown={event=>{if(event.key==='Escape'){event.stopPropagation();openExtension(null);}}}>
-  <header onPointerDown={drag}>{shown&&<ExtensionIcon icon={shown.icon} image={shown.icon_image}/>}<h2>{shown?.name}</h2><button className="extension-close" tabIndex={shown?0:-1} aria-label={`Close ${shown?.name??'extension'}`} onClick={()=>openExtension(null)}><Icon name="controlClose"/></button></header>
+ return <section ref={panel} className="extension-page" aria-label={shown?.name??'Extension'} data-open={!!shown||undefined} aria-hidden={!shown||undefined} inert={!shown}>
+  <div className="extension-page-body" style={{'--extension-width':`${Math.max(640,Math.min(960,wide??0))}px`} as import('react').CSSProperties}>
+  <h1>{shown?.name}</h1>
   {active.map(item=><ExtensionFrame key={item.id} item={item} shown={item.id===open} services={services} theme={theme} onSession={onSession}/>)}
+  </div>
  </section>;
 }

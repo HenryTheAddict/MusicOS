@@ -3,7 +3,7 @@
 use crate::{
     gpu::Gpu,
     model::Audio,
-    renderer::{Image, Layer, Presenter},
+    renderer::{Finish, Image, Layer, Presenter, OUTPUT},
 };
 use anyhow::Result;
 enum Outgoing {
@@ -21,10 +21,14 @@ impl Outgoing {
 pub struct Engine {
     active: Option<Layer>,
     outgoing: Option<Outgoing>,
-    composite: Image,
-    presenter: Presenter,
+    width: u32,
+    height: u32,
+    /// Copies the picture on screen when a blend is interrupted.
+    freezer: Presenter,
     blend: f64,
     duration: f64,
+    gain: f32,
+    ceiling: f32,
     seed: u64,
     pub rendered: u64,
 }
@@ -33,13 +37,26 @@ impl Engine {
         Ok(Self {
             active: Some(Layer::new(gpu, id, width, height, seed)?),
             outgoing: None,
-            composite: Image::new(&gpu.device, width, height),
-            presenter: Presenter::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm),
+            width,
+            height,
+            freezer: Presenter::new(&gpu.device, OUTPUT),
             blend: 0.,
             duration: 0.,
+            gain: 1.,
+            ceiling: 1.,
             seed,
             rendered: 0,
         })
+    }
+    /// Lets presets keep highlights above white, for an HDR window.
+    pub fn set_ceiling(&mut self, ceiling: f32) {
+        self.ceiling = ceiling;
+        if let Some(layer) = &mut self.active {
+            layer.set_ceiling(ceiling);
+        }
+        if let Some(Outgoing::Live(layer)) = &mut self.outgoing {
+            layer.set_ceiling(ceiling);
+        }
     }
     pub fn preset(&self) -> &str {
         &self.active.as_ref().unwrap().model.id
@@ -48,13 +65,14 @@ impl Engine {
         if self.preset() == id {
             return Ok(());
         }
-        let incoming = Layer::new(
+        let mut incoming = Layer::new(
             gpu,
             id,
-            self.composite.width,
-            self.composite.height,
+            self.width,
+            self.height,
             self.seed.wrapping_add(self.rendered),
         )?;
+        incoming.set_ceiling(self.ceiling);
         if duration <= 0. {
             self.active = Some(incoming);
             self.outgoing = None;
@@ -62,14 +80,8 @@ impl Engine {
             return Ok(());
         }
         self.outgoing = if self.outgoing.is_some() {
-            let frozen = Image::new(&gpu.device, self.composite.width, self.composite.height);
-            let mut encoder = gpu.device.create_command_encoder(&Default::default());
-            encoder.copy_texture_to_texture(
-                self.composite.texture.as_image_copy(),
-                frozen.texture.as_image_copy(),
-                self.composite.texture.size(),
-            );
-            gpu.queue.submit([encoder.finish()]);
+            let frozen = Image::output(&gpu.device, self.width, self.height);
+            self.present(gpu, &self.freezer, &frozen.view, None, Finish::Exact);
             Some(Outgoing::Frozen(frozen))
         } else {
             self.active.take().map(Outgoing::Live)
@@ -103,33 +115,39 @@ impl Engine {
             }
         }
         self.blend = (self.blend + blend_dt.max(0.)).min(self.duration);
-        let t = if self.duration > 0. {
-            (self.blend / self.duration) as f32
-        } else {
-            1.
-        };
-        self.presenter.draw(
-            gpu,
-            &self.composite.view,
-            self.outgoing
-                .as_ref()
-                .map(|o| o.image())
-                .unwrap_or(layer.output()),
-            layer.output(),
-            t,
-            1. + accent,
-        );
-        if t >= 1. {
+        if self.blend >= self.duration {
             self.outgoing = None;
         }
+        self.gain = 1. + accent;
         self.rendered += 1;
         Ok(())
     }
-    pub fn image(&self) -> &Image {
-        &self.composite
+    /// Draws the current picture, blending presets here instead of in a pass of its own.
+    pub fn present(
+        &self,
+        gpu: &Gpu,
+        presenter: &Presenter,
+        target: &wgpu::TextureView,
+        palette: Option<[[f32; 3]; 3]>,
+        finish: Finish,
+    ) {
+        let active = self.active.as_ref().unwrap().output();
+        let (from, blend) = match &self.outgoing {
+            Some(outgoing) => (outgoing.image(), (self.blend / self.duration) as f32),
+            None => (active, 0.),
+        };
+        presenter.draw_finished(
+            gpu,
+            target,
+            [from, active],
+            blend,
+            self.gain,
+            palette,
+            finish,
+        );
     }
     pub fn resize(&mut self, gpu: &Gpu, width: u32, height: u32) {
-        if self.composite.width == width && self.composite.height == height {
+        if self.width == width && self.height == height {
             return;
         }
         if let Some(layer) = &mut self.active {
@@ -138,10 +156,7 @@ impl Engine {
         if let Some(Outgoing::Live(old)) = &mut self.outgoing {
             old.resize(gpu, width, height);
         }
-        let target = Image::new(&gpu.device, width, height);
-        self.presenter
-            .draw(gpu, &target.view, &self.composite, &self.composite, 0., 1.);
-        self.composite = target;
+        (self.width, self.height) = (width, height);
     }
 }
 /// Internal resolution keeps the window aspect ratio and never exceeds 1080p.

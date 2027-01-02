@@ -114,7 +114,7 @@ test('Space still activates modal buttons and native disclosures with a track lo
  await page.getByRole('button',{name:'Back to Home',exact:true}).click();
  await settleAnimations(page);
  await page.locator('.home-collection-grid .home-collection-open').first().click({button:'right'});
- await page.getByRole('menuitem',{name:'Delete collection…',exact:true}).click();
+ await page.getByRole('menuitem',{name:'Delete playlist…',exact:true}).click();
  const dialog=page.getByRole('dialog',{name:'Delete Listening mix?',exact:true});
  await expect(dialog.getByRole('button',{name:'Cancel',exact:true})).toBeFocused();
  await page.keyboard.press('Space');

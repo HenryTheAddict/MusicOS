@@ -4,8 +4,9 @@ import ThemedSwitch from './ThemedSwitch';
 import {useVisualizerColor} from './visualizerColor';
 export default function VisualizerOptions({value,onChange,fallback=false,picker=true}:{value:VisualizerPreferences;onChange:(p:VisualizerPreferences)=>void;fallback?:boolean;picker?:boolean}){
  const manualOnly=isWebVisualizer(value.preset);
- const {hdr}=useVisualizerColor(manualOnly);
- const hdrAvailable=manualOnly&&hdr;
+ const {hdr,highRange}=useVisualizerColor(manualOnly);
+ // Native styles draw to their own HDR surface; they only need a display that can show it.
+ const canHDR=manualOnly?Boolean(hdr):highRange;
  const update=(patch:Partial<VisualizerPreferences>)=>onChange({...value,...patch});
  return <section className="visualizer-options" aria-label="Visualizer options">
   {picker&&<div className="visualizer-option"><span>Effect</span><ThemedChoice label="Visualizer effect" value={value.preset} onChange={preset=>update({preset})} options={visualizerCatalog.map(p=>({value:p.id,label:p.name}))}/></div>}
@@ -15,12 +16,12 @@ export default function VisualizerOptions({value,onChange,fallback=false,picker=
   {manualOnly&&<p className="visualizer-fallback">{value.preset===movingIconsPreset?'Moving icons':'Beat pulse'} is manual only. Rotation applies to the other styles.</p>}
   <div className="visualizer-toggles">
    <ThemedSwitch label="Album colors" checked={!!value.album_colors} onChange={album_colors=>update({album_colors})}/>
+   <ThemedSwitch label="HDR highlights" checked={Boolean(canHDR&&value.hdr)} disabled={!canHDR} onChange={hdr=>update({hdr})}/>
    <ThemedSwitch label="Beat Sync" checked={value.beat_sync} onChange={beat_sync=>update({beat_sync})}/>
    <ThemedSwitch label="Visualizer lyrics" checked={value.lyrics} onChange={lyrics=>update({lyrics})}/>
    <ThemedSwitch label="Show cover" checked={value.show_cover!==false} onChange={show_cover=>update({show_cover})}/>
    <ThemedSwitch label="Song name" checked={value.show_song_name!==false} onChange={show_song_name=>update({show_song_name})}/>
-   <ThemedSwitch label="HDR highlights" checked={Boolean(hdrAvailable&&value.hdr)} disabled={!hdrAvailable} onChange={hdr=>update({hdr})}/>
   </div>
-  {!hdrAvailable&&<p className="visualizer-fallback">{manualOnly?'HDR requires a supported display and webview.':'HDR is available for supported Beat pulse and Moving icons setups.'}</p>}
+  {!canHDR&&<p className="visualizer-fallback">HDR needs a display that supports it.</p>}
  </section>;
 }

@@ -6,6 +6,8 @@
 }
 :root {
   dynamic-range-limit: standard;
+  /* About one brightness step of noise, so wide gradients do not show bands. */
+  --dither: url("../../assets/visualizers/dither.png");
   font-family: "MusicOS Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   font-kerning: normal;
   font-variant-ligatures: common-ligatures;
@@ -57,7 +59,7 @@ button:focus-visible,
 input:focus-visible,
 a:focus-visible,
 summary:focus-visible {
-  outline: 2px solid #0045ff;
+  outline: 2px solid var(--accent,#0045ff);
 }
 button {
   transition:
@@ -953,7 +955,7 @@ strong {
   transform: translateX(1rem);
 }
 .switch-label input:focus-visible + .switch {
-  outline: 2px solid #0045ff;
+  outline: 2px solid var(--accent,#0045ff);
   outline-offset: 3px;
 }
 .field-label {

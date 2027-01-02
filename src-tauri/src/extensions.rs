@@ -21,7 +21,7 @@ const MAX_TOTAL: u64 = 8 * 1024 * 1024;
 const MAX_ICON: u64 = 128 * 1024;
 const MAX_INDEX: u64 = 4 * 1024 * 1024;
 const MAX_STORAGE: usize = 1024 * 1024;
-const PERMISSIONS: [&str; 4] = ["playback", "playback-control", "library", "lyrics"];
+const PERMISSIONS: [&str; 5] = ["playback", "playback-control", "library", "lyrics", crate::song_mods::PERMISSION];
 const FILE_TYPES: [&str; 14] =
     ["js", "ts", "json", "css", "png", "jpg", "jpeg", "webp", "gif", "svg", "woff2", "md", "txt", "ttf"];
 
@@ -407,6 +407,36 @@ fn installed_id(root: &Path, request: &Request) -> Result<String> {
     anyhow::ensure!(valid_id(&id) && read_state(root).contains_key(&id), "This extension is not installed.");
     Ok(id)
 }
+/// Text files an extension may save or open, always at a place the person just chose.
+const SHARED_TYPES: [&str; 6] = ["mmod", "json", "txt", "csv", "md", "lrc"];
+const MAX_SHARED: u64 = 4 * 1024 * 1024;
+
+#[derive(Debug, Deserialize)]
+pub struct FileRequest {
+    path: PathBuf,
+    /// The text to save. Without it, the file is read.
+    text: Option<String>,
+}
+pub fn file(request: FileRequest) -> Result<Option<String>> {
+    let kind = request.path.extension().and_then(|value| value.to_str()).unwrap_or_default().to_ascii_lowercase();
+    anyhow::ensure!(SHARED_TYPES.contains(&kind.as_str()), "Extensions can’t use .{kind} files.");
+    if let Some(text) = request.text {
+        anyhow::ensure!(text.len() as u64 <= MAX_SHARED, "This file is too large.");
+        fs::write(&request.path, text).context("The file could not be saved.")?;
+        return Ok(None);
+    }
+    anyhow::ensure!(fs::metadata(&request.path).context("The file could not be opened.")?.len() <= MAX_SHARED, "This file is too large.");
+    Ok(Some(String::from_utf8(fs::read(&request.path)?).ok().context("This file isn’t text.")?))
+}
+/// Whether an enabled extension holds this permission.
+pub fn allows(permission: &str) -> bool {
+    allows_in(&root(), permission)
+}
+fn allows_in(root: &Path, permission: &str) -> bool {
+    read_state(root).iter().any(|(id, installed)| {
+        installed.enabled && read_manifest(&root.join(id)).is_ok_and(|manifest| manifest.permissions.iter().any(|held| held == permission))
+    })
+}
 pub fn execute(request: Request) -> Result<serde_json::Value> {
     execute_in(&root(), request)
 }
@@ -649,6 +679,28 @@ mod tests {
         assert!(!root.path().join("test-panel").exists() && !storage_path(root.path(), "test-panel").exists());
         assert!(execute_in(root.path(), request("storage_read")).is_err());
         assert!(folder.path().join("main.js").exists());
+    }
+    #[test]
+    fn extension_files_are_small_text_of_known_kinds() {
+        let root = tempfile::tempdir().unwrap();
+        let at = |name: &str, text: Option<&str>| file(FileRequest { path: root.path().join(name), text: text.map(Into::into) });
+        at("song.MMOD", Some("{}")).unwrap();
+        assert_eq!(at("song.MMOD", None).unwrap().as_deref(), Some("{}"));
+        for name in ["run.command", "app.sh", "noext", "page.html"] {
+            assert!(at(name, Some("x")).is_err() && !root.path().join(name).exists());
+        }
+        fs::write(root.path().join("bad.json"), [0xff, 0xfe]).unwrap();
+        fs::write(root.path().join("big.json"), vec![b' '; MAX_SHARED as usize + 1]).unwrap();
+        assert!(at("bad.json", None).is_err() && at("big.json", None).is_err() && at("none.json", None).is_err());
+    }
+    #[test]
+    fn song_edits_need_an_enabled_extension_that_asked_for_them() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = source(r#","permissions":["song-edits"]"#, "main.js", "1");
+        let id = install_folder(root.path(), folder.path()).unwrap();
+        assert!(allows_in(root.path(), "song-edits") && !allows_in(root.path(), "lyrics"));
+        execute_in(root.path(), Request { id: Some(id), enabled: Some(false), ..request("enable") }).unwrap();
+        assert!(!allows_in(root.path(), "song-edits"));
     }
     #[test]
     fn typescript_waits_for_the_interface_to_compile_it() {

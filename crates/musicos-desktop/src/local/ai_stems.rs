@@ -77,6 +77,25 @@ impl Variant {
         }
     }
 
+    /// Sources kept beside the vocals and instrumental. `other` is what they leave behind.
+    pub(crate) fn parts(self) -> &'static [&'static str] {
+        match self {
+            Self::MelBandRoformer => &[],
+            Self::Htdemucs => &["drums", "bass"],
+            Self::Htdemucs6s => &["drums", "bass", "guitar", "piano"],
+        }
+    }
+
+    /// What a song can be split into, as people see it.
+    pub fn stems(self) -> &'static [crate::local::song_mods::Stem] {
+        use crate::local::song_mods::Stem::*;
+        match self {
+            Self::MelBandRoformer => &[Vocals, Instrumental],
+            Self::Htdemucs => &[Vocals, Drums, Bass, Other],
+            Self::Htdemucs6s => &[Vocals, Drums, Bass, Guitar, Piano, Other],
+        }
+    }
+
     fn vocals(self) -> usize {
         if self == Self::MelBandRoformer {
             0

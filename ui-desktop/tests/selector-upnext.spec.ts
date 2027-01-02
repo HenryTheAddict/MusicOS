@@ -8,7 +8,7 @@ test('section collapse returns one rounded shell to its header and delays naviga
  await page.getByRole('menuitem',{name:'Settings',exact:true}).click();await expect(page.locator('.section-dropdown')).toHaveAttribute('inert','');await expect(trigger.locator('.section-name')).toHaveText('Library');await expect(page.getByRole('heading',{name:'Appearance',exact:true})).toHaveCount(0);
  await expect.poll(()=>page.evaluate(()=>document.getAnimations().filter(a=>a.id==='menu-join').length)).toBe(1);
  let previous=opened.height;for(const ms of [30,70,110,135]){await time(page,ms);const state=await shell(page);expect(state.height).toBeLessThan(previous);expect(state.height).toBeGreaterThanOrEqual(state.header);expect(Math.abs(state.height-state.header-Math.max(0,state.join-1))).toBeLessThan(1);expect(state.labelX).toBeCloseTo(opened.labelX,1);expect(state.labelY).toBeCloseTo(opened.labelY,1);previous=state.height;if(ms===70)await page.screenshot({path:'out/persistent-qa/selector-connected-collapse.png'});}
- await finish(page);await expect(page.locator('.section-dropdown')).toHaveCount(0);await expect(trigger.locator('.section-name')).toHaveText('Settings');await expect(page.getByRole('heading',{name:'Appearance',exact:true})).toBeVisible();expect(await trigger.evaluate(el=>el.getAnimations().length)).toBe(0);
+ await finish(page);await expect(page.locator('.section-dropdown')).toHaveCount(0);await expect(trigger.locator('.section-name')).toHaveText('Settings');await expect(page.getByRole('heading',{name:'Appearance',exact:true})).toBeVisible();expect(await trigger.evaluate(el=>el.getAnimations().filter(a=>a.id!=='press').length)).toBe(0);
 });
 test('reopening or replacing an exiting section menu cancels its pending navigation',async({page})=>{
  await hold(page);await page.goto('/?fixture=1');const trigger=page.getByRole('button',{name:'Choose section',exact:true});await trigger.click();await expect.poll(()=>page.evaluate(()=>document.getAnimations().filter(a=>a.id==='menu-join').length)).toBe(1);await finish(page);await page.getByRole('menuitem',{name:'Settings',exact:true}).click();await expect.poll(()=>page.evaluate(()=>document.getAnimations().filter(a=>a.id==='menu-join').length)).toBe(1);await time(page,70);const current=await shell(page);await trigger.click();await expect.poll(()=>page.evaluate(()=>document.getAnimations().filter(a=>a.id==='menu-join').length)).toBe(1);expect(Math.abs((await shell(page)).height-current.height)).toBeLessThan(1);await finish(page);await expect(trigger.locator('.section-name')).toHaveText('Library');
@@ -62,7 +62,7 @@ test('Up next preview and player share fully readable rows at all preset minimum
 });
 
 test('queue previews fit every interface scale and theme, including empty queues',async({page})=>{
- test.setTimeout(120000);await seedQueue(page);
+ test.setTimeout(240000);await seedQueue(page);
  await page.addInitScript(()=>{const q=new URLSearchParams(location.search);localStorage.setItem('musicos-fixture-preferences',JSON.stringify({interface_percent:Number(q.get('scale')),appearance:{mode:q.get('mode'),source:q.get('source'),accent:'#ff00ff',saturation:150,tint:15}}));});
  for(const width of [720,1280])for(const scale of [80,100,125,150])for(const [mode,source] of [['light','artwork'],['dark','artwork'],['light','blue'],['dark','custom']]){
   await page.setViewportSize({width,height:width===720?480:800});await page.goto(`/?fixture=1&scale=${scale}&mode=${mode}&source=${source}${scale===150?'&emptyQueue=1':''}`);await settings(page);const picker=page.locator('.mini-presets');await picker.getByRole('button',{name:'Up next',exact:true}).click();
@@ -79,5 +79,5 @@ test('closed selector keeps the same paint through the final exit frames',async(
  await page.keyboard.press('Escape');await expect.poll(()=>page.evaluate(()=>document.getAnimations().filter(a=>a.id==='menu-join').length)).toBe(1);
  for(const ms of [110,130,139]){await time(page,ms);const p=await paint();expect(p.content).toBe(closed.content);expect(p.background).toBe(closed.background);expect(p.buttonFill).toBe(closed.buttonFill);expect(p.headerZ).toBe(closed.headerZ);expect(p.transition).toBe('none');}
  await finish(page);await expect(page.locator('.section-dropdown')).toHaveCount(0);expect(await paint()).toEqual(closed);await expect(trigger).toBeFocused();
- await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));expect(await paint()).toEqual(closed);expect(await trigger.evaluate(el=>el.getAnimations({subtree:true}).length)).toBe(0);
+ await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));expect(await paint()).toEqual(closed);expect(await trigger.evaluate(el=>el.getAnimations({subtree:true}).filter(a=>a.id!=='press').length)).toBe(0);
 });

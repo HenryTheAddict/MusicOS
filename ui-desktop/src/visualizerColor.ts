@@ -35,5 +35,5 @@ export function useVisualizerColor(enabled: boolean) {
  const high=Boolean(flags&8);
  const hdr=flags&2?'css':flags&4?'gpu':false;
  useEffect(()=>{if(enabled&&high&&!hdr&&typeof CSS!=='undefined'&&CSS.supports('dynamic-range-limit','no-limit'))probeVisualizerHDR();},[enabled,high,hdr]);
- return {wideGamut: Boolean(flags & 1), hdr};
+ return {wideGamut: Boolean(flags & 1), hdr, highRange: high};
 }

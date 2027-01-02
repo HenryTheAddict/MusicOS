@@ -15,8 +15,8 @@ test('dark artwork has no pale backing and album selection is additive',async({p
  await page.getByRole('button',{name:'Choose section',exact:true}).click();await page.getByRole('menuitem',{name:'Settings',exact:true}).click();await expect(page.getByRole('button',{name:'Appearance mode',exact:true}).locator('[data-icon="Dark Mode"]')).toHaveCount(1);
  await page.getByRole('tab',{name:'Library',exact:true}).click();await page.getByRole('button',{name:'Metadata & artwork',exact:true}).click();await page.getByRole('button',{name:'More metadata tools'}).click();await page.getByRole('menuitem',{name:'Bulk edit',exact:true}).click();
  const albums=page.locator('.batch-metadata .metadata-album-list>button');await albums.nth(0).click();const count=async()=>Number((await page.locator('.batch-metadata .selection-actions output').innerText()).split(' ')[0]);const first=await count();expect(first).toBeGreaterThan(0);
- await page.getByRole('button',{name:'Artist change',exact:true}).click();await page.getByRole('menuitemradio',{name:'Set value',exact:true}).click();await page.getByRole('textbox',{name:'New artist',exact:true}).fill('Review only');
- await albums.nth(1).click();expect(await count()).toBeGreaterThan(first);await expect(page.getByRole('textbox',{name:'New artist',exact:true})).toHaveValue('Review only');
+ await page.getByRole('textbox',{name:'Artist',exact:true}).fill('Review only');
+ await albums.nth(1).click();expect(await count()).toBeGreaterThan(first);await expect(page.getByRole('textbox',{name:'Artist',exact:true})).toHaveValue('Review only');
 });
 test('library caption motion belongs to navigation and respects Reduced Motion',async({page})=>{
  await page.addInitScript(()=>{const original=Element.prototype.animate;(window as any).libraryAnimations=[];Element.prototype.animate=function(...args:Parameters<Element['animate']>){const animation=original.apply(this,args);(window as any).libraryAnimations.push(animation);return animation;};});

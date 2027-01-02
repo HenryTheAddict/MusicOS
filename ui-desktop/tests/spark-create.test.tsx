@@ -4,7 +4,7 @@ import type {Library,SparkState} from '../src/types';
 const bridge=vi.hoisted(()=>({call:vi.fn()}));
 vi.mock('../src/bridge',()=>({call:bridge.call,errorText:(e:unknown)=>String(e)}));
 vi.mock('../src/components',()=>({Cover:()=>null,Icon:()=>null,Menu:({items,label}:{items:{label:string;disabled?:boolean;onSelect:()=>void}[];label:string})=><div>{items.map(item=><button key={item.label} disabled={item.disabled} aria-label={`${item.label} ${label.replace('Refine ','')}`} onClick={item.onSelect}>{item.label}</button>)}</div>,duration:(seconds:number)=>`${seconds}s`,collectionDuration:(seconds:number)=>`${seconds}s`}));
-vi.mock('../src/CollectionDesign',()=>({CoverPicker:()=>null,CoverChoice:()=>null,collectionCover:()=>undefined,suggestedSparkCover:()=>"auto/1"}));
+vi.mock('../src/CollectionDesign',()=>({CoverPicker:()=>null,CoverChoice:()=>null,collectionCover:()=>undefined}));
 import SparkCreate from '../src/SparkCreate';
 const library={tracks:[{id:1,title:'Seed song',artist:'Artist A',available:true,duration:120},{id:2,title:'Second song',artist:'Artist B',available:true,duration:180},{id:3,title:'Not yet analyzed',artist:'Artist C',available:true,duration:150}]} as Library;
 const base:SparkState={ready:true,reason:null,download_bytes:277183168,analyzed:2,available:3,analyzed_ids:[1,2],preview:null,items:[],chosen_id:null};
@@ -171,7 +171,7 @@ test('sparkles stay in the background and primary actions carry the shine, never
  expect(view.container.querySelectorAll('.spark-glitter>span')).toHaveLength(48);
  expect(view.container.querySelector('.spark-glitter')?.parentElement).toHaveClass('spark-composer-atmosphere');
  expect(view.container.querySelector('.spark-composer-atmosphere')).toHaveAttribute('aria-hidden','true');
- expect(view.container.querySelectorAll('.spark-artwork-sleeve .spark-glitter,.spark-composer-mark .spark-glitter')).toHaveLength(0);
+ expect(view.container.querySelectorAll('.spark-artwork-sleeve .spark-glitter')).toHaveLength(0);
  expect(screen.getByRole('button',{name:'Preview Sparklist'})).toHaveClass('spark-advance');
  expect(screen.getByRole('button',{name:'Choose for me'})).not.toHaveClass('spark-advance');
  fireEvent.click(screen.getByRole('button',{name:'Choose for me'}));

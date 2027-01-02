@@ -1,14 +1,15 @@
 import {fold,near} from './findQuery';
 /** Prefer a named release/artist/title over matches inherited from its credits. */
 export function searchScore(query:string,title:string){
- const q=fold(query),value=fold(title);
+ return foldedScore(fold(query),fold(title));
+}
+export function foldedScore(q:string,value:string){
  if(!q)return 0;
  if(value===q)return 0;
  if(value.startsWith(q))return 1;
- const words=value.split(' ');
- if(words.some(word=>word.startsWith(q)))return 2;
+ if(value.includes(` ${q}`))return 2;
  if(value.includes(q))return 3;
- if(q.length>=4&&words.some(word=>near(q,word)))return 4;
+ if(q.length>=4&&value.split(' ').some(word=>near(q,word)))return 4;
  return 5;
 }
 export function rankMusicResults<T extends {score:number;title:string}>(items:T[]):T[]{
@@ -44,4 +45,20 @@ export function highlightParts(text:string,terms:string[]):{text:string;match:bo
  }
  if(last<text.length)parts.push({text:text.slice(last),match:false});
  return parts.length?parts:[{text,match:false}];
+}
+
+/** Commands are short and known, so they also match by initials, keywords and small typos. Null means no match. */
+export function commandScore(query:string,title:string,keywords:string[]=[]):number|null{
+ const q=fold(query),value=fold(title);if(!q)return 0;
+ const extra=keywords.map(fold);
+ if(value===q||extra.includes(q))return 0;
+ if(value.startsWith(q))return 1;
+ if(extra.some(word=>word.startsWith(q)))return 2;
+ const words=value.split(' '),asked=q.split(' ');
+ if(asked.every(part=>words.some(word=>word.startsWith(part))))return 2;
+ if(q.length>=2&&words.map(word=>word[0]).join('').startsWith(q))return 3;
+ const pool=[...words,...extra.flatMap(word=>word.split(' '))];
+ if(asked.every(part=>pool.some(word=>word.startsWith(part))))return 3;
+ if(asked.every(part=>pool.some(word=>word.startsWith(part)||part.length>=4&&near(part,word))))return 4;
+ return null;
 }

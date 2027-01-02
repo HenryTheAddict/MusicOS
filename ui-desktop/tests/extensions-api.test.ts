@@ -1,8 +1,11 @@
 import {beforeEach,describe,expect,it,vi} from 'vitest';
 const call=vi.hoisted(()=>vi.fn());
+const dialog=vi.hoisted(()=>({open:vi.fn(),save:vi.fn()}));
+vi.mock('@tauri-apps/plugin-dialog',()=>dialog);
 vi.mock('../src/bridge',async original=>({...await original<typeof import('../src/bridge')>(),call}));
 import {answerExtension,forgetExtensionStorage,type ExtensionContext} from '../src/extensions/api';
 import {newerVersion,permissionList} from '../src/extensions/types';
+import {openExtension} from '../src/extensions/store';
 import {transform} from 'sucrase';
 const track={id:1,path:'/secret/song.flac',title:'Blue Sky',artist:'Ana',album:'Air',genre:'Pop',year:2020,duration:100,track_number:1,disc_number:1,stable_id:'s',favorited:false,available:true,cover_art_path:'/secret/cover.jpg'};
 let run:import('vitest').Mock<ExtensionContext['run']>,context:ExtensionContext;
@@ -25,6 +28,38 @@ describe('extension requests',()=>{
   await ask(['playback-control'],'playback.play');expect(run).not.toHaveBeenCalled();
   await ask(['playback-control'],'playback.pause');expect(run).toHaveBeenCalledWith({type:'toggle'});
   await ask(['playback-control'],'playback.playSongs',[1],9);expect(run).toHaveBeenLastCalledWith({type:'play',ids:[1],start_index:0,shuffle:false});
+ });
+ it('saves and opens only files the person picks, for the page in front',async()=>{
+  const edits='{"edits":[]}';
+  dialog.save.mockResolvedValue('/Users/me/Song.mmod');
+  await expect(ask([],'files.save','Song.mmod',edits)).rejects.toThrow('page is open');
+  openExtension('test');
+  await expect(ask([],'files.save','run.command',edits)).rejects.toThrow('Files can be');
+  await expect(ask([],'files.open',['html'])).rejects.toThrow('Files can be');
+  expect(dialog.save).not.toHaveBeenCalled();
+  call.mockResolvedValue(null);
+  expect(await ask([],'files.save','../A/B: Song.mmod',edits)).toBe(true);
+  expect(dialog.save.mock.calls[0][0].defaultPath).toBe('_A_B_ Song.mmod');
+  expect(call).toHaveBeenLastCalledWith('extension_file',{request:{path:'/Users/me/Song.mmod',text:edits}});
+  dialog.open.mockResolvedValue('/Users/me/Song.mmod');call.mockResolvedValue(edits);
+  expect(await ask([],'files.open',['mmod'])).toEqual({name:'Song.mmod',text:edits});
+  dialog.open.mockResolvedValue(null);expect(await ask([],'files.open',['mmod'])).toBeNull();
+  openExtension(null);
+ });
+ it('only lets song edits through for known songs and sane edits',async()=>{
+  const set=(...args:unknown[])=>ask(['song-edits'],'mods.set',...args);
+  await expect(ask(['playback-control'],'mods.set',1,{edits:[]})).rejects.toThrow('song-edits');
+  call.mockResolvedValueOnce({1:{enabled:false,edits:[{start:1,end:2}]},99:{enabled:true,edits:[]}});
+  const listed=await ask(['song-edits'],'mods.list');
+  expect(listed).toMatchObject([{song:{id:1,title:'Blue Sky'},enabled:false,edits:[{start:1,end:2}]}]);expect(JSON.stringify(listed)).not.toContain('secret');call.mockReset();
+  call.mockResolvedValueOnce([.5,1]);
+  expect(await ask(['song-edits'],'mods.beats',1)).toEqual([.5,1]);expect(call).toHaveBeenLastCalledWith('song_mods',{request:{action:'beats',track_id:1}});call.mockReset();
+  await expect(ask([],'mods.beats',1)).rejects.toThrow('song-edits');
+  await expect(set(99,{edits:[]})).rejects.toThrow('not in the library');
+  for(const bad of [null,{},{edits:[{start:1}]},{edits:[{start:1,end:2,stem:5}]}])await expect(set(1,bad)).rejects.toThrow('mods.set');
+  expect(call).not.toHaveBeenCalled();
+  await set(1,{edits:[{start:1,end:2,stem:'drums',extra:1},{start:4,end:5}]});
+  expect(call).toHaveBeenCalledWith('song_mods',{request:{action:'set',track_id:1,mods:{enabled:true,edits:[{start:1,end:2,stem:'drums'},{start:4,end:5}]}}});
  });
  it('keeps values saved close together',async()=>{
   call.mockImplementation(async(_:string,{request}:{request:{action:string}})=>request.action==='storage_read'?{values:{old:1}}:{});

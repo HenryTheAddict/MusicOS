@@ -14,12 +14,16 @@ const VERTEX=`#version 300 es
 in vec2 point;out vec2 uv;uniform vec4 rect;uniform vec2 viewport;
 void main(){uv=point;vec2 p=rect.xy+point*rect.zw;gl_Position=vec4(p/viewport*vec2(2.,-2.)+vec2(-1.,1.),0.,1.);}`;
 const FRAGMENT=`#version 300 es
-precision mediump float;in vec2 uv;out vec4 color;uniform sampler2D photo;uniform sampler2D depth;uniform sampler2D edgeMask;uniform vec2 size;uniform float radius;uniform float motion;uniform float strength;uniform vec2 pointer;
+precision highp float;in vec2 uv;out vec4 color;uniform sampler2D photo;uniform sampler2D depth;uniform sampler2D edgeMask;uniform vec2 size;uniform float radius;uniform float motion;uniform float strength;uniform vec2 pointer;
+// The nearest and farthest pixels move at most 3.6% of the cover. Much larger
+// shifts fold the photo over itself wherever the depth map has an edge.
+const float REACH=.036;
 void main(){
-float border=min(min(uv.x,1.-uv.x),min(uv.y,1.-uv.y));float fade=smoothstep(0.,.07,border);vec2 look=vec2(pointer.x,motion+pointer.y)/3.;
-float d=texture(depth,uv).r;vec2 sampleUV=clamp(uv+look*(d-.5)*.18*fade,vec2(.001),vec2(.999));
-d=texture(depth,sampleUV).r;sampleUV=clamp(uv+look*(d-.5)*.18*fade,vec2(.001),vec2(.999));
-d=texture(depth,sampleUV).r;sampleUV=clamp(uv+look*(d-.5)*.18*fade,vec2(.001),vec2(.999));
+float border=min(min(uv.x,1.-uv.x),min(uv.y,1.-uv.y));
+vec2 look=clamp(vec2(pointer.x,pointer.y+motion*.3)/3.,-1.,1.)*REACH*smoothstep(0.,.16,border);
+vec2 sampleUV=uv;
+for(int i=0;i<4;i++)sampleUV=mix(sampleUV,uv+look*(texture(depth,sampleUV).r-.5)*2.,.7);
+sampleUV=clamp(sampleUV,vec2(.001),vec2(.999));
 color=texture(photo,sampleUV);color.a*=texture(edgeMask,uv).a*strength;}`;
 type Entry={art:HTMLElement;image:HTMLImageElement;path:string;version:string;photoSource:string;photo:WebGLTexture;depth:WebGLTexture;mask:WebGLTexture;maskKey:string;maskWidth:number;maskHeight:number;top:number;left:number;width:number;height:number;radius:number;motion:number;strength:number;hover:boolean;engaged:boolean;hero:boolean;pointerX:number;pointerY:number;targetX:number;targetY:number;visible:boolean;drawn:boolean;used:number;cacheKey:string;cpuPinned:boolean;releaseTexture:()=>void;resident:{used:number;bytes:number}};
 function program(gl:WebGL2RenderingContext){
@@ -59,14 +63,14 @@ export function useDepthArtwork(root:RefObject<HTMLElement|null>,scroll:RefObjec
  const uniforms=Object.fromEntries(['rect','viewport','photo','depth','edgeMask','size','radius','motion','strength','pointer'].map(name=>[name,gl.getUniformLocation(shader,name)]));
  gl.uniform1i(uniforms.photo,0);gl.uniform1i(uniforms.depth,1);gl.uniform1i(uniforms.edgeMask,2);gl.disable(gl.BLEND);
  const remove=(art:HTMLElement)=>{const entry=entries.get(art);if(entry){entry.releaseTexture();if(entry.cpuPinned)prepared.pin(entry.cacheKey,false);gl.deleteTexture(entry.photo);gl.deleteTexture(entry.depth);gl.deleteTexture(entry.mask);entries.delete(art);}delete art.dataset.depthReady;};
- const texture=(image:TexImageSource,srgb=true)=>{const texture=gl.createTexture()!;gl.bindTexture(gl.TEXTURE_2D,texture);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);gl.texImage2D(gl.TEXTURE_2D,0,srgb?gl.RGBA:gl.RGBA8,gl.RGBA,gl.UNSIGNED_BYTE,image);return texture;};
+ const texture=(image:TexImageSource,mipmaps=false)=>{const texture=gl.createTexture()!;gl.bindTexture(gl.TEXTURE_2D,texture);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,mipmaps?gl.LINEAR_MIPMAP_LINEAR:gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,gl.RGBA,gl.UNSIGNED_BYTE,image);if(mipmaps)gl.generateMipmap(gl.TEXTURE_2D);return texture;};
  Object.defineProperty(canvas,'depthGeometry',{value:()=>[...entries.values()].filter(entry=>visible.has(entry.art)).map(entry=>({path:entry.path,left:entry.left,top:entry.top-(hero?0:viewport!.scrollTop-baseScroll),width:entry.width,height:entry.height,motion:entry.motion,hover:entry.hover,pointerX:entry.pointerX,pointerY:entry.pointerY}))});
  const schedule=()=>{if(!frame&&!disposed&&!lost&&!suspended&&!flinging)frame=requestAnimationFrame(draw);};
  const measure=()=>{const bounds=area.getBoundingClientRect();viewWidth=area.clientWidth;viewHeight=area.clientHeight;baseScroll=Math.max(0,Math.min(viewport.scrollTop,viewport.scrollHeight-viewport.clientHeight));
   viewLeft=bounds.left+area.clientLeft;viewTop=bounds.top+area.clientTop;
   if(!hero){const rootBounds=node.getBoundingClientRect();wrapper.style.left=`${bounds.left+area.clientLeft-rootBounds.left}px`;wrapper.style.top=`${bounds.top+area.clientTop-rootBounds.top}px`;wrapper.style.transform="";wrapper.style.borderRadius=getComputedStyle(viewport).borderTopLeftRadius;}
   wrapper.style.width=`${viewWidth}px`;wrapper.style.height=`${viewHeight}px`;
-  const dpr=Math.min(devicePixelRatio,hero?2:1.5,Math.sqrt((hero?4_000_000:2_000_000)/Math.max(1,viewWidth*viewHeight))),width=Math.ceil(viewWidth*dpr),height=Math.ceil(viewHeight*dpr);if(canvas.width!==width||canvas.height!==height){canvas.width=width;canvas.height=height;}canvas.style.width=`${viewWidth}px`;canvas.style.height=`${viewHeight}px`;gl.viewport(0,0,canvas.width,canvas.height);
+  const dpr=Math.min(devicePixelRatio,2,Math.sqrt((hero?4_000_000:5_000_000)/Math.max(1,viewWidth*viewHeight))),width=Math.ceil(viewWidth*dpr),height=Math.ceil(viewHeight*dpr);if(canvas.width!==width||canvas.height!==height){canvas.width=width;canvas.height=height;}canvas.style.width=`${viewWidth}px`;canvas.style.height=`${viewHeight}px`;gl.viewport(0,0,canvas.width,canvas.height);
   for(const entry of entries.values()){const r=entry.art.getBoundingClientRect(),spring=springScale(entry.art),width=r.width/spring.x,height=r.height/spring.y;entry.left=r.left-bounds.left-area.clientLeft+(r.width-width)/2;entry.top=r.top-bounds.top-area.clientTop+(r.height-height)/2;entry.width=width;entry.height=height;if(tilting&&entry.art.offsetParent===node){entry.left=entry.art.offsetLeft;entry.top=entry.art.offsetTop;entry.width=entry.art.offsetWidth;entry.height=entry.art.offsetHeight;}if(r.right>bounds.left&&r.left<bounds.right&&r.bottom>bounds.top&&r.top<bounds.bottom)visible.add(entry.art);else{visible.delete(entry.art);delete entry.art.dataset.depthReady;}const radius=getComputedStyle(entry.art).borderTopLeftRadius;entry.radius=radius.endsWith('%')?entry.width*parseFloat(radius)/100:parseFloat(radius);
    const smoothing=Number(entry.art.dataset.cornerSmoothing??1),curve=entry.art.style.clipPath;
    const maskWidth=Math.max(1,Math.min(2048,Math.ceil(width*Math.min(devicePixelRatio,2)))),maskHeight=Math.max(1,Math.min(2048,Math.ceil(height*Math.min(devicePixelRatio,2))));
@@ -95,15 +99,15 @@ export function useDepthArtwork(root:RefObject<HTMLElement|null>,scroll:RefObjec
    let decoded=prepared.get(preparedKey);
    if(!decoded){decoded=(async()=>{const depthImage=new Image();depthImage.src=full?(map.full_map??map.map):map.map;const photoImage=image;await Promise.all([depthImage.decode(),photoImage.decode()]);
     const photo=document.createElement('canvas');photo.width=full?Math.max(1,Math.round(2048*photoImage.naturalWidth/Math.max(photoImage.naturalWidth,photoImage.naturalHeight))):512;photo.height=full?Math.max(1,Math.round(2048*photoImage.naturalHeight/Math.max(photoImage.naturalWidth,photoImage.naturalHeight))):512;const side=Math.min(photoImage.naturalWidth,photoImage.naturalHeight);if(full)photo.getContext('2d',{colorSpace:'srgb'})!.drawImage(photoImage,0,0,photo.width,photo.height);else photo.getContext('2d',{colorSpace:'srgb'})!.drawImage(photoImage,(photoImage.naturalWidth-side)/2,(photoImage.naturalHeight-side)/2,side,side,0,0,512,512);
-    const depth=document.createElement('canvas');depth.width=depth.height=full?512:256;const depthContext=depth.getContext('2d')!;depthContext.filter=full?'blur(0.6px)':'blur(1px)';depthContext.drawImage(depthImage,0,0,depth.width,depth.height);return {photo,depth};})();
+    const depth=document.createElement('canvas');depth.width=depth.height=256;const depthContext=depth.getContext('2d')!;depthContext.filter='blur(2px)';depthContext.drawImage(depthImage,-4,-4,264,264);return {photo,depth};})();
     prepared.set(preparedKey,decoded);decoded.catch(()=>prepared.delete(preparedKey));
    }
    const images=await decoded;
    if(disposed||lost||flinging||suspended||!art.isConnected||image.dataset.artworkPath!==path||(image.dataset.artworkVersion??'0')!==version||(image.currentSrc||image.src)!==photoSource)return;
    const rect=art.getBoundingClientRect(),maskWidth=Math.max(1,Math.min(2048,Math.ceil(rect.width*Math.min(devicePixelRatio,2)))),maskHeight=Math.max(1,Math.min(2048,Math.ceil(rect.height*Math.min(devicePixelRatio,2))));
-   const bytes=(images.photo.width*images.photo.height+images.depth.width*images.depth.height+maskWidth*maskHeight)*4;
+   const bytes=(Math.ceil(images.photo.width*images.photo.height*4/3)+images.depth.width*images.depth.height+maskWidth*maskHeight)*4;
    if(!reserveTexture(bytes)){art.dataset.depthUnavailable=`${path}:${version}`;setTimeout(()=>{if(!disposed){delete art.dataset.depthUnavailable;scheduleLoad();}},500);return;}
-   photo=texture(images.photo);depth=texture(images.depth,false);const edgeCanvas=document.createElement('canvas');edgeCanvas.width=maskWidth;edgeCanvas.height=maskHeight;mask=texture(edgeCanvas,false);
+   photo=texture(images.photo,true);depth=texture(images.depth);const edgeCanvas=document.createElement('canvas');edgeCanvas.width=maskWidth;edgeCanvas.height=maskHeight;mask=texture(edgeCanvas);
    const resident={bytes,used:performance.now(),pinned:()=>visible.has(art),evict:()=>remove(art)};
    const releaseTexture=registerTexture(resident),cpuPinned=visible.has(art);if(cpuPinned)prepared.pin(preparedKey,true);
    entries.set(art,{art,image,path,version,photoSource,photo,depth,mask,maskKey:'',maskWidth,maskHeight,cacheKey:preparedKey,cpuPinned,releaseTexture,resident,top:0,left:0,width:0,height:0,radius:0,motion:0,strength:1,hover:!scrolling&&(art.matches(':hover,:focus-within')||!!art.closest('.card-open')?.matches(':hover,:focus-visible')),engaged:!scrolling&&(art.matches(':hover,:focus-within')||!!art.closest('.card-open')?.matches(':hover,:focus-visible')),hero:art.matches('.artist-portrait-button,.album-artwork,.viewer-artwork,.expanded-depth-art'),pointerX:0,pointerY:0,targetX:0,targetY:0,visible:true,drawn:false,used:clock++});photo=depth=mask=null;dirty=true;schedule();

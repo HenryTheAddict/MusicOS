@@ -11,7 +11,7 @@ import { useVisualizerAlbumPalette } from './visualizerAlbumPalette';
 import VisualizerPicker from './VisualizerPicker';
 import VisualizerSettingsPanel from './VisualizerSettings';
 import { useVisualizerColor } from './visualizerColor';
-import { VisualizerHDR } from './visualizerHDR';
+import { visualizerHighlight } from './visualizerHighlight';
 import type { Preferences } from './types';
 import './visualizer.css';
 
@@ -110,9 +110,11 @@ export default function VisualizerPlayer({ preferences, onPreferences, ...props 
       ? '#' + dominant.map(channel => Math.round(channel * 255).toString(16).padStart(2, '0')).join('')
       : undefined;
   }
+  const highlight = visualizerHighlight(webTone.current);
   const theme = {
     ...props.theme,
     '--visualizer-source': webPreset ? webTone.current : chromeColor.current,
+    '--visualizer-highlight': highlight.css,
   } as CSSProperties;
 
   const beat = { trackId, bpm, offset, confidence: offset === undefined ? 0 : 0.5 };
@@ -255,7 +257,7 @@ export default function VisualizerPlayer({ preferences, onPreferences, ...props 
       visualizerStatus={(
         <>
           {webPreset && (
-            <div className="visualizer-scene" data-visualizer-gamut={wideGamut ? 'p3' : 'srgb'} data-visualizer-hdr={hdrMode}>
+            <div className="visualizer-scene" data-visualizer-gamut={wideGamut ? 'p3' : 'srgb'} data-visualizer-hdr={hdrMode} data-visualizer-colors={webTone.current ? 'album' : undefined}>
               <Scene
                 beatSync={prefs.beat_sync}
                 bpm={bpm}
@@ -264,7 +266,7 @@ export default function VisualizerPlayer({ preferences, onPreferences, ...props 
                 playing={player.is_playing}
                 active={props.open}
                 reduced={reduced}
-                highlight={hdrMode === 'gpu' ? <VisualizerHDR /> : undefined}
+                hdr={hdrMode === 'gpu'}
               />
             </div>
           )}

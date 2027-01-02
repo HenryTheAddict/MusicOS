@@ -1,7 +1,7 @@
 /* Interaction ownership: fixed bounds, local color, and finite reversible feedback. */
 .library-sidebar .sidebar-personal{display:flex;align-items:center;gap:.25rem;}
 .library-sidebar .sidebar-home{flex:1;min-width:0;}
-.sidebar-personal>.menu-trigger{display:grid;place-items:center;flex:0 0 2rem;width:2rem;height:2rem;padding:.375rem;border:0;border-radius:.65rem;background:transparent;color:var(--ink);box-shadow:none;}
+.sidebar-personal>.menu-trigger{display:grid;place-items:center;flex:0 0 2.125rem;width:2.125rem;height:2.125rem;min-height:0;padding:.375rem;border:0;border-radius:.5625rem;background:transparent;color:var(--ink);box-shadow:none;}
 .sidebar-personal>.menu-trigger>.icon{width:1.25rem;height:1.25rem;}
 .sidebar-personal>.menu-trigger:hover{background:color-mix(in srgb,var(--ink) 8%,transparent);}
 .home-album-card{position:relative;min-width:0;}.home-album{width:100%;}
@@ -23,6 +23,7 @@
 .personal-home .home-collection-grid>[data-action-surface]>.icon-button:is(:hover,:focus-visible):not(:disabled){
  box-shadow:inset 0 0 0 1px var(--collection-transport-stroke,var(--control-border));
 }
+.personal-home :is(.home-collection-grid,.home-recommendations,.home-recent,.home-albums)>[data-action-surface]>.context-only.menu-trigger{overflow:hidden;position:absolute;inset:50% .375rem auto auto;width:1px;height:1px;min-width:0;min-height:0;padding:0;border:0;opacity:0!important;pointer-events:none;}
 .personal-home .home-collection-grid>[data-action-surface]>.menu-trigger{transition:opacity 140ms ease-out,background-color 160ms ease-out;}
 .personal-home .home-collection-grid>[data-action-surface]>.menu-trigger:is(:hover,:focus-visible,[data-state=open]):not(:disabled){
  background:color-mix(in srgb,var(--accent) 23%,var(--control-surface));
@@ -31,11 +32,10 @@
 .personal-home [data-action-surface]>.icon-button,.personal-home .home-resume-action{opacity:0;pointer-events:none;}
 .personal-home [data-action-surface]:is(:hover,:focus-within)>.icon-button,.personal-home .home-resume:is(:hover,:focus-within)>.home-resume-action{opacity:var(--home-play-opacity,1);pointer-events:auto;}
 @media(hover:none){.personal-home [data-action-surface]>.icon-button,.personal-home .home-resume-action{opacity:var(--home-play-opacity,1);pointer-events:auto;}}
-.home-album .card-artwork{transform:none!important;scale:1!important;translate:none!important;}
+.home-album .card-artwork{transform:none!important;translate:none!important;}
 .home-album .cover{transform:none!important;scale:1!important;translate:none!important;}
 .home-album .card-artwork,.home-collection-open>.playlist-artwork-tone{transition:opacity 140ms ease-out,scale 140ms ease-out;}
 .home-album:hover .card-artwork,.home-collection-open:hover>.playlist-artwork-tone{opacity:.96;}
-.home-album:active .card-artwork,.home-collection-open:active>.playlist-artwork-tone{scale:.98!important;}
 [data-collection-tone]{--collection-hue-1:var(--accent);--collection-hue-2:var(--accent);}
 [data-collection-tone] :is(.collection-shuffle,.play-button,.shuffle-button,.icon-button) .asset-icon{--transport-top:var(--collection-transport-top,var(--ink));--transport-bottom:var(--collection-transport-bottom,var(--accent));--shuffle-top:color-mix(in srgb,var(--collection-hue-1) 25%,var(--control-surface));--shuffle-bottom:color-mix(in srgb,var(--collection-hue-2) 38%,var(--control-surface));--icon-stroke:var(--collection-transport-stroke,var(--ink));}
 .dropdown:not(.section-dropdown){padding:.3rem;border-radius:.9rem;background:var(--control-surface);color:var(--ink);box-shadow:0 .3rem 1rem #0002;}
@@ -81,7 +81,7 @@
 .album-contributors>.menu-trigger{flex:none;min-height:1.8rem;padding:.25rem .5rem;font-size:.65rem;border:0;border-radius:.65rem;background:var(--control-surface);color:var(--ink);box-shadow:none;}
 .album-artist-credits .artist-link:is(:hover,:focus-visible){background:color-mix(in srgb,var(--ink) 7%,var(--control-surface));}
 /* The playlist box uses only the sidebar's remaining space; its list scrolls. */
-.library-sidebar .sidebar-playlists{display:flex;flex-direction:column;flex:0 1 auto;min-height:3rem;max-height:min(18rem,36dvh);margin:.375rem 0 0;padding:.375rem;border:1px solid var(--control-border);border-radius:.875rem;background:var(--control-surface);overflow:hidden;}
+.library-sidebar .sidebar-playlists{display:flex;flex-direction:column;min-height:9rem;margin:0;padding:.375rem;border:1px solid var(--control-border);border-radius:.875rem;background:var(--control-surface);overflow:hidden;}
 .sidebar-playlists h2{flex:none;margin:.125rem .25rem .375rem;font-size:.65rem;font-weight:600;color:var(--secondary-ink);}
 .sidebar-playlist-list{min-height:0;overflow:auto;overscroll-behavior:contain;}
 .sidebar-playlists .personal-collection{margin:0 0 .25rem;padding:.2rem;gap:.2rem;background:transparent;}
@@ -110,11 +110,23 @@
   display:flex;
   flex-direction:column;
   gap:.5rem;
+  height:100%;
+  box-sizing:border-box;
   padding-block-end:.25rem;
 }
 .sidebar-body-content > * { flex:none; }
+/* More continues the library list; its icon and Search's share the list's icon column. */
+.sidebar-body-content > .sidebar-more { margin-top:-.25rem; }
+.library-sidebar .sidebar-more > .menu-trigger > .icon { margin-inline:.1875rem; }
+.library-sidebar .sidebar-navigation > .sidebar-nav-glyph { margin-inline:.375rem; }
+/* Edge fades show there is more to scroll. A visible scrollbar would take width from every row. */
+.library-sidebar { overflow:hidden; }
+.library-sidebar :is(.sidebar-body,.sidebar-playlist-list) { scrollbar-width:none; }
+.library-sidebar :is(.sidebar-body,.sidebar-playlist-list)::-webkit-scrollbar { display:none; }
+.sidebar-body-content > .sidebar-playlists { flex:0 1 auto; }
 @media (max-height:550px) {
-  .library-sidebar .sidebar-playlists { max-height:none; }
+  .sidebar-body-content { height:auto; }
+  .sidebar-body-content > .sidebar-playlists { flex:none; }
   .library-sidebar .sidebar-playlist-list { overflow:visible; }
 }
 

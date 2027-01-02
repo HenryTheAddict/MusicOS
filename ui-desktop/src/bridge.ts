@@ -160,6 +160,9 @@ type Commands = {
   lyric_translation:{args:{request:import("./lyricTranslation").TranslationRequest};result:import("./lyricTranslation").TranslationResponse};
   extensions:{args:{request:import("./extensions/types").ExtensionRequest};result:import("./extensions/types").ExtensionResponse};
   extension_artwork:{args:{path:string};result:string};
+  share_album:{args:{request:{title:string;artist:string;track_ids:number[];path:string}};result:{songs:number;missing:number}};
+  extension_file:{args:{request:{path:string;text?:string}};result:string|null};
+  song_mods:{args:{request:import("./extensions/types").SongModsRequest};result:unknown};
   lyrics:{args:{request:import("./lyrics").LyricRequest};result:import("./lyrics").LyricResponse};
   metadata_review: {
     args: { trackId?: number; accept?: boolean };

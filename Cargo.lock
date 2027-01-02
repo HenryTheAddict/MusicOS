@@ -5382,7 +5382,7 @@ dependencies = [
 
 [[package]]
 name = "musicos-desktop"
-version = "0.1.14"
+version = "0.1.15"
 dependencies = [
  "anyhow",
  "async-channel 2.5.0",
@@ -5413,7 +5413,7 @@ dependencies = [
 
 [[package]]
 name = "musicos-init"
-version = "0.1.14"
+version = "0.1.15"
 dependencies = [
  "alsa",
  "anyhow",
@@ -5444,7 +5444,7 @@ dependencies = [
 
 [[package]]
 name = "musicos-ios"
-version = "0.1.14"
+version = "0.1.15"
 dependencies = [
  "hound",
  "image 0.24.9",
@@ -5457,7 +5457,7 @@ dependencies = [
 
 [[package]]
 name = "musicos-tauri"
-version = "0.1.14"
+version = "0.1.15"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -5466,6 +5466,7 @@ dependencies = [
  "base64 0.22.1",
  "block2",
  "cc",
+ "flate2",
  "fs2",
  "gilrs",
  "httpdate",
@@ -5506,11 +5507,12 @@ dependencies = [
  "unicode-normalization",
  "url",
  "windows-sys 0.59.0",
+ "zip",
 ]
 
 [[package]]
 name = "musicos-visualizer"
-version = "0.1.14"
+version = "0.1.15"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -9389,7 +9391,7 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-companion"
-version = "0.1.14"
+version = "0.1.15"
 dependencies = [
  "serde_json",
  "tauri",
@@ -12464,6 +12466,7 @@ checksum = "08687262e7c0f1284b259686f322805a8adaa8ef4d7210e76448950b3f083bf7"
 dependencies = [
  "constant_time_eq",
  "crc32fast",
+ "flate2",
  "getrandom 0.4.2",
  "indexmap 2.14.0",
  "libc",
