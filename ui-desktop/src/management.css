@@ -199,6 +199,8 @@
 .hub-collection-actions{flex:none;display:flex;align-items:center;}
 .hub-collection-actions>.menu-trigger{display:grid;place-items:center;width:2rem;height:2rem;border:0;border-radius:.625rem;background:transparent;}
 .hub-collection-actions>.menu-trigger>.icon{width:1.25rem;height:1.25rem;}
+.hub-collection-actions>.context-only{position:absolute;inset:50% .75rem auto auto;width:1px;height:1px;min-width:0;min-height:0;padding:0;opacity:0;pointer-events:none;}
+.collection-hub-list>article{position:relative;}
 .hub-collection-actions>.menu-trigger:hover{background:color-mix(in srgb,var(--ink) 7%,transparent);}
 .hub-delete-review{display:flex;flex-wrap:wrap;gap:.375rem;max-width:15rem;}
 .hub-delete-review>span{flex-basis:100%;font-size:.75rem;color:var(--secondary-ink);}
@@ -367,3 +369,18 @@
 .activity-list button,.activity-error button{justify-self:start;padding:.375rem .625rem;border:1px solid var(--control-border);border-radius:.5rem;}
 .activity-error{margin-bottom:.625rem;}
 .playlist-picker-toolbar{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:.5rem}.playlist-picker-toolbar input{min-width:0}.playlist-picker-toolbar select{min-height:2.25rem;max-width:100%;border:1px solid var(--control-border);border-radius:.625rem;background:var(--control-surface);color:var(--ink);padding:.375rem;font-size:.75rem}
+
+/* Editing in place: the cover is a button, and song titles are fields until you need more. */
+.album-cover-edit{position:relative;flex:none;padding:0!important;border:0;background:transparent;border-radius:.75rem;overflow:hidden;min-height:0;}
+.album-cover-edit>.cover{display:block;}
+.album-cover-edit>.icon{position:absolute;right:.25rem;bottom:.25rem;width:1.5rem;height:1.5rem;padding:.3rem;box-sizing:border-box;border-radius:.5rem;background:var(--surface-color);color:var(--ink);opacity:0;transition:opacity 140ms ease-out;}
+.album-cover-edit:is(:hover,:focus-visible)>.icon{opacity:1;}
+.release-workspace .tag-order-song{gap:.25rem;padding:0;justify-items:stretch;}
+.tag-order-song input{width:100%;min-width:0;padding:.375rem .5rem;font-weight:600;}
+.release-workspace .tag-order-song>button{display:flex;align-items:center;gap:.25rem;justify-self:start;max-width:100%;min-height:0;padding:.125rem .5rem;border:0;background:transparent;color:var(--secondary-ink);font-size:.6875rem;text-align:left;}
+.tag-order-song>button>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.tag-order-song>button>.icon{width:.625rem;height:.625rem;flex:none;transform:scaleX(-1);}
+.tag-field[data-changed] input{border-color:var(--accent);}
+.tag-suggestion-actions{margin:.5rem 0;}
+.tag-result>div{display:flex;gap:.375rem;}
+.app-shell .tag-result button.primary,.app-shell .batch-metadata .metadata-action-footer button.primary{background:var(--accent);color:var(--accent-ink);}

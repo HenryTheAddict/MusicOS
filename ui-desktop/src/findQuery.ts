@@ -1,6 +1,9 @@
 /** Local, ordered-list matching. No provider requests or playback mutations. */
-export type FindRecord={title?:string;artist?:string;album?:string;genre?:string;year?:number;favorited?:boolean;available?:boolean;lossless?:boolean;text?:string};
+export type FindRecord={title?:string;artist?:string;album?:string;genre?:string;year?:number;favorited?:boolean;available?:boolean;lossless?:boolean;text?:string;folded?:FoldedRecord};
+type FoldedRecord={all:string;title:string;artist:string;album:string;genre:string};
 export const fold=(value:string)=>value.normalize('NFKD').replace(/\p{M}/gu,'').toLocaleLowerCase().replace(/[’']/g,'').replace(/[^\p{L}\p{N}]+/gu,' ').trim().replace(/\s+/g,' ');
+/** Accent and punctuation folding is the slow part of a search; keep it with the record. */
+export function foldRecord(record:FindRecord):FoldedRecord{return {all:fold([record.title,record.artist,record.album,record.genre,record.year,record.text].filter(value=>value!==undefined).join(' ')),title:fold(record.title??''),artist:fold(record.artist??''),album:fold(record.album??''),genre:fold(record.genre??'')};}
 export function near(a:string,b:string){
  if(Math.abs(a.length-b.length)>1)return false;
  let i=0,j=0,edits=0;
@@ -36,11 +39,11 @@ function matchYear(raw:string,year:number|undefined):boolean{
  const range=raw.match(/^(\d{4})(?:-(\d{4}))?$/);
  return !!range&&year>=Number(range[1])&&year<=Number(range[2]??range[1]);
 }
-export function compileListFind(query:string){
- const tokens=[...query.matchAll(TOKEN_RE)].map(match=>({negative:!!match[1],field:match[2]?.toLowerCase(),raw:match[3]??match[4],phrase:match[3]!==undefined}));
+export function compileListFind(query:string,typos=true){
+ const tokens=[...query.matchAll(TOKEN_RE)].map(match=>({negative:!!match[1],field:match[2]?.toLowerCase(),raw:match[3]??match[4],phrase:match[3]!==undefined,needle:fold(match[3]??match[4]),close:new Map<string,boolean>()}));
  if(!tokens.length)return (_record:FindRecord)=>true;
  return (record:FindRecord)=>{
-  const text=fold([record.title,record.artist,record.album,record.genre,record.year,record.text].filter(value=>value!==undefined).join(' '));
+  const folded=record.folded??foldRecord(record);
   return tokens.every(token=>{
    let matched=false;
    if(token.field==='is'){
@@ -49,8 +52,8 @@ export function compileListFind(query:string){
    }else if(token.field==='year'){
     matched=matchYear(token.raw,record.year);
    }else{
-    const needle=fold(token.raw),haystack=token.field?fold(String(record[token.field as 'title'|'artist'|'album'|'genre']??'')):text;
-    matched=!needle||haystack.includes(needle)||(!token.phrase&&needle.length>=4&&haystack.split(' ').some(word=>near(needle,word)));
+    const {needle,close}=token,haystack=token.field?folded[token.field as 'title'|'artist'|'album'|'genre']:folded.all;
+    matched=!needle||haystack.includes(needle)||(typos&&!token.phrase&&needle.length>=4&&haystack.split(' ').some(word=>{let known=close.get(word);if(known===undefined)close.set(word,known=near(needle,word));return known;}));
    }
    return token.negative?!matched:matched;
   });

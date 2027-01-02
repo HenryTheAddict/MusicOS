@@ -24,6 +24,7 @@ export function useExtensions(){return useSyncExternalStore(subscribe,()=>instal
 export function useExtensionsLoaded(){return useSyncExternalStore(subscribe,()=>loaded);}
 export function currentExtensions(){return installed;}
 export function useOpenExtension(){return useSyncExternalStore(subscribe,()=>open);}
+export function openExtensionId(){return open;}
 export function openExtension(id:string|null){open=id;publish();}
 
 /** TypeScript loses its types here, once per install, so authors need no build step. */

@@ -22,5 +22,6 @@ export function iconBackdropMotion(scene:HTMLElement){
    flashed=beatValue;
    scene.style.setProperty('--icon-backdrop-pulse',String(beatValue));
   }
+  return beatValue;
  };
 }

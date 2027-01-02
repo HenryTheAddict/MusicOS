@@ -1,19 +1,16 @@
 .extension-icon{display:grid;place-items:center;flex:none;width:2.5rem;height:2.5rem;border-radius:.75rem;overflow:hidden;background:var(--blob-color);object-fit:cover;}
 .extension-icon>.icon{width:62%;height:62%;margin:0;opacity:1;}
-.extension-panel{position:fixed;z-index:60;right:1rem;bottom:1rem;display:flex;flex-direction:column;width:min(var(--panel-width),calc(100vw - 1rem));height:min(var(--panel-height),calc(100dvh - 1rem));border:1px solid var(--control-border);border-radius:1.25rem;background:var(--surface-color);color:var(--ink);box-shadow:0 .5rem 2rem #0003;overflow:hidden;visibility:hidden;opacity:0;transform:translateY(.5rem) scale(.985);transition:opacity 140ms ease-out,transform 140ms ease-out,visibility 0s 140ms;pointer-events:none;}
-.extension-panel[data-open]{visibility:visible;opacity:1;transform:none;transition:opacity 140ms ease-out,transform 140ms ease-out;pointer-events:auto;}
-.extension-panel[data-dragging] iframe{pointer-events:none;}
-.extension-panel>header{display:flex;align-items:center;gap:.5rem;flex:none;padding:.5rem .5rem .5rem .75rem;touch-action:none;user-select:none;}
-.extension-panel>header>h2{flex:1;min-width:0;margin:0;font-size:.875rem;font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-.extension-panel>header>.extension-icon{width:1.5rem;height:1.5rem;border-radius:.4375rem;}
-.extension-close{display:grid;place-items:center;width:2.25rem;height:2.25rem;padding:0;border:0;border-radius:.625rem;background:transparent;color:var(--ink);}
-.extension-close:is(:hover,:focus-visible){background:var(--control-surface);}
-.extension-close>.icon{width:.875rem;height:.875rem;}
-.extension-frame{display:flex;flex-direction:column;flex:1;min-height:0;}
+/* An extension is a section of its own: it fills the workspace under the header.
+   It stays mounted beside the workspace, because moving a frame restarts it. */
+.extension-page{grid-area:workspace;align-self:stretch;position:relative;z-index:1;display:none;min-width:0;min-height:0;box-sizing:border-box;padding:.125rem var(--shell-side-inset,.25rem) var(--shell-side-inset,.25rem);}
+.extension-page[data-open]{display:flex;}
+.extension-page-body{flex:1;display:flex;flex-direction:column;align-items:center;min-width:0;min-height:0;padding:1.75rem 1.5rem 1rem;border:1px solid var(--control-border);border-radius:1rem;background:var(--surface-color);color:var(--ink);overflow:hidden;}
+.extension-page h1{width:min(100%,var(--extension-width));margin:0 0 1rem;font-size:1.75rem;line-height:1.2;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.workspace[data-covered]{visibility:hidden;}
+.extension-frame{display:flex;width:min(100%,var(--extension-width));flex-direction:column;flex:1;min-height:0;}
 .extension-frame[hidden]{display:none;}
 .extension-frame>iframe{flex:1;width:100%;min-height:0;border:0;background:var(--surface-color);}
 .extension-frame>p{margin:.75rem 1rem;font-size:.8125rem;}
-@media(prefers-reduced-motion:reduce){.extension-panel,.extension-panel[data-open]{transition:none;transform:none;}}
 
 .extension-list{display:grid;gap:.625rem;margin:0 0 1.25rem;}
 .app-shell .settings .extension-card.settings-tile{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:.25rem .875rem;margin:0;}
@@ -29,3 +26,5 @@
 .settings .extension-heading>div{display:flex;flex-wrap:wrap;gap:.5rem;}
 .settings .extension-empty{font-size:.8125rem;color:var(--secondary-ink);margin:0 0 1.25rem;}
 @container(max-width:28rem){.app-shell .settings .extension-card.settings-tile{grid-template-columns:auto minmax(0,1fr);}.settings .extension-card .extension-actions{grid-column:1/-1;}}
+/* Extension names can be longer than the three built-in sections. */
+.adaptive-shell .section-control .section-name[title]{min-width:0;font-size:1.125rem;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}

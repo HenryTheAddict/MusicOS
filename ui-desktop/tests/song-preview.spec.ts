@@ -27,3 +27,12 @@ test('recently played actions fit at narrow and scaled desktop widths',async({pa
   for(const row of await page.locator('.home-recent>[data-action-surface]').all()){const box=await row.boundingBox();const actions=await row.getByRole('button',{name:/^Play /}).boundingBox();expect(actions!.x+actions!.width).toBeLessThanOrEqual(box!.x+box!.width+1);}
  }
 });
+test('home cards never show a three dot button, and right click still opens their menu',async({page})=>{
+ await page.goto('/?fixture=1&homeActivity=1');await page.locator('.sidebar-home').click();await expect(page.locator('.home-recent>[data-action-surface]').first()).toBeVisible();
+ const cards=page.locator('.personal-home [data-action-surface]');expect(await cards.count()).toBeGreaterThan(3);
+ for(const card of await cards.all()){
+  await card.hover();
+  for(const dots of await card.locator('>.menu-trigger').all()){await expect(dots).toHaveCSS('opacity','0');expect((await dots.boundingBox())!.width).toBeLessThan(2);}
+ }
+ for(const group of ['.home-recent','.home-albums']){await page.locator(`${group} [data-action-surface]`).first().click({button:'right'});await expect(page.getByRole('menuitem',{name:'Play next',exact:true})).toBeVisible();await page.keyboard.press('Escape');await expect(page.getByRole('menu')).toHaveCount(0);}
+});

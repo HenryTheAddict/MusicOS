@@ -5,12 +5,14 @@
 #import <Metal/Metal.h>
 typedef void (*MusicOSSurfaceUpdate)(void *, uint32_t, uint32_t, bool);
 typedef void (*MusicOSSurfaceRelease)(void *);
-typedef void (*MusicOSSurfacePresented)(void *, double);
+typedef void (*MusicOSSurfacePresented)(void *, double, double);
+typedef void (*MusicOSSurfaceHeadroom)(void *, double, double, double);
 @interface MusicOSVisualizerView : NSView
 @property(nonatomic) void *context;
 @property(nonatomic) MusicOSSurfaceUpdate update;
 @property(nonatomic) MusicOSSurfaceRelease releaseContext;
 @property(nonatomic) MusicOSSurfacePresented presented;
+@property(nonatomic) MusicOSSurfaceHeadroom headroom;
 @property(nonatomic,weak) WKWebView *web;
 @property(nonatomic) BOOL priorDrawsBackground;
 @property(nonatomic) BOOL priorOpaque;
@@ -32,7 +34,7 @@ typedef void (*MusicOSSurfacePresented)(void *, double);
 #pragma clang diagnostic ignored "-Wunguarded-availability-new"
  if ([drawable respondsToSelector:@selector(addPresentedHandler:)]) [drawable addPresentedHandler:^(id<MTLDrawable> shown){
   MusicOSVisualizerView *view=weakView;
-  if(view.update && view.presented && view.context && shown.presentedTime>0) view.presented(view.context,shown.presentedTime);
+  if(view.update && view.presented && view.context && shown.presentedTime>0) view.presented(view.context,shown.presentedTime,CACurrentMediaTime()-shown.presentedTime);
  }];
 #pragma clang diagnostic pop
  return drawable;
@@ -59,6 +61,14 @@ typedef void (*MusicOSSurfacePresented)(void *, double);
  NSRect pixels=[self convertRectToBacking:self.bounds];
  BOOL visible=self.window && self.window.visible && !self.window.miniaturized && (self.window.occlusionState & NSWindowOcclusionStateVisible) && !self.hidden;
  self.update(self.context,(uint32_t)MAX(1,pixels.size.width),(uint32_t)MAX(1,pixels.size.height),visible);
+ [self publishHeadroom];
+}
+// How far above SDR white this display can go at all, and right now. The second
+// follows brightness and only rises once something on screen asks for it.
+-(void)publishHeadroom {
+ NSScreen *screen=self.window.screen;
+ if (!self.update || !self.headroom || !screen) return;
+ self.headroom(self.context,screen.maximumPotentialExtendedDynamicRangeColorComponentValue,screen.maximumExtendedDynamicRangeColorComponentValue,(double)screen.maximumFramesPerSecond);
 }
 -(void)setFrameSize:(NSSize)size { [super setFrameSize:size]; [self publish]; }
 -(void)layout { [super layout]; [self publish]; }
@@ -71,7 +81,7 @@ typedef void (*MusicOSSurfacePresented)(void *, double);
 @end
 // The view retains its callback context until deallocation. No polling timer or
 // hit-testing view is left behind when the native renderer is inactive.
-void *musicos_visualizer_attach(void *web,void *context,MusicOSSurfaceUpdate update,MusicOSSurfaceRelease releaseContext,MusicOSSurfacePresented presented) {
+void *musicos_visualizer_attach(void *web,void *context,MusicOSSurfaceUpdate update,MusicOSSurfaceRelease releaseContext,MusicOSSurfacePresented presented,MusicOSSurfaceHeadroom headroom) {
  if (![NSThread isMainThread]) return NULL;
  WKWebView *wk=(__bridge WKWebView *)web;
  NSView *parent=wk.window.contentView ?: wk.superview;if (!parent) return NULL;
@@ -80,7 +90,7 @@ void *musicos_visualizer_attach(void *web,void *context,MusicOSSurfaceUpdate upd
  MusicOSVisualizerView *view=[[MusicOSVisualizerView alloc] initWithFrame:parent.bounds];
  view.autoresizingMask=NSViewWidthSizable|NSViewHeightSizable;view.wantsLayer=YES;
  view.web=wk;view.priorDrawsBackground=[[wk valueForKey:@"drawsBackground"] boolValue];view.priorOpaque=wk.window.opaque;view.priorBackgroundColor=wk.window.backgroundColor;
- view.context=context;view.update=update;view.releaseContext=releaseContext;view.presented=presented;
+ view.context=context;view.update=update;view.releaseContext=releaseContext;view.presented=presented;view.headroom=headroom;
  [parent addSubview:view positioned:NSWindowBelow relativeTo:overlay];
  [wk setValue:@NO forKey:@"drawsBackground"];wk.window.opaque=NO;wk.window.backgroundColor=NSColor.blackColor;
  view.observers=[NSMutableArray array];__weak MusicOSVisualizerView *weakView=view;
@@ -88,7 +98,20 @@ void *musicos_visualizer_attach(void *web,void *context,MusicOSSurfaceUpdate upd
   id observer=[[NSNotificationCenter defaultCenter] addObserverForName:name object:wk.window queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *note){if([note.name isEqualToString:NSWindowWillCloseNotification])weakView.hidden=YES;[weakView publish];}];
   [view.observers addObject:observer];
  }
+ [view.observers addObject:[[NSNotificationCenter defaultCenter] addObserverForName:NSApplicationDidChangeScreenParametersNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *note){[weakView publishHeadroom];}]];
  [view publish];return (__bridge_retained void *)view;
+}
+// Called by the render thread, which the host joins before detaching the view.
+void musicos_visualizer_refresh_headroom(void *raw) {
+ __weak MusicOSVisualizerView *view=(__bridge MusicOSVisualizerView *)raw;
+ dispatch_async(dispatch_get_main_queue(),^{[view publishHeadroom];});
+}
+void musicos_visualizer_set_extended(void *raw,bool extended) {
+ CAMetalLayer *layer=(CAMetalLayer *)((__bridge MusicOSVisualizerView *)raw).layer;
+ CGColorSpaceRef colorspace=CGColorSpaceCreateWithName(extended?kCGColorSpaceExtendedLinearSRGB:kCGColorSpaceSRGB);
+ [CATransaction begin];[CATransaction setDisableActions:YES];
+ layer.colorspace=colorspace;layer.wantsExtendedDynamicRangeContent=extended;
+ [CATransaction commit];CGColorSpaceRelease(colorspace);
 }
 void musicos_visualizer_detach(void *raw) {
  if(!raw)return;

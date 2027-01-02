@@ -8,15 +8,19 @@ Open **Settings → Library → Metadata & artwork**. Changes default to MusicOS
 
 Use **Find albums** to search by album or artist. **All albums** includes releases without a suggestion. **Has suggestions** shows releases with matches ready to review. **Check library for suggestions** starts a background check. Cancel keeps the suggestions already found.
 
-Open a release and choose **Cover**, **Details**, or **Songs**. Album and song menus take you straight to the relevant editor. On smaller windows, **Back to albums** returns you to the same list position.
+Open a release and choose **Details**, **Songs**, or **Cover**. Album and song menus take you straight to the relevant editor. On smaller windows, **Back to albums** returns you to the same list position.
 
-## Review and save
+## Edit and save
 
-- **Cover** compares the current image with a proposed cover. Choose a proposal if several are available. **Update cover only** shows how many songs will get the new cover.
-- **Details** shows the current album values and any suggested changes. Choose the suggestions you want to use, or type your own values. Expand **See affected songs** when values differ across the album.
-- **Songs** opens the tags or lyrics for one song. **More metadata tools → Bulk edit** is available for selections across albums.
+Type a change, then press Return, press Command-S (Control-S on Windows and Linux), or choose the save button. A message confirms what was saved, with **Undo** beside it.
 
-Review the exact changes, then choose **Save in musicOS**. Use **Advanced · original file tags** in the review to write changes to the files as well. Check the recording and release sources when choosing between editions. If the comparison changes while you're editing, review the updated values before saving.
+- **Details** edits the values shared by the album. Names already in your library are offered as you type. **Use all suggestions** applies every suggested change at once, or select only the ones you want. Expand **See affected songs** when values differ across the album.
+- **Songs** edits titles, disc numbers and track numbers in one list. **Renumber in this order** fills in the numbers for you. Open a song for its other tags or lyrics.
+- **Cover** compares the current image with a proposed cover. **Save cover** changes only the artwork. You can also click the album cover, or drop an image anywhere on the editor.
+
+**More metadata tools → Bulk edit** changes selections across albums. Only the fields you type in change.
+
+Two choices still show every change before saving: a cover with a lower resolution than the current one, and **Save to files too…**, which writes to the music files as well. Check the recording and release sources when choosing between editions. If the album changes while you're editing, your typed values stay and the current values refresh.
 
 ## History and Undo
 

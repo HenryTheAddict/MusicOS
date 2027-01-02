@@ -371,7 +371,7 @@
 
 /* Supplied controls share a white surface; cover color stays in the accent. */
 [data-spark=true] :is(.collection-shuffle,.collection-actions .play-button,.collection-actions .shuffle-button) .icon{--icon-fill:var(--collection-tone,var(--ink));--icon-stroke:var(--collection-tone,var(--ink));}
-.dropdown{max-height:min(24rem,var(--radix-dropdown-menu-content-available-height,calc(100dvh - 16px)));max-width:min(24rem,calc(100vw - 16px));overflow-y:auto;overscroll-behavior:contain;}
+.dropdown{max-height:min(36rem,var(--radix-dropdown-menu-content-available-height,calc(100dvh - 16px)));max-width:min(24rem,calc(100vw - 16px));overflow-y:auto;overscroll-behavior:contain;}
 .dropdown-item span{min-width:0;overflow-wrap:anywhere;}
 .queue-dj{display:flex;align-items:center;gap:.5rem;}
 .queue-dj > .dj-mode-icon{width:1.375rem;height:1.375rem;flex:none;color:var(--ink);}
@@ -497,6 +497,8 @@
 /* A launch blends solid colors together; artwork keeps its own image colors. */@property --shell-color{ syntax:'<color>';inherits:true;initial-value:#00baff; }@property --page-color{ syntax:'<color>';inherits:true;initial-value:#00aeff; }@property --surface-color{ syntax:'<color>';inherits:true;initial-value:#cbf1ff; }@property --blob-color{ syntax:'<color>';inherits:true;initial-value:#54b9ff; }@property --accent{ syntax:'<color>';inherits:true;initial-value:#0064df; }@property --ink{ syntax:'<color>';inherits:true;initial-value:#111820; }@property --accent-ink{ syntax:'<color>';inherits:true;initial-value:#ffffff; }@property --fade-secondary-ink{ syntax:'<color>';inherits:true;initial-value:#3b4852; }@property --fade-transport-fill{ syntax:'<color>';inherits:true;initial-value:#12202a; }@property --fade-transport-stroke{ syntax:'<color>';inherits:true;initial-value:#12202a; }@property --fade-transport-top{ syntax:'<color>';inherits:true;initial-value:#12202a; }@property --fade-transport-bottom{ syntax:'<color>';inherits:true;initial-value:#12202a; }
 html {transition:none;}
 html[data-theme-phase=launch] {transition:none;}
+/* Sidebar buttons must not fade in from their light fallback colors at launch. */
+html[data-theme-phase=launch] .library-sidebar button{transition:none;}
 /* Artwork changes continue from their current displayed colors, including
    interrupted fades. Explicit appearance edits remove this intent in layout. */
 html[data-theme-motion=artwork] {transition:--shell-color 420ms ease-out,--page-color 420ms ease-out,--surface-color 420ms ease-out,--blob-color 420ms ease-out,--accent 420ms ease-out;}
@@ -616,7 +618,7 @@ html[data-player-layout]:not([data-player-layout=normal]),html[data-player-layou
 .app-shell[data-theme-mode=dark] .library-sidebar nav button{background:var(--blob-color);color:var(--ink);}
 .app-shell[data-theme-mode=dark] .library-sidebar nav button.active{background:var(--accent);color:var(--accent-ink);}
 .app-shell[data-theme-mode=dark] :is(.search,.library-shortcuts,.personal-library,.settings-tabs){background:var(--blob-color);color:var(--ink);}
-.app-shell[data-theme-mode=dark] .personal-library>button,.app-shell[data-theme-mode=dark] .personal-collection{background:#33353b;color:var(--ink);}
+.app-shell[data-theme-mode=dark] .personal-library>button,.app-shell[data-theme-mode=dark] .personal-collection{background:var(--surface-color);color:var(--ink);}
 
 .now-playing-artists,.now-playing-artists>span{gap:.2rem;}
 /* Keep the real section header in place; only its choices extend below it. */
@@ -884,3 +886,15 @@ input[type=color]::-webkit-color-swatch{border:0;border-radius:.375rem;}
 .quick-audio .audio-footer-actions{flex:1;display:flex;align-items:center;justify-content:space-between;gap:.5rem;min-width:0;}.quick-audio footer .audio-footer-actions>button{min-height:1.75rem;padding:.25rem .75rem;border:0;border-radius:.625rem;background:color-mix(in srgb,var(--ink) 4%,var(--surface-color));color:var(--ink);font-size:.75rem;line-height:1.2;text-decoration:none;white-space:nowrap;transition:background-color .14s ease;}.quick-audio footer .audio-footer-actions>button:hover{background:color-mix(in srgb,var(--ink) 9%,var(--surface-color));}.quick-audio footer .audio-footer-actions>button:focus-visible{outline:2px solid var(--accent);outline-offset:2px;}.quick-audio footer .segmented-control>button{text-decoration:none;font-size:.75rem;}.quick-audio footer>small:empty{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;}@media (prefers-reduced-motion:reduce){.quick-audio footer .audio-footer-actions>button{transition:none;}}
 
 .segmented-control{position:relative;isolation:isolate;display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:.125rem;padding:.125rem;border-radius:.625rem;background:color-mix(in srgb,var(--ink) 4%,var(--surface-color));}.segmented-control::before{content:'';position:absolute;z-index:-1;top:.125rem;bottom:.125rem;left:.125rem;width:calc((100% - .25rem - (var(--segments) - 1)*.125rem)/var(--segments));border-radius:.5rem;background:var(--accent);translate:calc(var(--segment)*(100% + .125rem)) 0;transition:translate .24s cubic-bezier(.2,.8,.2,1);}.segmented-control[data-selected=false]::before{opacity:0;}.segmented-control>button{display:inline-flex;align-items:center;justify-content:center;gap:.3125rem;min-width:0;min-height:1.5rem;padding:.1875rem .625rem;border:0;border-radius:.5rem;background:transparent;color:var(--ink);font-size:.75rem;line-height:1.2;white-space:nowrap;transition:background-color .14s ease,color .14s ease;}.segmented-control>button>span{min-width:0;overflow:hidden;text-overflow:ellipsis;}.segmented-control>button:hover:not([aria-pressed=true]):not(:disabled){background:color-mix(in srgb,var(--ink) 8%,transparent);}.segmented-control>button[aria-pressed=true]{color:var(--accent-ink,var(--ink));font-weight:600;}.segmented-control>button:disabled{opacity:.45;}.segmented-control>button:focus-visible{outline:2px solid var(--accent);outline-offset:2px;}@media (prefers-reduced-motion:reduce){.segmented-control::before,.segmented-control>button{transition:none;}}
+
+/* The form scrolls, so an offset ring would be cut off at its edge. */
+.playlist-composer-body :is(input,textarea):focus-visible{outline:2px solid var(--accent);outline-offset:-1px;}
+/* Edit playlist shares the fields and buttons of Create playlist. */
+.playlist-details-sheet.song-selector>form>label{font-size:.8125rem;font-weight:600;color:var(--ink);}
+.playlist-details-sheet.song-selector>form :is(input,textarea){box-sizing:border-box;padding:.625rem .75rem;border:1px solid var(--control-border);border-radius:.625rem;background:var(--control-surface);color:var(--ink);font:inherit;font-weight:400;}
+.playlist-details-sheet.song-selector>form textarea{min-height:4.5rem;resize:vertical;}
+.playlist-details-sheet.song-selector>form :is(input,textarea):focus-visible{outline:2px solid var(--accent);outline-offset:-1px;}
+.playlist-details-sheet.song-selector>form>button[type=button]{display:flex;align-items:center;justify-content:center;gap:.5rem;min-height:2.25rem;padding:.5rem .75rem;border:1px solid var(--control-border);border-radius:.625rem;background:var(--control-surface);color:var(--ink);font:inherit;font-size:.8125rem;}
+.playlist-details-sheet.song-selector>form>button[type=button]>.icon{flex:none;width:1rem;height:1rem;}
+.playlist-details-sheet.song-selector>form>.sketch-button{min-height:2.25rem;}
+.song-selector .sketch-button:not(.secondary){color:var(--accent-ink,#fff);}.song-selector .sketch-button:disabled{opacity:.5;}

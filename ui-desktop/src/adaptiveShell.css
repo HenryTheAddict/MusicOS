@@ -299,7 +299,7 @@ html[data-sketch-window=true] .page-frame.back-page-preview { border-color:trans
 .content-column[data-back-swipe=handoff] > .back-page-preview{z-index:3;}
 html[data-sketch-window=true] :is(body,#root){background:transparent}
 html[data-sketch-window=true] .adaptive-shell{background:transparent;isolation:isolate}
-html[data-sketch-window=true] .adaptive-shell::before{content:'';position:absolute;inset:0;z-index:-1;background:var(--shell-color);clip-path:var(--window-contour,none);pointer-events:none}
+html[data-sketch-window=true] .adaptive-shell::before{content:'';position:absolute;inset:0;z-index:-1;background:var(--shell-color);/* Panel radius plus the gap around it, so both curves share a center. */border-radius:var(--window-radius,1.25rem);pointer-events:none}
 html[data-sketch-window=true] .adaptive-shell>.app-header{background:transparent;box-shadow:none}
 html[data-sketch-window=true] .adaptive-shell .page-frame:not(.back-page-preview){border-color:transparent;box-shadow:none}
 .sidebar-playlists .sidebar-favorites{display:flex;align-items:center;gap:.5rem;width:100%;min-height:2.125rem;padding:.3125rem .5rem;margin:0 0 .25rem;border:0;border-radius:.625rem;background:transparent;color:var(--ink);font:inherit;text-align:left;}
@@ -324,9 +324,9 @@ html[data-sketch-window=true] .adaptive-shell .page-frame:not(.back-page-preview
 .sidebar-playlists .sidebar-favorites > .icon { justify-self:center; }
 .library-sidebar .sidebar-playlists .personal-collection {
   display:grid;
-  grid-template-columns:minmax(0,1fr) 1.625rem 1.625rem;
+  position:relative;
+  grid-template-columns:minmax(0,1fr);
   align-items:center;
-  gap:.2rem;
   border:1px solid var(--control-border);
   border-radius:.625rem;
   padding:.2rem;
@@ -334,7 +334,11 @@ html[data-sketch-window=true] .adaptive-shell .page-frame:not(.back-page-preview
 .library-sidebar .sidebar-playlists .collection-label strong { font-size:.75rem;line-height:1.22; }
 .library-sidebar .sidebar-playlists .collection-label small { font-size:.625rem;line-height:1.22; }
 .library-sidebar .sidebar-playlists .personal-collection > :is(.collection-shuffle,.menu-trigger) {
-  position:static;
+  position:absolute;
+  inset:50% .2rem auto auto;
+  translate:0 -50%;
+  opacity:0;
+  pointer-events:none;
   display:grid;
   place-items:center;
   align-self:center;
@@ -345,10 +349,17 @@ html[data-sketch-window=true] .adaptive-shell .page-frame:not(.back-page-preview
   min-height:0;
   padding:0;
 }
-.library-sidebar .sidebar-playlists .personal-collection > .menu-trigger > .icon { width:.95rem;height:.95rem; }
+/* Names keep the full row and fade out under shuffle while the row is in use, so text never jumps.
+   The menu opens by right-click or keyboard; its trigger stays only as that menu's anchor. */
+@property --row-action-space{syntax:'<length>';inherits:true;initial-value:0px;}
+.library-sidebar .sidebar-playlists .personal-collection > .collection-shuffle { transition:opacity 140ms ease-out; }
+.library-sidebar .sidebar-playlists .collection-label { mask-image:linear-gradient(to left,transparent var(--row-action-space),#000 calc(var(--row-action-space) * 1.5));transition:--row-action-space 140ms ease-out; }
+.library-sidebar .sidebar-playlists .personal-collection:is(:hover,:focus-within,:has(> .menu-trigger[aria-expanded=true])) > .collection-shuffle { opacity:1;pointer-events:auto; }
+.library-sidebar .sidebar-playlists .personal-collection:is(:hover,:focus-within,:has(> .menu-trigger[aria-expanded=true])) .collection-label { --row-action-space:1.75rem; }
+@media(prefers-reduced-motion:reduce){.library-sidebar .sidebar-playlists .personal-collection > .collection-shuffle,.library-sidebar .sidebar-playlists .collection-label{transition:none;}}
 .personal-home .home-recent > [data-action-surface] {
   display:grid;
-  grid-template-columns:auto minmax(0,1fr) 1.875rem 1.875rem;
+  grid-template-columns:auto minmax(0,1fr) 1.875rem;
   align-items:center;
   gap:.5rem;
   padding:.375rem .5rem;
@@ -389,16 +400,11 @@ html[data-sketch-window=true] .adaptive-shell .page-frame:not(.back-page-preview
   :is(.sidebar-home,.sidebar-navigation,.command-shortcut,.library-find-action) > .icon,
   .section-action-glyph,
   .section-dropdown .dropdown-item > .icon {
-    transition:transform 170ms cubic-bezier(.18,.75,.3,1.45);
+    transition:transform 180ms cubic-bezier(.2,.7,.2,1);
   }
-  :is(.library-sidebar nav,.compact-library-controls nav,.sidebar-more,.bottom-navigation) button:active > .icon,
-  :is(.sidebar-home,.sidebar-navigation,.command-shortcut,.library-find-action):active > .icon,
-  .section-actions-trigger:active > .section-action-glyph,
-  .section-dropdown .dropdown-item:active > .icon { transform:scale(.8) rotate(-7deg); }
-  .section-category-glyph { animation:section-icon-enter 240ms cubic-bezier(.2,.7,.25,1.3) both; }
-  .section-control > .menu-trigger:first-child:active .chevron { transform:scale(.8); }
+  .section-category-glyph { animation:section-icon-enter 240ms cubic-bezier(.2,.7,.2,1) backwards; }
 }
 @keyframes section-icon-enter {
-  from { scale:.75;rotate:-8deg; }
-  to { scale:1;rotate:0deg; }
+  from { scale:.85;opacity:.4; }
+  to { scale:1;opacity:1; }
 }

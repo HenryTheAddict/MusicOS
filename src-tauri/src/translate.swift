@@ -22,8 +22,20 @@ private final class Box: @unchecked Sendable {
     }
 }
 
+/// Every line votes. Reading a whole song at once lets a few names or ad-libs
+/// decide, which once turned an English song into a Croatian one.
 private func detect(_ lines: [String]) -> String? {
     let recognizer = NLLanguageRecognizer()
+    var votes: [NLLanguage: Double] = [:]
+    for line in lines where line.count >= 8 {
+        recognizer.reset()
+        recognizer.processString(line)
+        for (language, share) in recognizer.languageHypotheses(withMaximum: 3) {
+            votes[language, default: 0] += share * Double(min(line.count, 60))
+        }
+    }
+    if let best = votes.max(by: { $0.value < $1.value }) { return best.key.rawValue }
+    recognizer.reset()
     recognizer.processString(lines.joined(separator: "\n"))
     guard let language = recognizer.dominantLanguage, language != .undetermined else { return nil }
     return language.rawValue

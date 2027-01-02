@@ -8,7 +8,7 @@ export function useGridReflow(root: RefObject<HTMLElement | null>, columns: numb
 }
 
 // Content fades belong to deliberate navigation, never analysis or scrolling.
-export function useContentFade(root:RefObject<HTMLElement|null>,location:string,ready=true,selector?:string,id='content-change',spatial=true) {
+export function useContentFade(root:RefObject<HTMLElement|null>,location:string,ready=true,selector?:string,id='content-change',spatial=true,from='.92') {
  const reversal=useRef<{opacity:string;transform:string}|null>(null);
  useLayoutEffect(()=>{
   const node=selector?root.current?.querySelector<HTMLElement>(selector):root.current;
@@ -19,7 +19,7 @@ export function useContentFade(root:RefObject<HTMLElement|null>,location:string,
    // entrance on the quiet loading placeholder. Stop observing after that paint.
    if([...node.querySelectorAll('.screen-placeholder,.settings-subpage-placeholder')].some(child=>!child.closest('[hidden]')))return;
    const movingContent=spatial&&![...node.querySelectorAll('.track-table')].some(table=>!table.closest('[hidden]'));
-   observer?.disconnect();cancel=animateOwned(node,id,[reversal.current??{opacity:'.92',transform:movingContent?'translateY(4px)':'none'},{opacity:1,transform:'none'}],180);reversal.current=null;
+   observer?.disconnect();cancel=animateOwned(node,id,[reversal.current??{opacity:from,transform:movingContent?'translateY(4px)':'none'},{opacity:1,transform:'none'}],180);reversal.current=null;
   };
   enter();
   if(!cancel){
@@ -27,14 +27,14 @@ export function useContentFade(root:RefObject<HTMLElement|null>,location:string,
    observer.observe(node,{childList:true,subtree:true});
   }
   return()=>{observer?.disconnect();if(cancel){const moving=node.getAnimations().some(animation=>animation.id===id&&animation.playState==='running');const style=moving?getComputedStyle(node):null;reversal.current=style?{opacity:style.opacity,transform:style.transform}:null;cancel();}};
- },[root,location,ready,selector,id]);
+ },[root,location,ready,selector,id,from]);
 }
 export function usePageEntrance(root:RefObject<HTMLElement|null>,location:string,ready:boolean) {
  const transition=pageTransitionPending();
  useAlbumReveal(root,location,ready);
  // Detail groups and artwork already animate independently. Fading the whole
  // retained page as well adds a large compositing layer and doubles the fade.
- useContentFade(root,location,ready&&!transition&&!/^Library:(album|artist):/.test(location),'.page-content',/^Library:(albums|artists)(:|$)/.test(location)?'library-labels':'navigation-content',!location.startsWith('Library:'));
+ useContentFade(root,location,ready&&!transition&&!/^Library:(album|artist):/.test(location),'.page-content',/^Library:(albums|artists)(:|$)/.test(location)?'library-labels':'navigation-content',!location.startsWith('Library:'),'.25');
 }
 
 export function parallaxOffset(center:number,top:number,height:number) {

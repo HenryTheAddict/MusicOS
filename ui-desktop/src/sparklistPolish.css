@@ -2,7 +2,7 @@
 .collection-create.spark-create{width:min(40rem,calc(100vw - 1rem));max-width:calc(100vw - 1rem);max-height:calc(100dvh - 1rem);padding:1.25rem;box-sizing:border-box;text-align:left;container:spark-composer/inline-size;overflow:hidden;}
 .collection-create.spark-create>.icon,.collection-create.spark-create>.nevermind{display:none;}
 .spark-create-content{isolation:isolate;position:relative;display:flex;flex-direction:column;min-width:0;min-height:0;max-height:calc(100dvh - 3.5rem - 2px);color:var(--ink);}
-.spark-create-content::before{content:'';position:absolute;inset:-1.25rem;z-index:-1;pointer-events:none;border-radius:inherit;background:radial-gradient(ellipse at 0 0,color-mix(in srgb,var(--spark-color) 28%,transparent),transparent 65%),radial-gradient(ellipse at 100% 80%,color-mix(in srgb,var(--spark-color-secondary) 16%,transparent),transparent 70%);}
+.spark-create-content::before{content:'';position:absolute;inset:-1.25rem;z-index:-1;pointer-events:none;border-radius:inherit;background:var(--dither),radial-gradient(ellipse at 0 0,color-mix(in srgb,var(--spark-color) 28%,transparent),transparent 65%);}
 .spark-create-content>:is(header,nav,.spark-build-status,.spark-inline-error){flex:none;}
 .spark-create-content .spark-start-body{min-height:0;overflow:auto;overscroll-behavior:contain;padding:2px;}
 .spark-create-content .spark-preview{display:flex;flex-direction:column;min-height:0;}
@@ -13,12 +13,9 @@
 .spark-create-content #spark-save-form{overflow:auto;min-height:0;overscroll-behavior:contain;padding:2px;}
 .spark-create-content .spark-step-footer{flex:none;}
 .spark-composer-heading{display:flex;align-items:center;gap:.625rem;margin-bottom:1rem;}
-.spark-composer-mark{position:relative;overflow:hidden;display:grid;place-items:center;width:2.5rem;height:2.5rem;flex:none;border-radius:.875rem;background:linear-gradient(135deg,color-mix(in srgb,var(--spark-color) 42%,var(--control-surface)),color-mix(in srgb,var(--spark-color-secondary) 32%,var(--control-surface)));}
-.spark-composer-mark>.icon{width:1.5rem;height:1.5rem;}
 .spark-composer-heading>div{flex:1;min-width:0;}.spark-composer-heading small{display:block;font-size:.6875rem;color:var(--secondary-ink,var(--ink));margin-bottom:.2rem;}
 .spark-composer-heading h2{font:650 1.375rem/1.2 Figtree,sans-serif;letter-spacing:-.025em;margin:0;text-align:left;outline:none;}
 .spark-create-content button,.audio-spark-detail .spark-soft-action{font-family:Figtree,sans-serif;font-weight:500;transition:background-color 140ms,transform 140ms;}
-.spark-create-content button:not(:disabled):active,.audio-spark-detail .spark-soft-action:active{transform:scale(.98);}
 .spark-create-content button:focus-visible,.audio-spark-detail button:focus-visible{outline:2px solid var(--accent);outline-offset:2px;}
 .spark-create-content .spark-icon-action{display:grid;place-items:center;flex:none;width:2.5rem;height:2.5rem;min-height:2.5rem;padding:0;border:0;border-radius:.75rem;background:var(--control-surface);color:var(--ink);}
 .spark-icon-action>.icon{width:1rem;height:1rem;}
@@ -144,7 +141,7 @@
   .spark-create-content .spark-mix-summary>p,.spark-create-content .spark-mix-summary>small{grid-column:2;font-size:.625rem;}
   .spark-create-content .spark-preview-play{grid-column:3;grid-row:1/4;width:2.75rem;min-height:2.75rem;margin:0;padding:.5rem;align-self:center;}
   .spark-create-content .spark-preview-play>span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);}
- @container spark-composer (max-width:23rem){.spark-composer-mark{display:none;}.spark-composer-heading h2{font-size:1.2rem;}.spark-create-content .spark-track-review>header{margin-bottom:.25rem;}}
+ @container spark-composer (max-width:23rem){.spark-composer-heading h2{font-size:1.2rem;}.spark-create-content .spark-track-review>header{margin-bottom:.25rem;}}
 }
 
 /* A compact composer: the artwork carries the gradient, controls keep solid ink. */
@@ -197,3 +194,57 @@
 .spark-mix-pills{grid-column:1/-1;gap:.25rem;}
 .spark-mix-pills>span,.spark-track-bpm{display:inline-block;max-width:100%;padding:.1rem .375rem;border:1px solid var(--control-border);border-radius:1rem;background:var(--control-surface);color:var(--secondary-ink,var(--ink));font-size:.625rem;overflow-wrap:anywhere;}
 .spark-track-bpm{margin-top:.125rem;font-variant-numeric:tabular-nums;}
+
+/* Mood color runs through the whole composer. Filled controls sit on pastel
+   tones with fixed dark ink, so every hue stays readable in light and dark. */
+.spark-create-content{--spark-ink:#17121f;--spark-fill:color-mix(in srgb,var(--spark-color) 68%,white);}
+.spark-create-content::before{background:var(--dither),radial-gradient(ellipse at 0 0,color-mix(in srgb,var(--spark-color) 34%,transparent),transparent 68%);}
+
+/* Steps fill in as the mix comes together. */
+.spark-create-content .spark-stages>button>span{width:1.25rem;height:1.25rem;background:color-mix(in srgb,var(--ink) 12%,transparent);font-weight:650;}
+.spark-create-content .spark-stages>button:is([aria-current=step],[data-done])>span{background:var(--spark-fill);color:var(--spark-ink);}
+.spark-create-content .spark-stages [aria-current=step]{background:color-mix(in srgb,var(--ink) 10%,transparent);font-weight:600;}
+
+/* The cover casts its own colors instead of a grey shadow. */
+.spark-create-content .spark-artwork-sleeve{overflow:visible;background:transparent;}
+.spark-create-content .spark-artwork-sleeve::before{content:'';position:absolute;z-index:-1;inset:8% 4% -6%;border-radius:inherit;background:var(--spark-color);filter:blur(1.5rem);opacity:.5;}
+.spark-create-content .spark-artwork-sleeve>img{position:relative;border-radius:1.25rem;}
+.spark-start-art>strong{margin-top:1.25rem;font-size:1.25rem;font-weight:700;letter-spacing:-.02em;}
+
+.spark-create .spark-create-content .spark-moods button,.spark-create-content .spark-presets button{position:relative;border:1px solid color-mix(in srgb,var(--mood-color) 38%,transparent);background:color-mix(in srgb,var(--mood-color) 18%,var(--surface-color));color:var(--ink);font-weight:550;}
+.spark-create .spark-create-content .spark-moods button:hover:not(:disabled),.spark-create-content .spark-presets button:hover:not(:disabled){border-color:var(--mood-color);background:color-mix(in srgb,var(--mood-color) 30%,var(--surface-color));}
+.spark-create .spark-create-content .spark-moods button[aria-pressed=true],.spark-create-content .spark-presets button[aria-pressed=true]{border-color:transparent;background:color-mix(in srgb,var(--mood-color) 68%,white);color:var(--spark-ink);font-weight:650;}
+.spark-create .spark-create-content .spark-moods .spark-mood-dot{width:.625rem;height:.625rem;border:0;background:var(--mood-color);}
+.spark-create .spark-create-content .spark-moods [aria-pressed=true] .spark-mood-dot{outline:0;background:var(--spark-ink);}
+.spark-create-content .spark-presets{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));}
+.spark-create-content .spark-presets button{min-height:2.5rem;border-radius:.75rem;text-align:left;padding-inline:.75rem;}
+.spark-create-content .spark-mix-chips:not(.spark-presets) button[aria-pressed=true],.spark-create-content .spark-favorites-only[aria-pressed=true],.spark-preview-list .spark-keep[aria-pressed=true]{border-color:transparent;background:var(--spark-fill);color:var(--spark-ink);font-weight:600;}
+.spark-create-content :is(.spark-mix-chips:not(.spark-presets) button,.spark-favorites-only):hover:not(:disabled){border-color:var(--spark-color);}
+
+.spark-create-content :is(.spark-length,.spark-refinement-controls) input[type=range]{appearance:none;height:1.5rem;min-height:1.5rem;margin:0;padding:0;border:0;background:transparent;cursor:pointer;}
+.spark-create-content :is(.spark-length,.spark-refinement-controls) input::-webkit-slider-runnable-track{height:.375rem;border-radius:1rem;background:linear-gradient(var(--spark-color),var(--spark-color)) 0/var(--range-fill) 100% no-repeat,color-mix(in srgb,var(--ink) 16%,transparent);}
+.spark-create-content :is(.spark-length,.spark-refinement-controls) input::-webkit-slider-thumb{appearance:none;box-sizing:border-box;width:1rem;height:1rem;margin-top:-.3125rem;border:0;border-radius:50%;background:#fff;box-shadow:0 1px 4px #0006;}
+.spark-create-content .spark-refinement-controls label{font-size:.75rem;font-weight:600;}
+.spark-create-content .spark-refinement-controls output{font-weight:500;font-variant-numeric:tabular-nums;}
+
+.collection-create.spark-create .spark-step-footer .spark-advance{background:var(--spark-fill);color:var(--spark-ink);--icon-stroke:var(--spark-ink);font-weight:650;}
+.collection-create.spark-create .spark-step-footer .spark-advance:hover:not(:disabled){filter:brightness(1.06);}
+.spark-create .spark-create-content .spark-preview-play{background:var(--spark-fill);color:var(--spark-ink);font-weight:650;}
+.spark-create .spark-create-content .spark-preview-play:hover:not(:disabled){background:var(--spark-fill);filter:brightness(1.06);}
+
+.spark-create-content .spark-preview-list{background:color-mix(in srgb,var(--surface-color) 62%,transparent);border-radius:1rem;}
+.spark-create-content .spark-preview-list li{border:0;border-radius:.625rem;transition:background-color 140ms;}
+.spark-create-content .spark-preview-list li:hover{background:color-mix(in srgb,var(--spark-color) 14%,transparent);}
+.spark-create-content .spark-preview-list li[data-playing]{background:color-mix(in srgb,var(--spark-color) 24%,transparent);}
+.spark-create-content .spark-preview-list li[data-playing] .spark-track-number{color:var(--ink);font-weight:700;}
+.spark-mix-summary>h3{letter-spacing:-.02em;}
+
+.spark-create-content .spark-name-field input{outline-offset:-2px;font-weight:600;background:color-mix(in srgb,var(--surface-color) 70%,transparent);}
+.spark-create-content .spark-name-field input:focus-visible{outline:2px solid var(--spark-color);box-shadow:none;}
+.spark-create-content #spark-save-form>h3{margin-top:1.25rem;}
+.audio-spark-detail .spark-detail-kind{width:max-content;padding:.25rem .625rem .25rem .375rem;border-radius:1rem;background:color-mix(in srgb,var(--accent) 22%,transparent);font-weight:600;}
+@media(prefers-reduced-motion:reduce){.spark-create-content .spark-preview-list li{transition:none;}}
+/* Light themes get a colored edge so pale fills keep their shape. */
+html[data-theme-mode=light] .spark-create .spark-create-content{--spark-fill:color-mix(in srgb,var(--spark-color) 82%,white);}
+html[data-theme-mode=light] .spark-create .spark-create-content :is(.spark-step-footer .spark-advance,.spark-preview-play,button[aria-pressed=true]){border:1px solid color-mix(in srgb,var(--spark-color) 70%,var(--spark-ink));}
+html[data-theme-mode=light] .spark-create .spark-create-content :is(.spark-moods,.spark-presets) button[aria-pressed=true]{border-color:color-mix(in srgb,var(--mood-color) 70%,var(--spark-ink));}

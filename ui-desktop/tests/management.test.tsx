@@ -28,7 +28,7 @@ test('album browser reads a summary and loads only the selected comparison',asyn
   return {count:1};
  });
  const refresh=vi.fn().mockResolvedValue(undefined);
- const library={tracks:[],albums:[{id:'album-1',title:'Studio',artist:'Artist',track_ids:[1]},{id:'other',title:'Other',artist:'Artist',track_ids:[2]}],sources:[]} as unknown as Library;
+ const library={tracks:[],albums:[{id:'album-1',title:'Studio',artist:'Artist',track_ids:[1]},{id:'other',title:'Other',artist:'Artist',track_ids:[2]}],artists:[],genres:[],sources:[]} as unknown as Library;
  render(<MetadataWorkspace library={library} busy={false} onTask={()=>{}} onRefresh={refresh}/>);
  await waitFor(()=>expect(bridge.call).toHaveBeenCalledWith('album_metadata',{request:{action:'summary'}}));
  expect(bridge.call.mock.calls.every(([,args])=>args.request.action==='summary')).toBe(true);
@@ -37,8 +37,7 @@ test('album browser reads a summary and loads only the selected comparison',asyn
  const change=await screen.findByRole('checkbox',{name:'Apply album for Song'});
  expect(change).not.toBeChecked();
  fireEvent.click(change);
- fireEvent.click(screen.getByRole('button',{name:'Review selected suggestions'}));
- fireEvent.click(screen.getByRole('button',{name:'Save in musicOS'}));
+ fireEvent.click(screen.getByRole('button',{name:'Use selected suggestions'}));
  await waitFor(()=>expect(bridge.call).toHaveBeenCalledWith('album_metadata',{request:{action:'apply',album_id:'album-1',token:'version-1',rows:[{track_id:1,fields:['album']}],write_files:false}}));
  expect(refresh).toHaveBeenCalled();
  expect(screen.getByRole('heading',{name:'Studio'})).toBeVisible();
@@ -46,12 +45,12 @@ test('album browser reads a summary and loads only the selected comparison',asyn
 
 test('configured managed storage has no Forget action while empty legacy storage can be cleaned up',async()=>{
  const {default:LibraryTools}=await import('../src/LibraryTools');const library={tracks:[],albums:[],artists:[],genres:[],protected_source_ids:[1],sources:[{id:1,path:'/managed',display_name:'Current MusicOS',kind:'managed',song_count:0,enabled:true,available:true,last_error:null},{id:2,path:'/legacy',display_name:'Legacy MusicOS',kind:'managed',song_count:0,enabled:true,available:false,last_error:null}]} as Library;
- render(<LibraryTools view="sources" onError={()=>{}} library={library} busy={false} onAdd={()=>{}} onTask={()=>{}} onRefresh={async()=>{}} copyOnlyNonLibraryDrops={false} onCopyOnlyNonLibraryDropsChange={()=>{}}/>);expect(screen.getAllByRole('button',{name:'Forget…'})).toHaveLength(1);expect(screen.getByRole('heading',{name:'Current MusicOS'}).closest('article')?.querySelector('button')).toBeNull();
+ render(<LibraryTools view="sources" onError={()=>{}} library={library} busy={false} onAdd={()=>{}} onZip={()=>{}} onTask={()=>{}} onRefresh={async()=>{}} copyOnlyNonLibraryDrops={false} onCopyOnlyNonLibraryDropsChange={()=>{}}/>);expect(screen.getAllByRole('button',{name:'Forget…'})).toHaveLength(1);expect(screen.getByRole('heading',{name:'Current MusicOS'}).closest('article')?.querySelector('button')).toBeNull();
 });
 
 test('dropped music exposes a controlled switch for skipping library files',async()=>{
  const {default:LibraryTools}=await import('../src/LibraryTools');
- const props={view:'sources' as const,library:{tracks:[],albums:[],artists:[],genres:[],sources:[]},busy:false,onError:()=>{},onAdd:()=>{},onTask:()=>{},onRefresh:async()=>{},onCopyOnlyNonLibraryDropsChange:vi.fn()};
+ const props={view:'sources' as const,library:{tracks:[],albums:[],artists:[],genres:[],sources:[]},busy:false,onError:()=>{},onAdd:()=>{},onZip:()=>{},onTask:()=>{},onRefresh:async()=>{},onCopyOnlyNonLibraryDropsChange:vi.fn()};
  const {rerender}=render(<LibraryTools {...props} copyOnlyNonLibraryDrops={false}/>);
  const toggle=screen.getByRole('switch',{name:'Only copy songs outside library folders'});
  expect(toggle).not.toBeChecked();
@@ -63,7 +62,7 @@ test('dropped music exposes a controlled switch for skipping library files',asyn
 
 test('Re-search all starts a library rescan and is disabled while a task is running',async()=>{
  const {default:LibraryTools}=await import('../src/LibraryTools');
- const props={view:'sources' as const,library:{tracks:[],albums:[],artists:[],genres:[],sources:[]},onError:()=>{},onAdd:()=>{},onTask:vi.fn(),onRefresh:async()=>{},copyOnlyNonLibraryDrops:false,onCopyOnlyNonLibraryDropsChange:()=>{}};
+ const props={view:'sources' as const,library:{tracks:[],albums:[],artists:[],genres:[],sources:[]},onError:()=>{},onAdd:()=>{},onZip:()=>{},onTask:vi.fn(),onRefresh:async()=>{},copyOnlyNonLibraryDrops:false,onCopyOnlyNonLibraryDropsChange:()=>{}};
  const {rerender}=render(<LibraryTools {...props} busy={false}/>);
  const button=screen.getByRole('button',{name:'Re-search all'});
  fireEvent.click(button);
@@ -74,7 +73,7 @@ test('Re-search all starts a library rescan and is disabled while a task is runn
 
 test('cancel stops the explicit suggestion task and keeps cached suggestions available',async()=>{
  bridge.call.mockImplementation(async (command)=>command==='album_metadata'?{album_ids:['album-1']}:undefined);
- const library={tracks:[],albums:[{id:'album-1',title:'Studio',artist:'Artist',track_ids:[1]}],sources:[]} as unknown as Library;
+ const library={tracks:[],albums:[{id:'album-1',title:'Studio',artist:'Artist',track_ids:[1]}],artists:[],genres:[],sources:[]} as unknown as Library;
  const props={library,busy:true,onTask:vi.fn(),onRefresh:async()=>{}};
  const task={kind:'enrich',running:true,processed:2,total:8,error:null,cancelled:false,message:''};
  const workspace=render(<MetadataWorkspace {...props} task={task}/>);

@@ -145,3 +145,15 @@ test('an explicit availability search shows unavailable songs without offering p
  await user.click(song);
  expect(onPlay).not.toHaveBeenCalled();
 });
+
+test('titled commands run from ordinary search, take a value and return as recents',async()=>{
+ localStorage.removeItem('musicos-recent-commands');
+ const plain=vi.fn(),level=vi.fn();
+ const {view,field,user}=renderSearch(library,[{name:'volume',title:'Set volume…',description:'Loudness',icon:'Audio',run:plain,argument:text=>/^\d+$/.test(text)?{title:`Set volume to ${text}%`,run:()=>level(Number(text))}:null}]);
+ await user.type(field,'volume 40');
+ expect(view.getAllByRole('option')[0]).toHaveAccessibleName(/Set volume to 40%/);
+ await user.keyboard('{Enter}');
+ expect(level).toHaveBeenCalledWith(40);expect(plain).not.toHaveBeenCalled();
+ await user.clear(field);
+ expect(within(view.getByRole('group',{name:'Recent'})).getByRole('option')).toHaveAccessibleName(/Set volume/);
+});

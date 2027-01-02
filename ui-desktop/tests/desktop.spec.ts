@@ -34,7 +34,7 @@ test('SuperCommand runs slash actions against the current song and last playlist
   }
   await search('/');
   await expect(dialog.getByRole('option',{name:/^\/gotoartist.*Nothing is playing/})).toBeDisabled();
-  await expect(dialog.getByRole('option',{name:/^\/settings/})).toBeEnabled();
+  await expect(dialog.getByRole('option',{name:/^\/settings\s/})).toBeEnabled();
   await page.keyboard.press('Escape');
 
   await page.getByRole('button',{name:'Open Clockwork Confetti',exact:true}).click();
@@ -760,12 +760,10 @@ test("management controls are intrinsic and batch edits change only chosen metad
  await page.getByRole('button',{name:'Select matching albums',exact:true}).click();
  await expect(page.locator('.metadata-selection output')).toHaveText('12 selected');
  if(await page.locator('.metadata-continue').isVisible())await page.locator('.metadata-continue').click();
- await expect(page.getByRole('button',{name:'Review changes to 12 songs',exact:true})).toBeDisabled();
- await page.getByRole('button',{name:'Artist change',exact:true}).click();await page.getByRole('menuitemradio',{name:'Set value',exact:true}).click();
- await page.getByRole('textbox',{name:'New artist',exact:true}).fill('Edited artist');
- await page.getByRole('button',{name:'Review changes to 12 songs',exact:true}).click();
- await page.getByRole('button',{name:'Apply changes to 12 songs',exact:true}).click();
- await expect(page.getByRole('status').filter({hasText:'Saved metadata for 12 songs.'})).toBeVisible();
+ await expect(page.getByRole('button',{name:'Save 12 songs',exact:true})).toBeDisabled();
+ await page.getByRole('textbox',{name:'Artist',exact:true}).fill('Edited artist');
+ await page.getByRole('button',{name:'Save 12 songs',exact:true}).click();
+ await expect(page.getByRole('status').filter({hasText:'Saved details for 12 songs.'})).toBeVisible();
  await library(page);await page.getByRole('button',{name:'Songs',exact:true}).click();
  await page.getByRole('button',{name:'Find in this list',exact:true}).click();await page.getByRole('searchbox',{name:'Find in Songs',exact:true}).fill('Edited artist');
  await expect(page.locator('.track-row')).toHaveCount(12);

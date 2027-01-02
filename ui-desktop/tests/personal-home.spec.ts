@@ -44,10 +44,10 @@ test('collection play reveals beside the menu without covering the art',async({p
  const play=row.getByRole('button',{name:'Play Road home'});
  await expect(play).toHaveCSS('opacity','1');
  const button=await play.boundingBox();
- const menu=await row.locator('.menu-trigger').boundingBox();
+ const box=await row.boundingBox();
  expect(button!.x).toBeGreaterThan(art!.x+art!.width);
- expect(button!.x+button!.width).toBeLessThanOrEqual(menu!.x+1);
- expect(button!.y+button!.height/2).toBeCloseTo(menu!.y+menu!.height/2);
+ expect(button!.x+button!.width).toBeLessThanOrEqual(box!.x+box!.width);
+ expect(Math.abs(button!.y+button!.height/2-box!.y-box!.height/2)).toBeLessThan(1);
  const base=await play.evaluate(button=>getComputedStyle(button).boxShadow);
  await play.hover();
  await expect.poll(()=>play.evaluate(button=>getComputedStyle(button).boxShadow)).not.toBe(base);

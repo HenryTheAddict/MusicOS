@@ -18,51 +18,139 @@ struct Parameters{axis:vec4<f32>,edge:vec4<f32>};@group(0)@binding(2)var<uniform
  else{let weights=array<f32,2>(14.2,4.1);let distances=array<f32,2>(0.9014084507,2.487804878);for(var i=0;i<2;i++){c+=(textureSample(source,smp,v.uv+d*distances[i]).rgb+textureSample(source,smp,v.uv-d*distances[i]).rgb)*weights[i];}c*=0.5/18.3;let t=sqrt(min(min(v.uv.x,v.uv.y),1.-max(v.uv.x,v.uv.y)));c*=1.-parameters.edge.x+parameters.edge.x*clamp(t*5.,0.,1.);}
  return vec4(c,1.);
 }"#;
+/// Composite output keeps the precision the preset's own math produced, and in
+/// HDR its over-range highlights. Feedback stays 8-bit: presets rely on how it
+/// decays, so more precision there would change how they look.
+pub const OUTPUT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const PRESENT: &str = r#"
-struct Out{@builtin(position)p:vec4<f32>,@location(0)uv:vec2<f32>};
-@vertex fn vs(@builtin(vertex_index)i:u32)->Out{let p=array<vec2<f32>,3>(vec2(-1.,-1.),vec2(3.,-1.),vec2(-1.,3.));return Out(vec4(p[i],0.,1.),p[i]*vec2(0.5,-0.5)+0.5);}
+struct Out{@builtin(position)p:vec4<f32>,@location(0)uv:vec2<f32>,@location(1)@interpolate(flat)scene:vec2<f32>};
 @group(0)@binding(0)var a:texture_2d<f32>;
 @group(0)@binding(1)var b:texture_2d<f32>;
 @group(0)@binding(2)var smp:sampler;
-struct Values{controls:vec4<f32>,shadow:vec4<f32>,mid:vec4<f32>,highlight:vec4<f32>};
+// finish.x: 0 exact copy, 1 SDR window, 2 HDR window. finish.y: HDR peak. finish.z: noise seed.
+struct Values{controls:vec4<f32>,shadow:vec4<f32>,mid:vec4<f32>,highlight:vec4<f32>,finish:vec4<f32>};
 @group(0)@binding(3)var<uniform> values:Values;
-@fragment fn fs(v:Out)->@location(0)vec4<f32>{
- var color=clamp(mix(textureSample(a,smp,v.uv).rgb,textureSample(b,smp,v.uv).rgb,values.controls.x)*values.controls.y,vec3(0.),vec3(1.));
- if values.controls.z>0.{
-  let weights=vec3(0.2126,0.7152,0.0722);
-  let light=dot(color,weights);
-  var tone=mix(values.shadow.rgb,values.mid.rgb,smoothstep(0.,0.5,light));
-  tone=mix(tone,values.highlight.rgb,smoothstep(0.5,0.85,light));
-  // Preserve a preset's different color regions, rather than mapping every
-  // equally bright pixel to the same purple/brown band.
-  let low=min(color.r,min(color.g,color.b));
-  let chromatic=color-vec3(low);
-  let hueWeights=chromatic/max(chromatic.r+chromatic.g+chromatic.b,0.001);
-  let hueTone=values.shadow.rgb*hueWeights.r+values.mid.rgb*hueWeights.g+values.highlight.rgb*hueWeights.b;
-  tone=mix(tone,hueTone,smoothstep(0.025,0.2,max(chromatic.r,max(chromatic.g,chromatic.b))));
-  // Fit chroma around the original luminance instead of clipping channels.
-  // This preserves bright details, black levels and SDR output.
-  let delta=tone-vec3(dot(tone,weights));
-  var amount=1.;
-  for(var channel=0;channel<3;channel++){
-   if delta[channel]>0.0001 {amount=min(amount,(1.-light)/delta[channel]);}
-   if delta[channel]<-0.0001 {amount=min(amount,-light/delta[channel]);}
+const weights=vec3<f32>(0.2126,0.7152,0.0722);
+fn picture(uv:vec2<f32>)->vec3<f32>{
+ var color=textureSampleLevel(a,smp,uv,0.).rgb;
+ if values.controls.x>0.{color=mix(color,textureSampleLevel(b,smp,uv,0.).rgb,values.controls.x);}
+ return max(color*values.controls.y,vec3(0.));
+}
+// Plain saturated color is bright in one channel only, so weigh in luminance too.
+fn shine(color:vec3<f32>)->f32{return 0.5*(max(color.r,max(color.g,color.b))+dot(color,weights));}
+@vertex fn vs(@builtin(vertex_index)corner:u32)->Out{
+ let p=array<vec2<f32>,3>(vec2(-1.,-1.),vec2(3.,-1.),vec2(-1.,3.));
+ // Brightness of the whole picture, and the level its brightest eighth starts at.
+ // A fixed level would leave dim scenes without HDR and wash out bright ones.
+ var average=0.;var level=0.;
+ if values.finish.x>1.5{
+  var tones:array<f32,192>;
+  for(var i=0;i<192;i++){
+   let color=min(picture((vec2(f32(i%16),f32(i/16))+0.5)/vec2(16.,12.)),vec3(1.));
+   average+=dot(color,weights);tones[i]=shine(color);
   }
-  color=clamp(vec3(light)+delta*max(0.,amount),vec3(0.),vec3(1.));
+  average/=192.;
+  var high=1.;
+  for(var step=0;step<7;step++){
+   let middle=(level+high)*0.5;var above=0;
+   for(var i=0;i<192;i++){above+=select(0,1,tones[i]>middle);}
+   if above>24{level=middle;}else{high=middle;}
+  }
  }
- return vec4(color,1.);
+ return Out(vec4(p[corner],0.,1.),p[corner]*vec2(0.5,-0.5)+0.5,vec2(average,clamp(level,0.24,0.88)));
+}
+fn random(position:vec2<f32>)->vec2<f32>{
+ var v=vec2<u32>(position)+vec2<u32>(u32(values.finish.z)*79u,u32(values.finish.z)*113u);
+ v=v*1664525u+1013904223u;v.x+=v.y*1664525u;v.y+=v.x*1664525u;
+ v=v^(v>>vec2(16u));v.x+=v.y*1664525u;v.y+=v.x*1664525u;v=v^(v>>vec2(16u));
+ return vec2<f32>(v&vec2(65535u))/65535.;
+}
+fn recolor(color:vec3<f32>)->vec3<f32>{
+ let light=dot(color,weights);
+ var tone=mix(values.shadow.rgb,values.mid.rgb,smoothstep(0.,0.5,light));
+ tone=mix(tone,values.highlight.rgb,smoothstep(0.5,0.85,light));
+ // Preserve a preset's different color regions, rather than mapping every
+ // equally bright pixel to the same purple/brown band.
+ let low=min(color.r,min(color.g,color.b));
+ let chromatic=color-vec3(low);
+ let hueWeights=chromatic/max(chromatic.r+chromatic.g+chromatic.b,0.001);
+ let hueTone=values.shadow.rgb*hueWeights.r+values.mid.rgb*hueWeights.g+values.highlight.rgb*hueWeights.b;
+ tone=mix(tone,hueTone,smoothstep(0.025,0.2,max(chromatic.r,max(chromatic.g,chromatic.b))));
+ // Fit chroma around the original luminance instead of clipping channels.
+ // This preserves bright details, black levels and SDR output.
+ let delta=tone-vec3(dot(tone,weights));
+ var amount=1.;
+ for(var channel=0;channel<3;channel++){
+  if delta[channel]>0.0001 {amount=min(amount,(1.-light)/delta[channel]);}
+  if delta[channel]<-0.0001 {amount=min(amount,-light/delta[channel]);}
+ }
+ return clamp(vec3(light)+delta*max(0.,amount),vec3(0.),vec3(1.));
+}
+@fragment fn fs(v:Out)->@location(0)vec4<f32>{
+ var raw=picture(v.uv);
+ let noise=random(v.p.xy);
+ if values.finish.x>0.5{
+  // Bands are wide areas one or two 8-bit steps apart. Average around a random
+  // nearby ring there, and leave anything with real contrast untouched.
+  let angle=noise.x*6.2831853;
+  let ring=vec2(cos(angle),sin(angle))*(3.+noise.y*13.);
+  let size=vec2<f32>(textureDimensions(a));
+  let across=ring/size;let along=vec2(-ring.y,ring.x)/size;
+  let near=(picture(v.uv+across)+picture(v.uv-across)+picture(v.uv+along)+picture(v.uv-along))*0.25;
+  raw=mix(near,raw,smoothstep(vec3(1.5/255.),vec3(4./255.),abs(near-raw)));
+ }
+ var color=raw;
+ if values.controls.z>0.{color=recolor(min(raw,vec3(1.)));}
+ if values.finish.x<0.5{return vec4(color,1.);}
+ color=min(color,vec3(1.));
+ // Triangular noise of one step turns the last rounding into invisible grain.
+ color=clamp(color+(noise.x-noise.y)/255.*min(color*255.,vec3(1.)),vec3(0.),vec3(1.));
+ if values.finish.x<1.5{return vec4(color,1.);}
+ // Ordinary tones match SDR exactly; only highlights rise into the display's headroom.
+ let peak=max(raw.r,max(raw.g,raw.b));
+ let lift=0.6*smoothstep(v.scene.y,min(v.scene.y+0.22,1.),shine(min(raw,vec3(1.))))+0.4*smoothstep(1.,2.5,peak);
+ let room=1.+(values.finish.y-1.)*(1.-0.7*smoothstep(0.25,0.75,v.scene.x));
+ let linear=select(pow((color+0.055)/1.055,vec3(2.4)),color/12.92,color<=vec3(0.04045));
+ // Highlights of a dim scene need a larger step to pass white at all.
+ let strongest=max(linear.r,max(linear.g,linear.b));
+ let gain=min(room/clamp(strongest,0.15,1.),room*3.5);
+ return vec4(linear*mix(1.,select(room,gain,room>1.),lift),1.);
 }"#;
+/// How the last pass writes to the window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Finish {
+    /// Unmodified copy, for textures and validation.
+    Exact,
+    /// Debanded and dithered for an 8-bit sRGB window.
+    Standard { frame: u64 },
+    /// Extended linear sRGB; `peak` is how far above white the display can go now.
+    Extended { frame: u64, peak: f32 },
+}
 
 pub struct Image {
     pub texture: wgpu::Texture,
     pub view: wgpu::TextureView,
     pub sampled: wgpu::TextureView,
     mip_views: Vec<wgpu::TextureView>,
+    mip_binds: std::cell::OnceCell<Vec<wgpu::BindGroup>>,
     pub width: u32,
     pub height: u32,
 }
 impl Image {
     pub fn new(device: &wgpu::Device, width: u32, height: u32) -> Self {
+        Self::with(device, width, height, FORMAT, u32::MAX)
+    }
+    /// Full-precision preset output. Nothing samples it smaller than full size.
+    pub fn output(device: &wgpu::Device, width: u32, height: u32) -> Self {
+        Self::with(device, width, height, OUTPUT, 1)
+    }
+    fn with(
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+        format: wgpu::TextureFormat,
+        levels: u32,
+    ) -> Self {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Visualizer library surface"),
             size: wgpu::Extent3d {
@@ -70,10 +158,10 @@ impl Image {
                 height: height.max(1),
                 depth_or_array_layers: 1,
             },
-            mip_level_count: width.max(height).max(1).ilog2() + 1,
+            mip_level_count: (width.max(height).max(1).ilog2() + 1).min(levels),
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: FORMAT,
+            format,
             usage: wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::COPY_SRC
@@ -99,6 +187,7 @@ impl Image {
             view,
             sampled,
             mip_views,
+            mip_binds: Default::default(),
             width: width.max(1),
             height: height.max(1),
         }
@@ -232,6 +321,14 @@ pub struct Layer {
     random: crate::random::Random,
     comp_uniform: wgpu::Buffer,
     blur_levels: usize,
+    blur_uniforms: [wgpu::Buffer; 6],
+    /// Inputs of each blur pass, for either feedback image.
+    blur_binds: Vec<[wgpu::BindGroup; 2]>,
+    /// Preset inputs by [warp or composite][feedback image], and the wrap they use.
+    binds: [[Option<wgpu::BindGroup>; 2]; 2],
+    bound_wrap: bool,
+    ceiling: f32,
+    copies: std::cell::OnceCell<[Presenter; 2]>,
     mipmaps: Mipmaps,
     pixel: crate::pixel::Pixel,
     pub sprite: crate::sprites::SpriteRenderer,
@@ -292,6 +389,7 @@ impl Layer {
             attributes: &attributes,
         }];
         let make = |kind: &str| -> Result<wgpu::RenderPipeline> {
+            let format = if kind == "comp" { OUTPUT } else { FORMAT };
             let code = shaders::compile(source[kind].as_str().unwrap(), kind == "comp")?;
             let fragment = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some(kind),
@@ -306,7 +404,7 @@ impl Layer {
                 &buffers,
                 &fragment,
                 "main",
-                FORMAT,
+                format,
             ))
         };
         let warp = make("warp")?;
@@ -402,17 +500,11 @@ impl Layer {
             source: wgpu::ShaderSource::Wgsl(BLUR.into()),
         });
         let blur_pipeline = pipeline(device, "Blur", &bl, &bs, "vs", &[], &bs, "fs", FORMAT);
-        Ok(Self {
+        let mut layer = Self {
             feedback: std::array::from_fn(|_| Image::new(device, width, height)),
-            output: Image::new(device, width, height),
-            blur: std::array::from_fn(|i| {
-                let (w, h) = blur_size(width, height, [0.25, 0.125, 0.0625][i]);
-                Image::new(device, w, h)
-            }),
-            blur_temp: std::array::from_fn(|i| {
-                let (w, h) = blur_size(width, height, [0.5, 0.125, 0.0625][i]);
-                Image::new(device, w, h)
-            }),
+            output: Image::output(device, width, height),
+            blur: blur_images(device, width, height),
+            blur_temp: blur_temporaries(device, width, height),
             noise,
             samplers,
             uniform: uniform(device, "Preset globals", 1024),
@@ -446,7 +538,66 @@ impl Layer {
                 .unwrap_or(0),
             sprite: crate::sprites::SpriteRenderer::new(device),
             model,
-        })
+            blur_uniforms: std::array::from_fn(|_| uniform(device, "Blur", 32)),
+            blur_binds: Vec::new(),
+            binds: Default::default(),
+            bound_wrap: false,
+            ceiling: 1.,
+            copies: Default::default(),
+        };
+        layer.bind_blurs(device);
+        Ok(layer)
+    }
+    /// How far above white the preset's own highlights may go; 1 is ordinary SDR.
+    pub fn set_ceiling(&mut self, ceiling: f32) {
+        self.ceiling = ceiling.clamp(1., 8.);
+    }
+    fn bind_blurs(&mut self, device: &wgpu::Device) {
+        let bind = |source: &Image, index: usize| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout: &self.blur_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&source.sampled),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&self.samplers[1]),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: self.blur_uniforms[index].as_entire_binding(),
+                    },
+                ],
+            })
+        };
+        let mut binds = Vec::with_capacity(self.blur_levels * 2);
+        for i in 0..self.blur_levels {
+            binds.push(if i == 0 {
+                [bind(&self.feedback[0], 0), bind(&self.feedback[1], 0)]
+            } else {
+                let shared = bind(&self.blur[i - 1], i * 2);
+                [shared.clone(), shared]
+            });
+            let shared = bind(&self.blur_temp[i], i * 2 + 1);
+            binds.push([shared.clone(), shared]);
+        }
+        self.blur_binds = binds;
+    }
+    fn prepare_bindings(&mut self, device: &wgpu::Device) {
+        let wrap = self.model.get("wrap") != 0.;
+        if wrap != self.bound_wrap {
+            self.bound_wrap = wrap;
+            self.binds = Default::default();
+        }
+        for (comp, image) in [(0, self.at), (1, 1 - self.at)] {
+            if self.binds[comp][image].is_none() {
+                self.binds[comp][image] =
+                    Some(self.bindings(device, &self.feedback[image], comp == 1));
+            }
+        }
     }
     fn bindings(&self, device: &wgpu::Device, main: &Image, comp: bool) -> wgpu::BindGroup {
         let mut entries = vec![wgpu::BindGroupEntry {
@@ -508,7 +659,7 @@ impl Layer {
         let ay = (h / w).min(1.);
         data[8] = [ax, ay, 1. / ax, 1. / ay];
         data[9] = [w, h, 1. / w, 1. / h];
-        data[10] = [w, h, 0., 0.];
+        data[10] = [w, h, self.ceiling, 0.];
         data[11] = std::array::from_fn(|_| self.random.next() as f32);
         data[12] = self.rand_preset;
         for i in 0..4 {
@@ -598,7 +749,7 @@ impl Layer {
         gpu.queue
             .write_buffer(&self.comp_vertex, 0, bytemuck::cast_slice(&comp_vertices));
         let next = 1 - self.at;
-        let bind = self.bindings(&gpu.device, &self.feedback[self.at], false);
+        self.prepare_bindings(&gpu.device);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         self.pixel.profiled(
             gpu,
@@ -615,7 +766,7 @@ impl Layer {
         {
             let mut p = pass(&mut encoder, &self.feedback[next].view, "Original warp");
             p.set_pipeline(&self.warp);
-            p.set_bind_group(0, &bind, &[]);
+            p.set_bind_group(0, &self.binds[0][self.at], &[]);
             p.set_vertex_buffer(0, self.vertex.slice(..));
             p.set_index_buffer(self.index.slice(..), wgpu::IndexFormat::Uint32);
             p.draw_indexed(0..self.model.indices.len() as u32, 0, 0..1);
@@ -626,9 +777,9 @@ impl Layer {
             } else {
                 &self.blur[i - 1]
             };
-            for (horizontal, source, target) in [
-                (true, input, &self.blur_temp[i]),
-                (false, &self.blur_temp[i], &self.blur[i]),
+            for (index, horizontal, source, target) in [
+                (i * 2, true, input, &self.blur_temp[i]),
+                (i * 2 + 1, false, &self.blur_temp[i], &self.blur[i]),
             ] {
                 let d = if horizontal {
                     let min = self.model.get(&format!("b{}n", i + 1));
@@ -667,34 +818,11 @@ impl Layer {
                         0.,
                     ]
                 };
-                let u = gpu
-                    .device
-                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: None,
-                        contents: bytemuck::cast_slice(&d),
-                        usage: wgpu::BufferUsages::UNIFORM,
-                    });
-                let b = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: None,
-                    layout: &self.blur_layout,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: wgpu::BindingResource::TextureView(&source.sampled),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::Sampler(&self.samplers[1]),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 2,
-                            resource: u.as_entire_binding(),
-                        },
-                    ],
-                });
+                gpu.queue
+                    .write_buffer(&self.blur_uniforms[index], 0, bytemuck::cast_slice(&d));
                 let mut p = pass(&mut encoder, &target.view, "Feedback blur");
                 p.set_pipeline(&self.blur_pipeline);
-                p.set_bind_group(0, &b, &[]);
+                p.set_bind_group(0, &self.blur_binds[index][next], &[]);
                 p.draw(0..3, 0..1);
                 drop(p);
                 self.mipmaps.generate(gpu, &mut encoder, target);
@@ -715,7 +843,6 @@ impl Layer {
         globals[11] = std::array::from_fn(|_| self.random.next() as f32);
         gpu.queue
             .write_buffer(&self.comp_uniform, 0, bytemuck::cast_slice(&globals));
-        let bind = self.bindings(&gpu.device, &self.feedback[next], true);
         {
             let mut p = pass_with_timestamps(
                 &mut encoder,
@@ -728,7 +855,7 @@ impl Layer {
                 }),
             );
             p.set_pipeline(&self.comp);
-            p.set_bind_group(0, &bind, &[]);
+            p.set_bind_group(0, &self.binds[1][next], &[]);
             p.set_vertex_buffer(0, self.comp_vertex.slice(..));
             p.set_index_buffer(self.index.slice(..), wgpu::IndexFormat::Uint32);
             p.draw_indexed(0..self.model.indices.len() as u32, 0, 0..1);
@@ -742,9 +869,12 @@ impl Layer {
             return;
         }
         let next = std::array::from_fn(|_| Image::new(&gpu.device, width, height));
-        let presenter = Presenter::new(&gpu.device, FORMAT);
+        let output = Image::output(&gpu.device, width, height);
+        let [feedback, finished] = self
+            .copies
+            .get_or_init(|| [FORMAT, OUTPUT].map(|format| Presenter::new(&gpu.device, format)));
         for i in 0..2 {
-            presenter.draw(
+            feedback.draw(
                 gpu,
                 &next[i].view,
                 &self.feedback[i],
@@ -753,16 +883,14 @@ impl Layer {
                 1.,
             );
         }
+        // A paused picture keeps showing while the window changes size.
+        finished.draw(gpu, &output.view, &self.output, &self.output, 0., 1.);
         self.feedback = next;
-        self.output = Image::new(&gpu.device, width, height);
-        self.blur = std::array::from_fn(|i| {
-            let (w, h) = blur_size(width, height, [0.25, 0.125, 0.0625][i]);
-            Image::new(&gpu.device, w, h)
-        });
-        self.blur_temp = std::array::from_fn(|i| {
-            let (w, h) = blur_size(width, height, [0.5, 0.125, 0.0625][i]);
-            Image::new(&gpu.device, w, h)
-        });
+        self.output = output;
+        self.blur = blur_images(&gpu.device, width, height);
+        self.blur_temp = blur_temporaries(&gpu.device, width, height);
+        self.binds = Default::default();
+        self.bind_blurs(&gpu.device);
     }
     pub fn mesh_buffer(&self) -> &wgpu::Buffer {
         &self.vertex
@@ -786,7 +914,12 @@ impl Presenter {
                 texture_binding(1),
                 sampler_binding(2),
                 uniform_binding(3),
-            ],
+            ]
+            // The vertex stage measures overall brightness once per frame.
+            .map(|entry| wgpu::BindGroupLayoutEntry {
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ..entry
+            }),
         });
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: None,
@@ -794,7 +927,7 @@ impl Presenter {
             push_constant_ranges: &[],
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Visualizer SDR output"),
+            label: Some("Visualizer output"),
             source: wgpu::ShaderSource::Wgsl(PRESENT.into()),
         });
         let pipeline = pipeline(
@@ -816,7 +949,7 @@ impl Presenter {
                 min_filter: wgpu::FilterMode::Linear,
                 ..Default::default()
             }),
-            values: uniform(device, "Visualizer blend and album colors", 64),
+            values: uniform(device, "Visualizer blend and album colors", 80),
         }
     }
     pub fn draw(
@@ -841,13 +974,34 @@ impl Presenter {
         beat_gain: f32,
         palette: Option<[[f32; 3]; 3]>,
     ) {
+        self.draw_finished(gpu, target, [a, b], blend, beat_gain, palette, Finish::Exact);
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_finished(
+        &self,
+        gpu: &Gpu,
+        target: &wgpu::TextureView,
+        [a, b]: [&Image; 2],
+        blend: f32,
+        beat_gain: f32,
+        palette: Option<[[f32; 3]; 3]>,
+        finish: Finish,
+    ) {
         let palette = palette.filter(|colors| {
             colors
                 .iter()
                 .flatten()
                 .all(|v| v.is_finite() && (0. ..=1.).contains(v))
         });
-        let mut values = [[0_f32; 4]; 4];
+        let mut values = [[0_f32; 4]; 5];
+        // A short seed cycle keeps the grain moving and the arithmetic exact.
+        values[4] = match finish {
+            Finish::Exact => [0.; 4],
+            Finish::Standard { frame } => [1., 1., (frame % 251) as f32, 0.],
+            Finish::Extended { frame, peak } => {
+                [2., peak.clamp(1., 8.), (frame % 251) as f32, 0.]
+            }
+        };
         values[0] = [
             blend.clamp(0., 1.),
             beat_gain.clamp(1., 1.06),
@@ -855,7 +1009,7 @@ impl Presenter {
             0.,
         ];
         if let Some(colors) = palette {
-            for (target, color) in values[1..].iter_mut().zip(colors) {
+            for (target, color) in values[1..4].iter_mut().zip(colors) {
                 target[..3].copy_from_slice(&color);
             }
         }
@@ -894,6 +1048,21 @@ impl Presenter {
     }
 }
 
+const BLUR_RATIOS: [f64; 3] = [0.25, 0.125, 0.0625];
+fn blur_images(device: &wgpu::Device, width: u32, height: u32) -> [Image; 3] {
+    BLUR_RATIOS.map(|ratio| {
+        let (w, h) = blur_size(width, height, ratio);
+        Image::new(device, w, h)
+    })
+}
+/// Half-finished blurs. Only the first is read smaller than it was drawn, at half
+/// size, so no other level of any of them is ever sampled.
+fn blur_temporaries(device: &wgpu::Device, width: u32, height: u32) -> [Image; 3] {
+    std::array::from_fn(|i| {
+        let (w, h) = blur_size(width, height, [0.5, 0.125, 0.0625][i]);
+        Image::with(device, w, h, FORMAT, if i == 0 { 3 } else { 1 })
+    })
+}
 fn blur_size(width: u32, height: u32, ratio: f64) -> (u32, u32) {
     (
         (((width as f64 * ratio).max(16.) + 3.) / 16.).floor() as u32 * 16,
@@ -943,29 +1112,35 @@ impl Mipmaps {
         }
     }
     fn generate(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, image: &Image) {
-        for (i, target) in image.mip_views.iter().enumerate() {
-            let source = if i == 0 {
-                &image.view
-            } else {
-                &image.mip_views[i - 1]
-            };
-            let bind = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: None,
-                layout: &self.layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(source),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&self.sampler),
-                    },
-                ],
-            });
+        let binds = image.mip_binds.get_or_init(|| {
+            (0..image.mip_views.len())
+                .map(|i| {
+                    let source = if i == 0 {
+                        &image.view
+                    } else {
+                        &image.mip_views[i - 1]
+                    };
+                    gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: None,
+                        layout: &self.layout,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: wgpu::BindingResource::TextureView(source),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: wgpu::BindingResource::Sampler(&self.sampler),
+                            },
+                        ],
+                    })
+                })
+                .collect()
+        });
+        for (target, bind) in image.mip_views.iter().zip(binds) {
             let mut p = pass(encoder, target, "Feedback mipmap");
             p.set_pipeline(&self.pipeline);
-            p.set_bind_group(0, &bind, &[]);
+            p.set_bind_group(0, bind, &[]);
             p.draw(0..3, 0..1);
         }
     }

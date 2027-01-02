@@ -1,10 +1,31 @@
 //! Bounded equation evaluator for the curated EEL sources. No JS, eval, loops,
 //! allocation in evaluation, filesystem, network, or user-supplied programs.
 use anyhow::{bail, ensure, Result};
-use std::collections::BTreeMap;
+use std::{
+    collections::HashMap,
+    hash::{BuildHasherDefault, Hasher},
+};
+/// Names are short, built in and looked up hundreds of times per frame.
+#[derive(Clone)]
+struct NameHasher(u64);
+impl Default for NameHasher {
+    fn default() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+}
+impl Hasher for NameHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.0 = (self.0 ^ u64::from(*byte)).wrapping_mul(0x100_0000_01b3);
+        }
+    }
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
 #[derive(Clone, Default, Debug)]
 pub struct Symbols {
-    names: BTreeMap<String, usize>,
+    names: HashMap<String, usize, BuildHasherDefault<NameHasher>>,
 }
 impl Symbols {
     pub fn slot(&mut self, name: &str) -> usize {

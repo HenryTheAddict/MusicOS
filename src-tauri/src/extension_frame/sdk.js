@@ -69,6 +69,18 @@
       songs: (offset = 0, limit = 200) => ask('library.songs', offset, limit),
     },
     lyrics: { get: () => ask('lyrics.get') },
+    mods: {
+      list: () => ask('mods.list'),
+      get: id => ask('mods.get', id),
+      set: (id, mods) => ask('mods.set', id, mods),
+      stems: id => ask('mods.stems', id),
+      waveform: id => ask('mods.waveform', id),
+      beats: id => ask('mods.beats', id),
+    },
+    files: {
+      save: (name, text) => ask('files.save', name, text),
+      open: types => ask('files.open', types),
+    },
     storage: {
       get: async (key, fallback) => (await ask('storage.get', key)) ?? fallback,
       set: (key, value) => ask('storage.set', key, value),

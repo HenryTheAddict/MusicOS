@@ -1,7 +1,7 @@
 import {expect,test} from '@playwright/test';
 import {settleAnimations} from './support/ui';
 
-test('playback auto-scroll keeps an upcoming cue blurred under a stationary pointer',async({page})=>{
+test('playback auto-scroll keeps upcoming cues in focus order under a stationary pointer',async({page})=>{
  await page.route('**/src/bridge.ts*',async route=>{
   const response=await route.fetch(),body=await response.text();
   const start=body.indexOf('export async function subscribe('),end=body.indexOf('\n}',start)+2;
@@ -20,8 +20,10 @@ test('playback auto-scroll keeps an upcoming cue blurred under a stationary poin
  const offset=()=>scroller.evaluate(el=>el.scrollTop);
  await page.mouse.move(10,10);
  await expect(current).toHaveAttribute('aria-current','true');
- await expect(next).toHaveCSS('filter','blur(0.55px)');
- await settleAnimations(page);
+ await expect(next).toHaveCSS('filter','blur(0px)');
+ // Scrolling clears hover, so let the follow come to rest first.
+ const rest=()=>expect.poll(async()=>{const start=await offset();await page.waitForTimeout(120);return await offset()-start;}).toBe(0);
+ await settleAnimations(page);await rest();
  const before=await offset();
  const box=(await next.boundingBox())!;
  const x=box.x+box.width/2,y=box.y+box.height/2;
@@ -33,8 +35,9 @@ test('playback auto-scroll keeps an upcoming cue blurred under a stationary poin
  await expect.poll(offset).toBeGreaterThan(before);
  await expect(lyrics).toHaveAttribute('data-following','true');
  await expect.poll(()=>later.evaluate(el=>el.matches(':hover'))).toBe(true);
- await expect(later).toHaveCSS('filter','blur(0.55px)');
+ await expect(later).toHaveCSS('filter','blur(0px)');
 
+ await rest();
  await page.mouse.move(x+1,y);
  await expect(later).toHaveCSS('filter','none');
 });
@@ -66,8 +69,8 @@ for(const width of [480,1280])test(`lyrics keep their reading space when follow 
   await expect(cues.nth(2)).toBeVisible();
   await expect(cues.nth(3)).toBeVisible();
   await expect(lyrics.getByRole('button',{name:/Carry the sound with you/})).toHaveCount(1);
-  await expect(cues.nth(2)).toHaveCSS('filter',reducedMotion==='reduce'?'none':'blur(0.55px)');
-  await expect(cues.nth(3)).toHaveCSS('filter',reducedMotion==='reduce'?'none':'blur(1.1px)');
+  await expect(cues.nth(2)).toHaveCSS('filter',reducedMotion==='reduce'?'none':'blur(0px)');
+  await expect(cues.nth(3)).toHaveCSS('filter',reducedMotion==='reduce'?'none':'blur(0.55px)');
   await expect(cues.nth(0)).toHaveCSS('opacity','0.63');
   await expect(cues.nth(2)).toHaveCSS('opacity','0.63');
  }
@@ -106,8 +109,8 @@ test('arrow keys reach upcoming lyric cues and Enter and Space seek with one cue
  await expect(lyrics).toHaveAttribute('data-following','true');
  await page.mouse.move(10,10);
  await expect(lyrics.locator('.lyric-line')).toHaveCount(4);
- await expect(next).toHaveCSS('filter','blur(0.55px)');
- await expect(later).toHaveCSS('filter','blur(1.1px)');
+ await expect(next).toHaveCSS('filter','blur(0px)');
+ await expect(later).toHaveCSS('filter','blur(0.55px)');
  await scroller.focus();
  await page.keyboard.press('Tab');
  await expect(current).toBeFocused();
@@ -212,7 +215,7 @@ test('timed lyrics show sung, in-progress and upcoming words without changing th
  const visible=()=>words.evaluateAll(nodes=>nodes.map(el=>Number(getComputedStyle(el,'::after').opacity)));
  const bounds=()=>words.evaluateAll(nodes=>nodes.map(el=>{
   const word=el.getBoundingClientRect(),cue=el.closest('.lyric-line')!.getBoundingClientRect();
-  return [word.x-cue.x,word.y-cue.y,word.width,word.height];
+  return [word.x-cue.x,word.y-cue.y,word.width,word.height].map(value=>Math.round(value*100)/100);
  }));
  const before=await bounds();
  await page.emulateMedia({reducedMotion:'reduce'});

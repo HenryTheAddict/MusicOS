@@ -145,7 +145,7 @@ pub fn glsl(body: &str, comp: bool) -> String {
     text += "float rad=length(uv_orig-0.5);float ang=atan(uv_orig.x-0.5,uv_orig.y-0.5);\n";
     text += &rewrite(body);
     text += if comp {
-        "\nfragColor=vec4(ret,vColor.a);}"
+        "\nfragColor=vec4(clamp(ret,vec3(0.0),vec3(G.v[10].z)),vColor.a);}"
     } else {
         "\nfragColor=vec4(ret,1.0)*vColor;}"
     };

@@ -97,9 +97,7 @@ test('a dropped image can be reviewed and saved without a provider lookup',async
  });
  await page.locator('[data-album-cover-drop]').dispatchEvent('drop',{dataTransfer:data});
  await expect(page.getByText(/160 × 96/).first()).toBeVisible();
- await page.getByRole('button',{name:'Review cover',exact:true}).click();
- await expect(page.getByRole('region',{name:'Review changes'})).toContainText('Clockwork Confetti');
- await page.getByRole('button',{name:'Save cover only',exact:true}).click();
+ await page.getByRole('button',{name:'Save cover',exact:true}).click();
  await expect(page.getByRole('status').filter({hasText:'Cover updated'})).toBeVisible();
 });
 
@@ -209,6 +207,7 @@ test('matching covers clear the browser suggestion and bulk artwork lines up',as
  await expect(release).toHaveCount(1);
  const id=await release.getAttribute('data-release-id');
  await release.click();
+ await page.getByRole('tab',{name:'Cover',exact:true}).click();
  await expect(page.getByText('Suggested cover matches', {exact:true})).toBeVisible();
  await expect(browser.locator(`[data-release-id="${id}"]`)).toContainText('Already matches');
  await page.screenshot({path:'out/musicos-polish-metadata.png'});
@@ -246,23 +245,19 @@ test('all four header playback shortcuts fit smaller windows',async({page})=>{
  }
 });
 
-test('navigation icons press independently and respect Reduce Motion',async({page})=>{
+test('navigation controls press once and respect Reduce Motion',async({page})=>{
  await page.goto('/?fixture=1');
- const icons=['Albums','Artists','Songs','More library views'];
+ const icons=['Albums','Artists','Songs'];
  for(const name of icons){
   const button=page.getByRole('button',{name,exact:true});
   await button.hover();
   await page.mouse.down();
-  const icon=button.locator('> .icon');
-  if(name!=='More library views'){
-   await expect.poll(()=>icon.evaluate(el=>getComputedStyle(el).transform)).not.toBe('none');
-  }
+  await expect.poll(()=>button.evaluate(el=>Number.parseFloat(getComputedStyle(el).scale))).toBeLessThan(1);
   await page.mouse.up();
-  if(name==='More library views')await page.keyboard.press('Escape');
  }
  const find=page.getByRole('button',{name:'Find in this list'});
  await find.hover();await page.mouse.down();
- await expect.poll(()=>find.locator('> .icon').evaluate(el=>getComputedStyle(el).transform)).not.toBe('none');
+ await expect.poll(()=>find.evaluate(el=>Number.parseFloat(getComputedStyle(el).scale))).toBeLessThan(1);
  await page.mouse.up();await page.keyboard.press('Escape');
  await page.getByRole('button',{name:'Choose section'}).click();
  await page.getByRole('menuitem',{name:'Settings',exact:true}).click();

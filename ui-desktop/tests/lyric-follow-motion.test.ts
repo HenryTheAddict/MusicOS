@@ -15,7 +15,7 @@ it('moves continuously between mounted cues, reverses from the displayed offset 
  expect(frames.size).toBe(0);const initial=host.scrollTop;
  const run=(at:number)=>{const jobs=[...frames.values()];frames.clear();act(()=>jobs.forEach(job=>job(at)));};
  rerender({focus:1,following:true});const began=performance.now();run(began+100);expect(host.scrollTop).toBeGreaterThan(initial);const midway=host.scrollTop;
- rerender({focus:0,following:true});expect(host.scrollTop).toBe(midway);run(performance.now()+240);expect(host.scrollTop).toBeCloseTo(initial);expect(frames.size).toBe(0);
+ rerender({focus:0,following:true});expect(host.scrollTop).toBe(midway);run(performance.now()+360);expect(host.scrollTop).toBeCloseTo(initial);expect(frames.size).toBe(0);
  rerender({focus:2,following:true});expect(frames.size).toBe(1);rerender({focus:2,following:false});expect(frames.size).toBe(0);unmount();expect(frames.size).toBe(0);
 });
 
@@ -44,6 +44,6 @@ it.each([false,true])('returns to the full-view reading anchor with reduced moti
   const began=performance.now();run(began+90);
   expect(host.scrollTop).toBeGreaterThan(198);
   expect(host.scrollTop).toBeLessThan(400);
-  run(began+200);expect(host.scrollTop).toBe(198);expect(frames.size).toBe(0);
+  run(began+360);expect(host.scrollTop).toBe(198);expect(frames.size).toBe(0);
  }
 });

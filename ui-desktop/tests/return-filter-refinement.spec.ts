@@ -41,14 +41,13 @@ test('revision filter reverses its clipped reveal, preserves nested Escape and r
  await page.keyboard.press('Escape');await expect(panel).toHaveCount(0);await expect(trigger).toBeFocused();
  await page.emulateMedia({reducedMotion:'reduce'});await trigger.click();await expect(panel).toBeVisible();expect(await panel.evaluate(n=>n.getAnimations({subtree:true}).filter(a=>a.playState==='running').length)).toBe(0);await page.keyboard.press('Escape');await expect(panel).toHaveCount(0);
 });
-for(const mode of ['words','rtlwords'])test(`revision ${mode} keeps its light layer through word handoffs and seeks`,async({page})=>{
+for(const mode of ['words','rtlwords'])test(`revision ${mode} lights its own words through word handoffs and seeks`,async({page})=>{
  await page.route('**/src/bridge.ts*',async route=>{const response=await route.fetch(),body=await response.text(),start=body.indexOf('export async function subscribe('),end=body.indexOf('\n}',start)+2;await route.fulfill({response,body:body.slice(0,start)+`export async function subscribe(event,callback){const fn=e=>callback(e.detail);window.addEventListener('qa:'+event,fn);return()=>window.removeEventListener('qa:'+event,fn);}`+body.slice(end)});});
  await page.goto(`/?fixture=1&lyrics=1&lyricsCase=${mode}`);await page.getByRole('button',{name:'Open lyrics',exact:true}).click();const player=page.locator('.expanded-player');await expect(player.locator('.lyric-word').first()).toBeVisible();
  const tick=async(position:number)=>{await page.evaluate(position=>window.dispatchEvent(new CustomEvent('qa:playback',{detail:{position,is_playing:false}})),position);};
- await tick(.25);const layer=player.locator('.lyric-glow-layer');await expect(layer).toHaveCount(1);await expect(layer.locator('.lyric-word').first()).toHaveCSS('opacity',/0\.[0-9]+/);await layer.evaluate(n=>n.dataset.continuity='retained');
- const first=player.locator('.lyrics-lines .lyric-word').first();const before=await first.evaluate(n=>n.style.getPropertyValue('--word-progress'));await tick(.4);await expect.poll(()=>first.evaluate(n=>n.style.getPropertyValue('--word-progress'))).not.toBe(before);
- await tick(mode==='words'?.7:1.95);await expect(layer).toHaveAttribute('data-continuity','retained');await tick(.1);await expect(layer).toHaveAttribute('data-continuity','retained');
- await page.keyboard.press('Escape');await expect(player).not.toBeVisible();await expect(page.locator('.lyric-glow-layer')).toHaveCount(0);expect(await page.evaluate(()=>document.getAnimations().filter(a=>a.playState==='running'&&a.id.startsWith('lyric')).length)).toBe(0);
+ await tick(.25);const first=player.locator('.lyrics-lines .lyric-word').first();await expect.poll(()=>first.evaluate(n=>Number(n.style.getPropertyValue('--glow-strength')))).toBeGreaterThan(0);const before=await first.evaluate(n=>n.style.getPropertyValue('--word-progress'));await tick(.4);await expect.poll(()=>first.evaluate(n=>n.style.getPropertyValue('--word-progress'))).not.toBe(before);
+ await tick(mode==='words'?.7:1.95);await expect.poll(()=>first.evaluate(n=>Number(n.style.getPropertyValue('--glow-strength')))).toBe(0);await tick(.1);await expect.poll(()=>first.evaluate(n=>Number(n.style.getPropertyValue('--glow-strength')))).toBeGreaterThan(0);
+ await page.keyboard.press('Escape');await expect(player).not.toBeVisible();expect(await page.evaluate(()=>document.getAnimations().filter(a=>a.playState==='running'&&a.id.startsWith('lyric')).length)).toBe(0);
 });
 test('metadata shows changed fields and groups recording sources',async({page})=>{
  await page.goto('/?fixture=1');

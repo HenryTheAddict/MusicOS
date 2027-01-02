@@ -34,7 +34,7 @@
 .mini-player .mini-queue-empty{margin:0;opacity:1;padding:12px;font-size:12px;color:var(--secondary-ink);text-align:left;}
 .mini-player :is(.mini-player-tools,.mini-player-transport)>button{display:grid;place-items:center;flex:0 0 40px;width:40px;height:40px;min-width:0;min-height:0;padding:0;margin:0;border:0;border-radius:12px;line-height:0;background:transparent;color:var(--ink);box-shadow:none;transition:background-color 140ms ease-out,scale 140ms ease-out;}
 .mini-player :is(.mini-player-tools,.mini-player-transport)>button:hover{background:var(--control-surface);}
-.mini-player :is(.mini-player-tools,.mini-player-transport)>button:active{scale:.98;}
+
 .mini-player .mini-player-tools .icon{display:block;width:24px;height:24px;margin:0;}
 .mini-player .mini-player-transport .icon{display:block;width:29px;height:29px;margin:0;}
 .mini-player .mini-player-transport>button:nth-child(2) .icon{width:36px;height:36px;}
@@ -162,6 +162,6 @@
 .retained-panel-lyrics{display:flex;flex:1;min-height:0;}.retained-panel-lyrics[hidden]{display:none;}.retained-panel-lyrics>.lyrics-pane{flex:1;min-height:0;}
 /* Colors only: the cover tints the same layout in every size and view. The
    repeated class outranks the dark theme and Settings preview surfaces. */
-[data-cover-colors] .mini-player.mini-player.mini-player{--ink:#faf6f0;--icon-fill:#faf6f0;--icon-stroke:#faf6f0;--control-surface:color-mix(in srgb,var(--ink) 12%,transparent);color:var(--ink);background:var(--surface-color) linear-gradient(165deg,var(--surface-color) 25%,var(--blob-color));}
+[data-cover-colors] .mini-player.mini-player.mini-player{--ink:#faf6f0;--icon-fill:#faf6f0;--icon-stroke:#faf6f0;--control-surface:color-mix(in srgb,var(--ink) 12%,transparent);color:var(--ink);background:var(--dither),var(--surface-color) linear-gradient(165deg,var(--surface-color) 25%,var(--blob-color));}
 [data-cover-colors] .mini-player .progress-rail{background:color-mix(in srgb,var(--ink) 26%,transparent);}
 [data-cover-colors] .mini-player .mini-actions-popover{background:var(--surface-color);}

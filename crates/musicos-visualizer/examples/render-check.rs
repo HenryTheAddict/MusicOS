@@ -1,5 +1,5 @@
 //! Offscreen validation fixture. Never opens musicOS or its user profile.
-use musicos_visualizer::{catalog, gpu::Gpu, model::Audio, renderer::Layer};
+use musicos_visualizer::{catalog, gpu::Gpu, model::Audio, renderer::{Image, Layer, Presenter}};
 use std::{path::PathBuf, time::Instant};
 fn main() -> anyhow::Result<()> {
     let folder = PathBuf::from(
@@ -92,7 +92,16 @@ fn main() -> anyhow::Result<()> {
                 serde_json::to_vec(&model)?,
             )?;
         }
-        let image = layer.output();
+        // The preset's output is floating point; read back the 8-bit picture.
+        let image = Image::new(&gpu.device, width, height);
+        Presenter::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm).draw(
+            &gpu,
+            &image.view,
+            layer.output(),
+            layer.output(),
+            0.,
+            1.,
+        );
         let row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Offscreen validation readback"),

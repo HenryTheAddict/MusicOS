@@ -2,10 +2,9 @@ use anyhow::{ensure, Context, Result};
 use musicos_desktop::local::{
     ai_stems::{
         file_identity,
-        progressive::{block_at, block_seconds, needs_render, Cache},
+        progressive::{block_at, block_seconds, Cache, PlayableCaches},
         Model, Variant, MAX_DURATION, SAMPLE_RATE,
     },
-    stems::Stems,
     LocalPlaybackClient, LocalPlaybackCommand, LocalPlaybackSnapshot,
 };
 use serde::Serialize;
@@ -295,6 +294,13 @@ pub struct PlaybackRenderer {
     chunk_time: f32,
 }
 
+static PUBLISHED: LazyLock<PlayableCaches> = LazyLock::new(Default::default);
+
+/// The playable stems of a song, once its separation has started.
+pub fn published(source: &Path) -> Option<Arc<Cache>> {
+    PUBLISHED.find(source)
+}
+
 fn stem_cache_root() -> PathBuf {
     let data = musicos_desktop::storage::desktop_data_dir();
     // Debug builds share installed models but keep a separate render lock and chunk cache
@@ -361,7 +367,7 @@ impl PlaybackRenderer {
     pub fn update(
         &mut self,
         snapshot: &LocalPlaybackSnapshot,
-        mode: Stems,
+        wanted: impl Fn(i64) -> bool,
         variant: Variant,
         player: &LocalPlaybackClient,
     ) -> RenderStatus {
@@ -375,7 +381,7 @@ impl PlaybackRenderer {
         let target = snapshot
             .track
             .as_ref()
-            .filter(|_| mode != Stems::Mix)
+            .filter(|track| wanted(track.id))
             .map(|track| self.render_key(&model_path, track.duration, &track.path, variant));
         let key = target.as_ref().and_then(|target| target.as_ref().ok());
         let changed = self.active.as_ref() != key;
@@ -394,6 +400,7 @@ impl PlaybackRenderer {
             .queue_index
             .filter(|_| snapshot.repeat != "one")
             .and_then(|index| snapshot.queue.get(index + 1))
+            .filter(|track| wanted(track.id))
             .and_then(|track| {
                 self.render_key(&model_path, track.duration, &track.path, variant)
                     .ok()
@@ -484,14 +491,7 @@ impl PlaybackRenderer {
                 .clamp(start, end.max(start))
         };
         let desired = next_block(self.priority, prediction, end, |block| {
-            cache
-                .as_ref()
-                .is_none_or(|cache| {
-                    !cache.eof_before(block)
-                        && (needs_render(cache.frames(block))
-                            && !(cache.frames(block) == Some(SAMPLE_RATE as usize * 6)
-                                && cache.eof_before(block + 1)))
-                })
+            cache.as_ref().is_none_or(|cache| cache.missing(block))
         });
         if let Some(job) = &self.current {
             if job.key != key && desired.is_some() {
@@ -510,14 +510,7 @@ impl PlaybackRenderer {
                 .and_then(|i| snapshot.queue.get(i + 1))
                 .map_or(0, |track| block_at(track.duration.max(0) as f32).min(limit));
             if let Some(block) = (0..=end).find(|block| {
-                cache
-                    .as_ref()
-                    .is_none_or(|cache| {
-                        !cache.eof_before(*block)
-                            && needs_render(cache.frames(*block))
-                            && !(cache.frames(*block) == Some(SAMPLE_RATE as usize * 6)
-                                && cache.eof_before(*block + 1))
-                    })
+                cache.as_ref().is_none_or(|cache| cache.missing(*block))
             }) {
                 self.start(next, model_path, scratch, cache, block);
             }
@@ -566,6 +559,7 @@ impl PlaybackRenderer {
             .send(LocalPlaybackCommand::SetStemCaches(caches.clone()))
             .is_ok()
         {
+            PUBLISHED.replace(caches.clone());
             self.published = caches;
         }
     }
@@ -612,10 +606,7 @@ impl PlaybackRenderer {
                     {
                         return Ok((model, 0));
                     }
-                    if !needs_render(cache.frames(block))
-                        || cache.frames(block) == Some(SAMPLE_RATE as usize * 6)
-                            && cache.eof_before(block + 1)
-                    {
+                    if !cache.missing(block) {
                         return Ok((model, cache.frames(block).unwrap_or(0)));
                     }
                     let mut model = match model {

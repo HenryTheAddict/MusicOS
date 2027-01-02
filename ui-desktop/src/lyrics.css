@@ -94,6 +94,7 @@
  .lyric-line{font-size:clamp(1.375rem,3.5vw,2rem)!important;padding:.5rem 0!important;}
 }
 .lyrics-liquid{overflow:hidden;}
+.lyrics-liquid::after{content:"";position:absolute;inset:0;background:var(--dither);}
 @media(max-height:600px){@container(min-width:48rem){
 }}
 /* Shared immersive and small-surface lyrics. */
@@ -185,23 +186,18 @@
 
 .lyrics-pane .lyric-line{font-family:"MusicOS Sans",sans-serif!important;}
 
-/* Foreground text stays sharp. Only genuine word timing drives the fill;
-   the soft light is rendered outside this scroll mask in a separate layer. */
+/* Foreground text stays sharp. Only genuine word timing drives the fill. */
 .lyrics-pane .lyrics-lines{padding-inline:24px!important;box-sizing:border-box;}
 .lyrics-pane .lyric-line{overflow:visible!important;font-weight:600!important;letter-spacing:-.015em;text-shadow:none;-webkit-text-stroke:0;}
 .lyrics-pane[data-variant=mini] .lyrics-lines{padding-inline:12px!important;}
 .lyric-line .lyric-word{transition:none;box-decoration-break:clone;-webkit-box-decoration-break:clone;}
 .lyric-line[data-current=true] .lyric-word{opacity:1;--word-blend:var(--word-feather,0%);--lyric-word-fill:linear-gradient(var(--lyric-word-direction,to right),var(--ink) calc(var(--word-progress,0%) - var(--word-blend)),color-mix(in srgb,var(--ink) var(--lyric-word-idle,42%),transparent) calc(var(--word-progress,0%) + var(--word-blend)));background-image:var(--lyric-word-fill);background-clip:text;-webkit-background-clip:text;-webkit-text-fill-color:transparent;}
 .lyric-line[data-current=true]:dir(rtl) .lyric-word{--lyric-word-direction:to left;}
-/* An inert copy of active word ink, above the content but below chrome. It has
-   no scroll mask or local clipping edge. All wrapping comes from the source. */
-.lyric-glow-layer{position:absolute!important;inset:0!important;display:block!important;z-index:2;width:auto!important;height:auto!important;overflow:visible!important;pointer-events:none!important;mask:none!important;background:none!important;border:0!important;padding:0!important;contain:none;}
-.lyric-glow-clone{position:absolute!important;display:block!important;margin:0!important;min-width:0!important;min-height:0!important;height:auto!important;border:0!important;background:none!important;border-radius:0!important;overflow:visible!important;filter:none!important;color:transparent!important;-webkit-text-fill-color:transparent!important;text-shadow:none!important;-webkit-text-stroke:0!important;pointer-events:none!important;transition:none!important;}
-.lyric-glow-clone .lyric-word{background:none!important;color:transparent!important;-webkit-text-fill-color:transparent!important;opacity:0!important;text-shadow:none!important;transition:none!important;}
-.lyric-glow-clone .lyric-word{opacity:var(--glow-strength,0)!important;text-shadow:0 0 .12em var(--ink),0 0 .28em color-mix(in srgb,var(--accent) 65%,var(--ink))!important;}
-/* Light only reads as light on a dark page. On a light one, dark ink would smudge the word. */
-.lyric-glow-layer[data-scheme=light] .lyric-glow-clone .lyric-word{text-shadow:0 0 .4em color-mix(in srgb,var(--accent) 45%,transparent)!important;}
-@media(prefers-reduced-motion:reduce){.lyric-line .lyric-word{transition:none!important;background:none!important;-webkit-text-fill-color:currentColor!important;}.lyric-glow-layer{display:none!important;}}
+/* The word itself glows while it is sung, so the light can never separate from the text. */
+.lyrics-pane{--word-light:var(--ink);}
+.app-shell[data-theme-mode=light] .lyrics-pane:not([data-variant=visualizer]){--word-light:color-mix(in srgb,var(--accent) 60%,transparent);}
+.lyric-line[data-current=true] .lyric-word[style*='--glow-strength']{filter:drop-shadow(0 0 .16em color-mix(in srgb,var(--word-light) calc(var(--glow-strength,0) * 100%),transparent));}
+@media(prefers-reduced-motion:reduce){.lyric-line .lyric-word{transition:none!important;background:none!important;-webkit-text-fill-color:currentColor!important;}}
 
 .lyrics-pane[data-variant=full]{--lyric-word-idle:58%;}
 /* Words are thin until sung. Both weights are laid out once, letter over letter, and a wipe

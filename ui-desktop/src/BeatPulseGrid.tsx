@@ -1,5 +1,6 @@
-import {useEffect,useLayoutEffect,useRef,useState,type ReactNode} from 'react';
+import {useEffect,useLayoutEffect,useRef,useState} from 'react';
 import {AssetIcon} from './AssetIcon';
+import {useIconLights,type IconLight} from './iconLights';
 import {iconBackdropMotion} from './iconBackdropMotion';
 import {clockPosition,currentPlaybackClock,subscribePlaybackClock} from './playbackFeed';
 import {prepareSvgMorph} from './svgMorph';
@@ -36,16 +37,20 @@ type BeatPulseGridProps = {
   playing: boolean;
   active: boolean;
   reduced: boolean;
-  highlight?: ReactNode;
+  /** Draw the icons brighter than ordinary white. */
+  hdr?: boolean;
 };
 
 export default function BeatPulseGrid({
-  beatSync = true, bpm, offset, trackId, playing, active, reduced, highlight,
+  beatSync = true, bpm, offset, trackId, playing, active, reduced, hdr = false,
 }: BeatPulseGridProps) {
  const host = useRef<HTMLDivElement>(null);
  const backdropHost = useRef<HTMLDivElement>(null);
+ const canvas = useRef<HTMLCanvasElement>(null);
  const glyphPlayback = useRef<{trackId?:number;paused?:boolean;heldBar?:number}>({});
  const [size, setSize] = useState({ columns: 3, rows: 3 });
+
+ const paintLights = useIconLights(backdropHost, canvas, '.beat-pulse-cell', glyphs, hdr, `${size.columns}x${size.rows}`);
 
  useEffect(() => {
   const grid = host.current;
@@ -73,7 +78,7 @@ export default function BeatPulseGrid({
    const depth=1-distance/radius;
    const wave=icons.find(icon=>icon.dataset.icon==='Lossless')?.querySelector('path');
    const selected=icons.findIndex(icon=>icon.dataset.beatSelected==='true');
-   return {node:node as HTMLElement,icons,morph,wave,depth,pulse:-1,drive:-1,x:x/(distance||1),y:y/(distance||1),distance,rotation:Math.sin(index*2.4)*8,selected};
+   return {replaced:undefined as string|undefined,changed:0,node:node as HTMLElement,icons,morph,wave,depth,pulse:-1,drive:-1,x:x/(distance||1),y:y/(distance||1),distance,rotation:Math.sin(index*2.4)*8,selected};
   });
   let frame:number|undefined;
   let previousFrame:number|undefined;
@@ -110,7 +115,7 @@ export default function BeatPulseGrid({
    }
    const energy=Math.hypot(...envelope)/Math.sqrt(envelope.length);
    grid.style.setProperty('--beat-energy',energy.toFixed(3));
-   backdrop(energy,ripplePulse(rippleBeat,0,attack),animated?elapsed:0);
+   const backdropPulse=backdrop(energy,ripplePulse(rippleBeat,0,attack),animated?elapsed:0);
    morphs.forEach((render,host)=>{if(!render(now))clearMorph(host);});
    cells.forEach((cell,index)=>{
     const band=envelope[index%envelope.length];
@@ -141,6 +146,7 @@ export default function BeatPulseGrid({
      const previous=cell.icons[cell.selected];
      const next=cell.icons[selected];
      clearMorph(cell.morph);
+     cell.replaced=animated?previous?.dataset.icon:undefined;cell.changed=now;
      // Only a couple of icons morph at once. Other changes keep the lighter CSS reveal.
      if(animated&&morphs.size<2&&previous?.firstElementChild&&next.firstElementChild){
       try {
@@ -158,6 +164,16 @@ export default function BeatPulseGrid({
      cell.selected=selected;
     }
    });
+   if(hdr)paintLights(cells.map((cell):IconLight=>{
+    const name=cell.icons[cell.selected].dataset.icon!,pulse=cell.pulse,swell=1+.14*backdropPulse;
+    return {
+     name,from:animated?cell.replaced:undefined,mix:(now-cell.changed)/180,morph:morphs.has(cell.morph)?cell.morph:undefined,
+     x:cell.x*pulse*12*swell,y:cell.y*pulse*12*swell,angle:cell.rotation*Math.PI/180,
+     scale:(.68+cell.depth*.32+pulse*.32)*swell*(name==='hearted'?1+.3*cell.drive:1),
+     stretch:name==='Lossless'?1+.625*cell.drive:1,
+     opacity:Math.min(1,.3+cell.depth*.31+pulse*.55),glow:pulse/.56,
+    };
+   }),now,!animated);
   };
   function stop() {
    if (frame === undefined) return;
@@ -197,10 +213,9 @@ export default function BeatPulseGrid({
    morphs.forEach((_,host)=>clearMorph(host));
    document.removeEventListener('visibilitychange', sync);
   };
- }, [size, beatSync, bpm, offset, trackId, playing, active, reduced]);
+ }, [size, beatSync, bpm, offset, trackId, playing, active, reduced, hdr, paintLights]);
  const gridStyle={gridTemplateColumns:`repeat(${size.columns},1fr)`,gridTemplateRows:`repeat(${size.rows},1fr)`};
  return <div className="beat-pulse-scene" ref={backdropHost} aria-hidden="true">
-  {highlight}
   <div className="icon-scene-drift"/><div className="icon-scene-pulse"/>
   <div ref={host} className="beat-pulse-grid" style={gridStyle}>
    {Array.from({length:size.columns*size.rows},(_,index)=>(
@@ -213,5 +228,6 @@ export default function BeatPulseGrid({
     </div>
    ))}
   </div>
+  {hdr && <canvas ref={canvas} className="visualizer-hdr-canvas" />}
  </div>;
 }

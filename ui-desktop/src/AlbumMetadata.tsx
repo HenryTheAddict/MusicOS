@@ -1,4 +1,4 @@
-import {useEffect,useRef,useState} from 'react';
+import {useEffect,useRef,useState,type KeyboardEvent} from 'react';
 import {open} from '@tauri-apps/plugin-dialog';
 import {artwork as imageUrl,call,errorText,native} from './bridge';
 import {displayData,invalidateDisplay} from './displayData';
@@ -8,7 +8,7 @@ import {KeepView,useViewActive} from './ViewScope';
 import FileWriteOption from './FileWriteOption';
 import LyricsEditor from './LyricsEditor';
 import ManagementTabs from './ManagementTabs';
-import MetadataFields,{displayMetadata,fieldLabel,metadataFields,songCount,tagPatch,type MetadataDraft,type MetadataField,type MetadataPatch} from './MetadataFields';
+import MetadataFields,{displayMetadata,fieldLabel,metadataFields,songCount,tagPatch,type FieldOptions,type MetadataDraft,type MetadataField,type MetadataPatch} from './MetadataFields';
 
 export type InspectorTab = 'cover' | 'details' | 'songs';
 type Row = AlbumReview['rows'][number];
@@ -107,11 +107,13 @@ function CoverComparison({current,proposed,lowerResolution,identical}: {
   </div>;
 }
 
-export default function AlbumMetadata({album,track,tab,lyrics,lyricsRequest=0,epoch,playing,onCheck,onTab,onSong,onLyrics,onDirty,onSaving,onSaved,onRefresh,onComparison}: {
+export default function AlbumMetadata({album,track,tab,lyrics,lyricsRequest=0,epoch,playing,onCheck,onTab,onSong,onLyrics,onDirty,onSaving,onSaved,onRefresh,onComparison,options}: {
+  options?:FieldOptions;
   album:Album; track?:Track; tab:InspectorTab; lyrics:boolean; lyricsRequest?:number; epoch:number; playing:boolean;
   onCheck?:()=>void; onTab:(tab:InspectorTab)=>void; onSong:(id:number)=>void; onLyrics:(show:boolean)=>void;
   onDirty:(dirty:boolean)=>void; onSaving:(saving:boolean)=>void;
-  onSaved:(message:string)=>void; onRefresh:()=>Promise<void>; onComparison?:(result:AlbumReview)=>void;
+  /** `batches` is how many History entries this save made, so Undo can take all of them back. */
+  onSaved:(message:string,batches?:number)=>void; onRefresh:()=>Promise<void>; onComparison?:(result:AlbumReview)=>void;
 }) {
   const active = useViewActive();
   const [comparison,setComparison] = useState<AlbumReview|null>(null);
@@ -121,6 +123,7 @@ export default function AlbumMetadata({album,track,tab,lyrics,lyricsRequest=0,ep
   const [imported,setImported] = useState<ImportedCover>();
   const [importing,setImporting] = useState(false);
   const [positions,setPositions] = useState<Record<number,{disc_number:string;track_number:string}>>({});
+  const [titles,setTitles] = useState<Record<number,string>>({});
   const [order,setOrder] = useState<number[]>([]);
   const [review,setReview] = useState<Review|null>(null);
   const [lyricDirty,setLyricDirty] = useState(false);
@@ -169,7 +172,9 @@ export default function AlbumMetadata({album,track,tab,lyrics,lyricsRequest=0,ep
   const missingPositions=rows.some(row=>!positionOf(row).track_number);
   const missingTags=rows.some(row=>albumFields.some(field=>!row.current[field]));
   const missingTab=!currentCover.path?'cover':duplicatePositions||missingPositions?'songs':missingTags?'details':null;
-  const dirty = Object.values(drafts).some(values=>Object.keys(values).length>0) || choices.size>0 || !!path || !!imported || !!Object.keys(positions).length || !!order.length || lyricDirty || !!review;
+  const titledRows=rows.filter(row=>titles[row.track_id]!==undefined&&titles[row.track_id].trim()!==String(row.current.title));
+  const songsChanged=titledRows.length>0||Object.keys(positions).length>0;
+  const dirty = Object.values(drafts).some(values=>Object.keys(values).length>0) || choices.size>0 || !!path || !!imported || !!Object.keys(positions).length || !!Object.keys(titles).length || !!order.length || lyricDirty || !!review;
   useEffect(()=>onDirty(dirty),[dirty,onDirty]);
   useEffect(()=>onSaving(saving||lyricBusy),[saving,lyricBusy,onSaving]);
 
@@ -209,7 +214,7 @@ export default function AlbumMetadata({album,track,tab,lyrics,lyricsRequest=0,ep
     }
     zone?.addEventListener('musicos-drop-cover',drop);
     return ()=>zone?.removeEventListener('musicos-drop-cover',drop);
-  },[active,tab,review]);
+  },[active,tab,review,comparison]);
   useEffect(()=>()=>{importVersion.current++;},[]);
 
   async function importCover(input:{image_path:string}|{image_data:string}){
@@ -219,7 +224,7 @@ export default function AlbumMetadata({album,track,tab,lyrics,lyricsRequest=0,ep
       const result=await call('album_metadata',{request:{action:'stage_cover',...input}});
       if(importVersion.current!==version)return;
       if(!result.imported_cover)throw new Error('The cover could not be imported.');
-      setImported(result.imported_cover);setPath('');
+      setImported(result.imported_cover);setPath('');setReview(null);onTab('cover');
     }catch(error){if(importVersion.current===version)setError(errorText(error));}
     finally{if(importVersion.current===version)setImporting(false);}
   }
@@ -253,7 +258,7 @@ export default function AlbumMetadata({album,track,tab,lyrics,lyricsRequest=0,ep
       next[row.track_id]={...position,track_number:String(number)};
     }
     setPositions(next);
-    setNotice('Review the new track numbers before saving.');
+    setNotice('Numbered in this order. Save to keep it.');
   }
 
   function update(field:MetadataField,value:string|undefined) {
@@ -266,13 +271,14 @@ export default function AlbumMetadata({album,track,tab,lyrics,lyricsRequest=0,ep
     setError('');
   }
 
-  function startReview(kind:Review['kind']) {
-    if (!comparison || loading || loadError || !scopedRows.length) return;
+  /** What one save would change, or null with the reason on screen. */
+  function prepare(kind:Review['kind'],picked=selected):Review|null {
+    if (!comparison || loading || loadError || !scopedRows.length) return null;
     setError('');
     setNotice('');
     setWrite(false);
     if (kind==='cover' && (imported||proposedCover)) {
-      setReview({kind,token:comparison.token,path:imported?.path??proposedCover![0],source:imported?undefined:proposedCover?.[1],imported,ids:rows.map(row=>row.track_id)});
+      return {kind,token:comparison.token,path:imported?.path??proposedCover![0],source:imported?undefined:proposedCover?.[1],imported,ids:rows.map(row=>row.track_id)};
     } else if(kind==='positions'){
       const changes:Change[]=[];
       const edits=orderedRows.flatMap(row=>{
@@ -288,12 +294,12 @@ export default function AlbumMetadata({album,track,tab,lyrics,lyricsRequest=0,ep
         }
         return Object.keys(patch).length>1?[patch]:[];
       });
-      if(edits.some(edit=>!edit)){setError('Use numbers between 0 and 9999.');return;}
+      if(edits.some(edit=>!edit)){setError('Use numbers between 0 and 9999.');return null;}
       const positions=edits.filter(edit=>edit!==null);
-      if(!positions.length){setNotice('The track numbers already match.');return;}
-      setReview({kind,token:comparison.token,changes,positions,ids:positions.map(position=>position.track_id)});
-    } else if (kind==='suggestions' && selected.length) {
-      setReview({kind,token:comparison.token,changes:selected,ids:[...new Set(selected.map(change=>change.id))]});
+      if(!positions.length){setNotice('The track numbers already match.');return null;}
+      return {kind,token:comparison.token,changes,positions,ids:positions.map(position=>position.track_id)};
+    } else if (kind==='suggestions' && picked.length) {
+      return {kind,token:comparison.token,changes:picked,ids:[...new Set(picked.map(change=>change.id))]};
     } else if (kind==='tags') {
       try {
         const patch = tagPatch(draft,scopedRows.map(row=>row.current));
@@ -302,16 +308,62 @@ export default function AlbumMetadata({album,track,tab,lyrics,lyricsRequest=0,ep
             ? [{id:row.track_id,title:String(row.current.title),field,before:row.current[field],after:patch[field]}] : []));
         if (!changes.length) {
           setNotice('These values already match the library.');
-          return;
+          return null;
         }
         const ids = [...new Set(changes.map(change=>change.id))];
-        setReview({kind,token:comparison.token,patch,changes,ids,
-          revisions:scopedRows.filter(row=>ids.includes(row.track_id)).map(row=>[row.track_id,Number(row.current.revision)])});
+        return {kind,token:comparison.token,patch,changes,ids,
+          revisions:scopedRows.filter(row=>ids.includes(row.track_id)).map(row=>[row.track_id,Number(row.current.revision)])};
       } catch (error) { setError(errorText(error)); }
     }
+    return null;
   }
+  /** Writing to the files themselves, or a lower-quality cover, still shows every change first. */
+  function startReview(kind:Review['kind'],files=false) {
+    const next=prepare(kind);
+    if(!next)return;
+    setReview(next);
+    if(files){setFileReady(false);setWrite(true);}
+  }
+  function saveNow(kind:Review['kind'],picked=selected){const next=prepare(kind,picked);if(next)void save(next,false);}
+  async function saveSongs(){
+    if(!titledRows.length){saveNow('positions');return;}
+    if(!comparison||saving||loading||loadError)return;
+    const changed=rows.flatMap(row=>{
+      const patch:MetadataPatch={},title=titles[row.track_id]?.trim(),position=positionOf(row);
+      if(title!==undefined&&title!==String(row.current.title))patch.title=title;
+      for(const field of ['disc_number','track_number'] as const)if(Number(position[field]||0)!==Number(row.current[field]??0))patch[field]=Number(position[field]||0);
+      return Object.keys(patch).length?[{row,patch}]:[];
+    });
+    if(changed.some(({patch})=>patch.title==='')){setError('Title needs a value.');return;}
+    if(changed.some(({row})=>Object.values(positionOf(row)).some(value=>value&&!/^\d{1,4}$/.test(value)))){setError('Use numbers between 0 and 9999.');return;}
+    setSaving(true);setError('');setNotice('');
+    let done=0;
+    try{
+      for(const {row,patch} of changed){
+        await call('metadata_edit',{ids:[row.track_id],patch,revisions:[[row.track_id,Number(row.current.revision)]],writeFiles:false});
+        done++;
+        setTitles(old=>{const next={...old};delete next[row.track_id];return next;});
+        setPositions(old=>{const next={...old};delete next[row.track_id];return next;});
+      }
+      setOrder([]);
+    }catch(error){setError(done?`Saved ${done} of ${songCount(changed.length)}. ${errorText(error)}`:errorText(error));setReload(value=>value+1);}
+    finally{setSaving(false);}
+    if(!done)return;
+    onSaved(`Saved details for ${songCount(done)}.`,done);
+    invalidateDisplay();
+    try{await onRefresh();}catch{setNotice('Saved. Reopen the album if the library still shows old values.');}
+  }
+  /** Enter and ⌘S save whatever this page is editing. */
+  function saveCurrent(){
+    if(review||saving||loading||loadError||lyrics&&tab==='songs')return;
+    if(tab==='cover'){if((imported||proposedCover)&&!importing)saveCover();}
+    else if(tab==='songs'&&!track){if(songsChanged)void saveSongs();}
+    else if(Object.keys(draft).length)saveNow('tags');
+  }
+  function submitOnEnter(event:KeyboardEvent){if(event.key==='Enter'&&!event.nativeEvent.isComposing){event.preventDefault();saveCurrent();}}
+  function saveCover(){if(!imported&&lowerResolution(proposedCover?.[1].art_resolution))startReview('cover');else saveNow('cover');}
 
-  async function save() {
+  async function save(review:Review|null,write:boolean) {
     if (!review || saving || loading || loadError || review.token!==comparison?.token || (write&&(!fileReady||playing))) return;
     setSaving(true);
     setError('');
@@ -341,7 +393,7 @@ export default function AlbumMetadata({album,track,tab,lyrics,lyricsRequest=0,ep
       }
       setReview(null);
       setWrite(false);
-      onSaved(review.kind==='cover' ? `Cover updated for ${album.title} (${songCount(count)}).` : `Saved details for ${songCount(count)}.`);
+      onSaved(review.kind==='cover' ? `Cover updated for ${album.title} (${songCount(count)}).` : `Saved details for ${songCount(count)}.`,1);
       invalidateDisplay();
       try { await onRefresh(); }
       catch { setNotice('Saved. Reopen the album if the library still shows old values.'); }
@@ -374,21 +426,29 @@ export default function AlbumMetadata({album,track,tab,lyrics,lyricsRequest=0,ep
     onTab(next);
   };
 
-  return <section className="release-editor" aria-label={`Edit ${album.title}`}>
+  return <section ref={dropZone} className="release-editor" data-album-cover-drop aria-label={`Edit ${album.title}`}
+    onKeyDown={event=>{if((event.metaKey||event.ctrlKey)&&event.key.toLowerCase()==='s'){event.preventDefault();saveCurrent();}}}
+    onDragOver={event=>{if(event.dataTransfer.types.includes('Files'))event.preventDefault();}}
+    onDrop={event=>{if(!event.dataTransfer.files.length)return;event.preventDefault();event.stopPropagation();
+      if(event.dataTransfer.files.length!==1)setError('Drop one image at a time.');
+      else importFile(event.dataTransfer.files[0]);
+    }}>
     <header className="album-review-heading">
-      <Cover src={album.cover} title={album.title}/>
+      <button type="button" className="album-cover-edit" aria-label="Change cover" title="Change cover" disabled={saving||importing} onClick={()=>{switchTab('cover');void chooseCover();}}><Cover src={album.cover} title={album.title}/><Icon name="Metadata"/></button>
       <div><h2>{album.title}</h2><p>{[album.artist,album.year||null,songCount(album.track_ids.length)].filter(Boolean).join(' · ')}</p></div>
     </header>
+    <input type="file" ref={imageInput} hidden accept="image/jpeg,image/png,image/webp"
+      onChange={event=>{importFile(event.currentTarget.files?.[0]);event.currentTarget.value='';}}/>
     {missingTab&&!review&&<button className="primary tag-missing-action" disabled={saving}
       onClick={()=>{switchTab(missingTab);if(missingTab==='songs')onSong(0);if(missingTab==='cover')void chooseCover();}}>
       <Icon name="Plus"/>Add missing details
     </button>}
     <ManagementTabs label="Album editor" value={tab} options={[
-      {id:'cover',label:'Cover'},{id:'details',label:'Details'},{id:'songs',label:'Songs'},
+      {id:'details',label:'Details'},{id:'songs',label:'Songs'},{id:'cover',label:'Cover'},
     ]} onChange={switchTab}/>
     {loading && !rows.length && <p className="tag-status" role="status">Loading album details…</p>}
     {loadError && <div className="tag-status" role="alert">{loadError} <button onClick={()=>setReload(value=>value+1)}>Retry comparison</button></div>}
-    {comparison&&<p className="tag-comparison-status" role="status">{comparison.status==='changes_available'?`${comparison.changed_fields} suggested field changes · Nothing selected`:comparison.status==='choose_release'?'Choose the edition that matches your files.':comparison.status==='partially_matched'?`${comparison.matched_tracks??0} of ${rows.length} songs matched this release.`:comparison.status==='already_matches'?'This album already matches the checked release.':comparison.status==='lookup_failed'?'Lookup failed. Your saved values are unchanged.':comparison.status==='no_confident_match'?'No confident release match. Check recording and edition before choosing.':'This album has not been checked.'}</p>}
+    {comparison&&<p className="tag-comparison-status" role="status">{comparison.status==='changes_available'?`${comparison.changed_fields} suggested changes`:comparison.status==='choose_release'?'Choose the edition that matches your files.':comparison.status==='partially_matched'?`${comparison.matched_tracks??0} of ${rows.length} songs matched this release.`:comparison.status==='already_matches'?'This album already matches the checked release.':comparison.status==='lookup_failed'?'Lookup failed. Your saved values are unchanged.':comparison.status==='no_confident_match'?'No confident release match. Check recording and edition before choosing.':'This album has not been checked.'}</p>}
     {failed>0&&<details className="tag-matches"><summary>Lookup errors · {failed} {failed===1?'song':'songs'}</summary>
       {[...new Set(rows.flatMap(row=>row.lookup_error?[row.lookup_error]:[]))].map(message=><p key={message}>{message}</p>)}
     </details>}
@@ -405,7 +465,7 @@ export default function AlbumMetadata({album,track,tab,lyrics,lyricsRequest=0,ep
           <p className="tag-cover-note">This replaces the cover for {songCount(review.ids.length)} on {album.title}.</p>
           <details><summary>See affected songs</summary><ul>{rows.map(row=><li key={row.track_id}>{String(row.current.title)}</li>)}</ul></details>
         </> : <ChangeList changes={review.changes}/>}
-        <details className="tag-advanced" onToggle={event=>{if(!event.currentTarget.open)setWrite(false);}}>
+        <details className="tag-advanced" open={write||undefined} onToggle={event=>{if(!event.currentTarget.open)setWrite(false);}}>
           <summary>Advanced · original file tags</summary>
           <FileWriteOption ids={review.ids} value={write} onChange={value=>{setWrite(value);setFileReady(false);}} onReady={setFileReady}/>
           {write && playing && <p role="status">Pause playback to write file tags.</p>}
@@ -413,25 +473,18 @@ export default function AlbumMetadata({album,track,tab,lyrics,lyricsRequest=0,ep
       </section>
       <footer className="metadata-action-footer">
         <button disabled={saving} onClick={()=>{setReview(null);setWrite(false);}}>Back to editing</button>
-        <button className="primary" disabled={saving||loading||!!loadError||(write&&(!fileReady||playing))} onClick={()=>void save()}>
+        <button className="primary" disabled={saving||loading||!!loadError||(write&&(!fileReady||playing))} onClick={()=>void save(review,write)}>
           {saving?'Saving…':write?'Save and write file tags':review.kind==='cover'?'Save cover only':'Save in musicOS'}
         </button>
       </footer>
     </> : <>
-      {tab==='cover' && <section ref={dropZone} className="tag-cover" data-album-cover-drop
-        onDragOver={event=>{if(event.dataTransfer.types.includes('Files'))event.preventDefault();}}
-        onDrop={event=>{if(!event.dataTransfer.files.length)return;event.preventDefault();event.stopPropagation();
-          if(event.dataTransfer.files.length!==1)setError('Drop one image at a time.');
-          else importFile(event.dataTransfer.files[0]);
-        }}>
+      {tab==='cover' && <section className="tag-cover">
         <div className="tag-cover-heading">
           <div><h3>Album cover</h3><p>Drop a JPEG, PNG, or WebP image here.</p></div>
           <div className="tag-cover-choices">
             <button className="primary" disabled={saving||importing} onClick={()=>void chooseCover()}><Icon name="Album"/>{importing?'Reading image…':'Choose image'}</button>
             <button disabled={!onCheck||saving||loading} onClick={onCheck}><Icon name="sync"/>Check this album</button>
           </div>
-          <input type="file" ref={imageInput} hidden accept="image/jpeg,image/png,image/webp"
-            onChange={event=>{importFile(event.currentTarget.files?.[0]);event.currentTarget.value='';}}/>
         </div>
         {(failed>0||unmatched>0)&&<p className="tag-cover-note">{[
           unmatched>0&&`No confident match for ${songCount(unmatched)}`,
@@ -450,7 +503,8 @@ export default function AlbumMetadata({album,track,tab,lyrics,lyricsRequest=0,ep
         </fieldset>}
         {(!!artwork.length||imported) && <footer className="metadata-action-footer tag-cover-actions">
           <span>{`Applies to ${songCount(album.track_ids.length)} on ${album.title}.`}</span>
-          <button className="primary" disabled={(!proposedCover&&!imported)||loading||!!loadError||importing} onClick={()=>startReview('cover')}><Icon name="Album"/>{imported?'Review cover':lowerResolution(proposedCover?.[1].art_resolution)?'Review lower-resolution cover':'Update cover only'}</button>
+          <button disabled={(!proposedCover&&!imported)||saving||loading||!!loadError||importing} onClick={()=>startReview('cover',true)}>Save to files too…</button>
+          <button className="primary" disabled={(!proposedCover&&!imported)||saving||loading||!!loadError||importing} onClick={saveCover}><Icon name="Album"/>{saving?'Saving…':!imported&&lowerResolution(proposedCover?.[1].art_resolution)?'Review lower-resolution cover':'Save cover'}</button>
         </footer>}
         <MatchDetails rows={rows.filter(row=>row.candidate?.artwork_path)} disabled={saving||loading} onIgnore={row=>void ignore(row)}/>
       </section>}
@@ -463,17 +517,20 @@ export default function AlbumMetadata({album,track,tab,lyrics,lyricsRequest=0,ep
             <button aria-pressed={lyrics} onClick={()=>onLyrics(true)}>Lyrics</button>
           </div>
         </div> : <>
-          <div className="tag-cover-heading"><div><h3>Track order</h3>
+          <div className="tag-cover-heading"><div><h3>Songs</h3><p>Edit titles and numbers here. Open a song for everything else.</p>
             {duplicatePositions&&<p role="status">Some songs have the same track number on the same disc.</p>}
           </div><button disabled={saving||loading||!rows.length} onClick={renumber}>Renumber in this order</button></div>
           <div className="tag-order-list">
             {orderedRows.map((row,index)=>{
               const id=row.track_id,position=positionOf(row),title=String(row.current.title);
               return <div className="tag-order-row" key={id} data-conflict={(counts.get(positionKey(row))??0)>1||undefined}>
-                <button className="tag-order-song" onClick={()=>onSong(id)}><strong>{title}</strong><small>{String(row.current.artist)}</small></button>
+                <div className="tag-order-song"><input aria-label={`Title for ${title}`} maxLength={512} value={titles[id]??title} disabled={saving}
+                  onKeyDown={submitOnEnter}
+                  onChange={event=>{const value=event.currentTarget.value;setTitles(old=>({...old,[id]:value}));setError('');}}/>
+                  <button onClick={()=>onSong(id)} aria-label={`More details for ${title}`}><span>{String(row.current.artist)}</span><Icon name="Back"/></button></div>
                 {(['disc_number','track_number'] as const).map((field)=><label key={field}>{field==='disc_number'?'Disc':'Track'}
                   <input aria-label={`${fieldLabel[field]} for ${title}`} inputMode="numeric" maxLength={4} placeholder="—" value={position[field]}
-                    onChange={event=>{const value=event.currentTarget.value;setPositions(old=>({...old,[id]:{...position,[field]:value}}));}}/>
+                    onKeyDown={submitOnEnter} onChange={event=>{const value=event.currentTarget.value;setPositions(old=>({...old,[id]:{...position,[field]:value}}));}}/>
                 </label>)}
                 <div className="tag-order-move">
                   <button disabled={index===0} aria-label={`Move ${title} earlier`} onClick={()=>movePosition(id,-1)}>↑</button>
@@ -482,26 +539,29 @@ export default function AlbumMetadata({album,track,tab,lyrics,lyricsRequest=0,ep
               </div>;
             })}
           </div>
-          <footer className="metadata-action-footer"><button className="primary" disabled={saving||loading||!Object.keys(positions).length}
-            onClick={()=>startReview('positions')}>Review track order</button></footer>
+          <footer className="metadata-action-footer"><button disabled={saving||loading||!Object.keys(positions).length||titledRows.length>0} onClick={()=>startReview('positions',true)}>Save to files too…</button>
+            <button className="primary" disabled={saving||loading||!songsChanged} onClick={()=>void saveSongs()}>{saving?'Saving…':'Save songs'}</button></footer>
         </>}
       </section>}
       {(tab==='details'||(tab==='songs'&&track&&!lyrics)) && !!scopedRows.length && <>
         <MetadataFields rows={scopedRows.map(row=>({...row.current,id:row.track_id}))}
           fields={scope==='album'?albumFields:metadataFields.map(([field])=>field)}
-          draft={draft} onChange={update} disabled={saving}/>
+          draft={draft} onChange={update} disabled={saving} options={options} onSubmit={saveCurrent} clearable={['album_artist','genre','year']}/>
         {proposals.length>0 && <details className="tag-suggestions" open>
           <summary>Suggested changes · {proposals.length}</summary>
+          <div className="tag-suggestion-actions"><button disabled={loading||!!loadError||saving} onClick={()=>saveNow('suggestions',proposals)}>Use all suggestions</button></div>
           <ChangeList changes={proposals} choices={choices} onChoose={(group,checked)=>setChoices(old=>{
             const next=new Set(old);
             for(const change of group) checked?next.add(changeKey(change)):next.delete(changeKey(change));
             return next;
           })}/>
-          <button disabled={!selected.length||loading||!!loadError||saving} onClick={()=>startReview('suggestions')}>Review selected suggestions</button>
+          <button disabled={!selected.length||loading||!!loadError||saving} onClick={()=>saveNow('suggestions')}>Use selected suggestions</button>
         </details>}
         <MatchDetails rows={scopedRows} disabled={saving||loading} onIgnore={row=>void ignore(row)}/>
         <footer className="metadata-action-footer">
-          <button className="primary" disabled={!Object.keys(draft).length||loading||!!loadError||saving} onClick={()=>startReview('tags')}>Review changes</button>
+          {!proposals.length&&scope==='album'&&<button disabled={!onCheck||saving||loading} onClick={onCheck}><Icon name="sync"/>Look up details</button>}
+          <button disabled={!Object.keys(draft).length||loading||!!loadError||saving} onClick={()=>startReview('tags',true)}>Save to files too…</button>
+          <button className="primary" disabled={!Object.keys(draft).length||loading||!!loadError||saving} onClick={()=>saveNow('tags')}>{saving?'Saving…':'Save changes'}</button>
         </footer>
       </>}
     </>}
